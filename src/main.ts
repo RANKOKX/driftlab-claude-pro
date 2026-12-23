@@ -6,6 +6,7 @@ import { createMaterials } from './render/materials';
 import { exportAdjustments, loadCarModel, type FitTarget } from './render/carModel';
 import { GameScene } from './render/scene';
 import { ContactShadow } from './render/contactShadow';
+import { DriveFx } from './render/driveFx';
 import { FuelFx } from './render/fuelFx';
 import { PHYSICS_DT, PhysicsWorld } from './sim/world';
 import { Vehicle, type DriveInputs } from './sim/vehicle';
@@ -31,6 +32,8 @@ async function boot(): Promise<void> {
     gs.scene.add(contact.group);
     const fx = new FuelFx(() => gs.renderer.domElement.height);
     gs.scene.add(fx.group);
+    const driveFx = new DriveFx(() => gs.renderer.domElement.height);
+    gs.scene.add(driveFx.group);
 
     const hud = new Hud();
     // modèle 3D optionnel : déposé dans public/models/car (manifest.json + .glb), sinon la carrosserie procédurale reste en place
@@ -92,6 +95,8 @@ async function boot(): Promise<void> {
       if (ui.reset) {
         vehicle.reset(0, 0, 0);
         fx.reset();
+        driveFx.reset();
+        hud.reset();
       }
       if (ui.camera) rig.next();
       if (ui.bodyMode) {
@@ -102,6 +107,7 @@ async function boot(): Promise<void> {
       if (ui.toggleSteerAssist) vehicle.steerAssist = !vehicle.steerAssist;
       if (ui.toggleDebug) hud.toggleDebug();
       if (ui.toggleHelp) hud.toggleHelp();
+      if (ui.toggleHood) view.setHood(!view.hoodOpen);
       if (ui.toggleAbs) vehicle.brakes.absEnabled = !vehicle.brakes.absEnabled;
       if (ui.biasDelta) vehicle.brakes.adjustBias(ui.biasDelta);
 
@@ -115,7 +121,7 @@ async function boot(): Promise<void> {
         physics.step();
         readBody(curP, curQ);
         // les actions ponctuelles (changement de rapport, contact) ne sont appliquées qu'une fois
-        input = { ...input, shiftUp: false, shiftDown: false, gearTarget: null, toggleIgnition: false, puncture: false, ignite: false, explode: false };
+        input = { ...input, shiftUp: false, shiftDown: false, gearTarget: null, toggleIgnition: false, puncture: false, ignite: false, explode: false, push: false, batteryDrain: false, batteryCharge: false, toggleHeadlights: false };
         acc -= PHYSICS_DT;
         steps++;
       }
@@ -133,9 +139,10 @@ async function boot(): Promise<void> {
         hud.onFuelEvent(ev);
       }
       fx.update(dt, vehicle, gs.camera);
+      driveFx.update(dt, vehicle, gs.camera);
       rig.shake = fx.shake;
       rig.update(dt, pos, quat, vehicle.ch.vel, eye);
-      hud.update(dt, vehicle, rig.name, bodyMode);
+      hud.update(dt, vehicle, rig.name, bodyMode, view.hoodOpen);
       gs.renderer.render(gs.scene, gs.camera);
       requestAnimationFrame(frame);
     };

@@ -91,6 +91,18 @@ export class Cluster {
     c.fillText(v.assisted ? 'AUTO' : 'MANUEL', 512, 275);
     c.fillStyle = v.engine.running ? '#7dffb1' : '#ff6b5e';
     c.fillText(v.engine.running ? 'MOTEUR' : 'COUPE', 512, 315);
+    // témoin de batterie : rouge quand l'alternateur ne charge pas (contact mis)
+    if (v.electrical.chargeWarning) {
+      c.strokeStyle = '#ff3b30';
+      c.lineWidth = 5;
+      c.strokeRect(487, 344, 50, 28);
+      c.fillStyle = '#ff3b30';
+      c.fillRect(493, 338, 10, 6);
+      c.fillRect(521, 338, 10, 6);
+      c.font = 'bold 22px Arial';
+      c.textAlign = 'center';
+      c.fillText('− +', 512, 359);
+    }
     // jauge d'essence : niveau réel du réservoir
     const fu = v.fuel;
     const frac = Math.min(Math.max(fu.volumeL / fu.spec.capacityL, 0), 1);
@@ -111,7 +123,7 @@ export class Cluster {
     }
     if (v.engine.fuelCut) {
       c.fillStyle = '#ff3b30';
-      c.fillText('LIMITEUR', 512, 355);
+      c.fillText('LIMITEUR', 512, 30);
     }
     this.texture.needsUpdate = true;
   }

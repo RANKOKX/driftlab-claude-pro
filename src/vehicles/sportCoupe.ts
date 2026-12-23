@@ -69,11 +69,34 @@ export const sportCoupe: CarSpec = {
     limiterRpm: 7600,
     limiterHysteresis: 120,
     stallRpm: 280,
-    starterTorque: 75,
     starterCutoffRpm: 650,
-    friction: [8, 0.0016, 2.5e-7],
-    pumpingTorque: 12,
+    startedRpm: 420,
+    friction: [6, 0.0012, 2.0e-7], // frottements mécaniques seuls (segments, paliers, distribution) ; le pompage résulte des échanges gazeux
     firingOrder: [1, 3, 4, 2],
+    thermo: {
+      // calés par recherche numérique sur la courbe de couple visée (± 8 %) : respiration (conduits, soupapes, échappement) et combustion
+      intakeValve: { count: 2, diameter: 0.0345, maxLift: 0.01303, open: 329.7, close: 620.1, cd: 0.72 },
+      exhaustValve: { count: 2, diameter: 0.029, maxLift: 0.0118, open: 120, close: 381.6, cd: 0.72 },
+      runner: { length: 0.292, area: 1.103e-3, portVolume: 2.0e-4, lossCoeff: 1.0 },
+      plenumVolume: 0.00369,
+      throttle: { bore: 0.065, cd: 0.8, minAngleDeg: 1, pedalExponent: 1.5, leakArea: 1.5e-6, iacMaxArea: 1.0e-4 },
+      exhaust: { plenumVolume: 0.004, mufflerArea: 2.258e-3 },
+      combustion: { efficiency: 0.97, ignitionDelay: 6, wallTemp: 430, burnBase: 47.8, burnPerKrpm: 3.5, lambdaWot: 0.9, heatTransfer: 0.613 },
+      spark: {
+        map: [
+          [0, 8],
+          [800, 11],
+          [1000, 14],
+          [2000, 26],
+          [3000, 30],
+          [4000, 33],
+          [5000, 35],
+          [6000, 36],
+          [8000, 36],
+        ],
+        lightLoadGain: 8,
+      },
+    },
   },
   gearbox: {
     // rapports = dents de l'arbre secondaire / dents du contre-arbre (somme constante = entraxe constant)
@@ -153,6 +176,13 @@ export const sportCoupe: CarSpec = {
   },
   hull: { front: 2.2, rear: 2.4, halfWidth: 0.98 },
   // Réservoir de 60 L en selle derrière l'essieu arrière : à plein il déporte ~2 % du poids vers l'arrière par rapport à la référence (30 L)
+  electrical: {
+    battery: { capacityAh: 50, ocvEmpty: 10.6, ocvSpan: 2.1, rIntFull: 0.009, rIntEmptyExtra: 0.05 },
+    starter: { motorR: 0.025, kt: 0.03, ratio: 12, solenoidDropV: 5.5, solenoidPullV: 8.0, releaseTime: 0.08 },
+    alternator: { ratio: 2.6, maxA: 90, cutInRpm: 1200, fullRpm: 3500, regulatedV: 14.2, efficiency: 0.65 },
+    loads: { ignitionA: 8, pumpA: 6, runningA: 6, headlightsA: 12, brakeLightsA: 3 },
+    ecuMinV: 6.5,
+  },
   fuel: {
     capacityL: 60,
     initialL: 45,

@@ -21,7 +21,7 @@ export const padFriction = (tempC: number): number => interp(PAD_MU, tempC);
 const SIGMA = 5.670374e-8;
 const AMBIENT = 20;
 const WEAR_PER_JOULE = 1.25e-9; // m/J : 1 mm tous les 0,8 MJ dissipés dans la garniture, plus vite à chaud
-const PAD_GAP_VISUAL = 0.0025; // m, course visuelle des plaquettes (amplifiée : le jeu réel est ≈ 0,3 mm)
+const PAD_GAP_VISUAL = 0.006; // m, course visuelle des plaquettes (amplifiée ×20 : le jeu réel est ≈ 0,3 mm)
 
 export interface BrakeWheelState {
   omega: number; // rad/s

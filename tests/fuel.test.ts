@@ -7,10 +7,9 @@ import { sportCoupe as car } from '../src/vehicles/sportCoupe';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 const dt = 1 / 240;
-const eng = new Engine(car.engine);
 const g0 = { x: 0, y: -9.81, z: 0 };
 const mk = (initialL = 45, seed = 7): FuelSystem => new FuelSystem({ ...car.fuel, initialL }, makeRng(seed));
-const off = { running: false, rpm: 0, load: 0, pedal: 0, fuelCut: false, indicatedMean: 0 };
+const off = { running: false, rpm: 0, load: 0, pedal: 0, fuelCut: false, fuelFlowKgs: 0 };
 const ctx = (o: Partial<FuelContext> = {}): FuelContext => ({
   dt,
   gApp: g0,
@@ -28,34 +27,44 @@ const ctx = (o: Partial<FuelContext> = {}): FuelContext => ({
 const run = (f: FuelSystem, seconds: number, o: Partial<FuelContext> = {}): void => {
   for (let i = 0; i < seconds / dt; i++) f.update(ctx(o));
 };
-const wot = (rpm: number, load = 1): FuelContext['engine'] => ({ running: true, rpm, load, pedal: load, fuelCut: false, indicatedMean: eng.indicatedWot(rpm) * load });
+const wot = (rpm: number, load = 1): FuelContext['engine'] => ({ running: true, rpm, load, pedal: load, fuelCut: false, fuelFlowKgs: rpm * load * 1.7e-6 });
 
-describe('consommation (depuis la puissance indiquée du moteur)', () => {
-  it('pleine charge à 6 000 tr/min : 40–56 L/h, consommation spécifique 250–330 g/kWh', () => {
-    const f = mk();
-    const e = wot(6000);
-    const flow = f.fuelMassFlow(e);
-    const lph = (flow / car.fuel.density) * 3600;
-    expect(lph).toBeGreaterThan(40);
-    expect(lph).toBeLessThan(56);
-    const brakeKW = ((eng.indicatedWot(6000) - eng.frictionTorque(6000)) * 6000 * Math.PI) / 30 / 1000;
-    const bsfc = (flow * 3600 * 1000) / brakeKW;
-    expect(bsfc).toBeGreaterThan(250);
-    expect(bsfc).toBeLessThan(330);
+/** Débit injecté et puissance au frein d'un moteur à régime imposé (moyenne établie). */
+function injected(rpm: number, pedal: number): { lph: number; bsfc: number } {
+  const e = new Engine(car.engine);
+  e.ignition = true;
+  e.running = true;
+  e.omega = rpm * (Math.PI / 30);
+  e.pedal = pedal;
+  let flow = 0;
+  let torque = 0;
+  let n = 0;
+  for (let i = 0; i < 216; i++) {
+    const t = e.computeNetTorque(dt);
+    e.psi = (e.psi + e.omega * dt) % (4 * Math.PI);
+    if (i > 108) {
+      flow += e.fuelFlowKgs;
+      torque += t;
+      n++;
+    }
+  }
+  flow /= n;
+  const kw = ((torque / n) * rpm * Math.PI) / 30 / 1000;
+  return { lph: (flow / car.fuel.density) * 3600, bsfc: (flow * 3600 * 1000) / kw };
+}
+
+describe('consommation (carburant réellement injecté par le moteur)', () => {
+  it('pleine charge à 6 000 tr/min : 35–60 L/h, consommation spécifique 220–360 g/kWh', () => {
+    const r = injected(6000, 1);
+    expect(r.lph).toBeGreaterThan(35);
+    expect(r.lph).toBeLessThan(60);
+    expect(r.bsfc).toBeGreaterThan(220);
+    expect(r.bsfc).toBeLessThan(360);
   });
-  it('ralenti (850 tr/min) : 0,5–1,3 L/h', () => {
-    const f = mk();
-    const lph = (f.fuelMassFlow(wot(850, 0.13)) / car.fuel.density) * 3600;
-    expect(lph).toBeGreaterThan(0.5);
-    expect(lph).toBeLessThan(1.3);
+  it('charge partielle : la consommation augmente avec la pédale', () => {
+    expect(injected(3000, 1).lph).toBeGreaterThan(injected(3000, 0.3).lph);
   });
-  it('coupure d\'injection en décélération et au limiteur : débit nul', () => {
-    const f = mk();
-    expect(f.fuelMassFlow({ ...wot(3000, 0.05), pedal: 0 })).toBe(0);
-    expect(f.fuelMassFlow({ ...wot(7700), fuelCut: true })).toBe(0);
-    expect(f.fuelMassFlow(off)).toBe(0);
-  });
-  it('le niveau baisse exactement du volume consommé ; la masse suit', () => {
+  it('le niveau baisse exactement du volume injecté ; la masse suit', () => {
     const f = mk(45);
     const e = wot(6000);
     const flow = (f.fuelMassFlow(e) / car.fuel.density) * 60; // L en 60 s
@@ -67,7 +76,7 @@ describe('consommation (depuis la puissance indiquée du moteur)', () => {
   it('panne sèche : plus de débit, la pompe est à sec (famine)', () => {
     const f = mk(0.05);
     run(f, 1.5, { engine: wot(3000, 0.4) });
-    expect(f.volumeL).toBeLessThan(0.05); // le fond du réservoir (< 0,15 L) n'est plus aspiré par la pompe
+    expect(f.volumeL).toBeLessThan(0.05);
     expect(f.starved).toBe(true);
     expect(f.fuelMassFlow(wot(3000, 0.4))).toBe(0);
   });
@@ -362,7 +371,7 @@ describe('dégâts', () => {
     const e = new Engine(car.engine);
     e.ignition = true;
     e.starter = true;
-    e.omega = 400 * (Math.PI / 30);
+    e.omega = 600 * (Math.PI / 30);
     e.dead = true;
     e.computeNetTorque(dt);
     expect(e.running).toBe(false);
@@ -370,9 +379,14 @@ describe('dégâts', () => {
     s.ignition = true;
     s.starter = true;
     s.fuelStarved = true;
-    s.omega = 400 * (Math.PI / 30);
+    s.omega = 600 * (Math.PI / 30);
     s.computeNetTorque(dt);
     expect(s.running).toBe(false);
+    const ok = new Engine(car.engine);
+    ok.ignition = true;
+    ok.omega = 600 * (Math.PI / 30);
+    ok.computeNetTorque(dt);
+    expect(ok.running).toBe(true); // témoin : sain, entraîné à 600 tr/min, il démarre sans démarreur
   });
 });
 

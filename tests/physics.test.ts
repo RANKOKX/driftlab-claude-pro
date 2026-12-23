@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Engine, SliderCrank } from '../src/sim/engine';
+import { Engine, SliderCrank, valveLift } from '../src/sim/engine';
 import { Clutch, Gearbox, solveDriveline } from '../src/sim/drivetrain';
 import { SuspensionGeometry, makePose } from '../src/sim/suspensionGeometry';
 import { TIRE_B, TIRE_C, adhesionCurve, tireForces } from '../src/sim/tire';
@@ -26,53 +26,76 @@ describe('cinématique bielle-manivelle', () => {
   });
 });
 
-describe('moteur', () => {
-  it('le couple de gaz moyen sur un cycle retrouve la courbe de couple indiqué', () => {
-    for (const rpm of [3000, 6000]) {
-      const e = new Engine(car.engine);
-      e.running = true;
-      e.ignition = true;
-      e.omega = rpm * RPM_TO_RAD;
-      e.pedal = 1;
-      for (let i = 0; i < 2000; i++) e.load += (1 - e.load) * 0.2; // pleine charge établie
-      const dt = 1 / 240;
-      let sumGas = 0;
-      let n = 0;
-      const steps = Math.round((4 * Math.PI) / (e.omega * dt)) * 6;
-      for (let i = 0; i < steps; i++) {
-        e.load = 1;
-        e.computeNetTorque(dt);
-        sumGas += e.gasMean;
-        n++;
-        e.psi = (e.psi + e.omega * dt) % (4 * Math.PI);
-      }
-      const meanGas = sumGas / n;
-      const target = e.indicatedWot(rpm);
-      // les masses alternatives ont une moyenne nulle sur un cycle (tolérance de quantification)
-      expect(Math.abs(meanGas - target) / target).toBeLessThan(0.04);
+/** Banc d'essai : moteur à régime imposé, `pedal` constant ; moyenne sur la seconde moitié (le circuit d'air s'établit). */
+function dyno(rpm: number, pedal = 1, seconds = 0.9): { torque: number; pmax: number; map: number; fuelLph: number; dfco: boolean } {
+  const e = new Engine(car.engine);
+  e.ignition = true;
+  e.running = true;
+  e.omega = rpm * RPM_TO_RAD;
+  e.pedal = pedal;
+  const dt = 1 / 240;
+  let sum = 0;
+  let fuel = 0;
+  let n = 0;
+  let pmax = 0;
+  for (let i = 0; i < seconds / dt; i++) {
+    const t = e.computeNetTorque(dt);
+    e.psi = (e.psi + e.omega * dt) % (4 * Math.PI);
+    if (i > (seconds * 0.5) / dt) {
+      sum += t;
+      fuel += e.fuelFlowKgs;
+      n++;
+      pmax = Math.max(pmax, e.pmaxBar);
     }
-  });
-  it('puissance maximale cohérente avec un 2,0 L atmosphérique (110–160 kW)', () => {
-    let maxP = 0;
+  }
+  return { torque: sum / n, pmax, map: e.pm / 1e5, fuelLph: (fuel / n / 0.745) * 3600, dfco: e.dfco };
+}
+
+describe('moteur thermodynamique (banc)', () => {
+  it('couple pleine charge issu de la pression des cylindres, à ±12 % de la courbe visée ; 110–160 kW', () => {
     const e = new Engine(car.engine);
-    for (let rpm = 1000; rpm <= 7500; rpm += 100) {
-      const t = e.indicatedWot(rpm) - e.frictionTorque(rpm);
-      maxP = Math.max(maxP, (t * rpm * RPM_TO_RAD) / 1000);
+    let maxP = 0;
+    for (const rpm of [1500, 3000, 4500, 5500, 6500]) {
+      const r = dyno(rpm);
+      expect(Math.abs(r.torque / e.targetTorque(rpm) - 1)).toBeLessThan(0.12);
+      maxP = Math.max(maxP, (r.torque * rpm * RPM_TO_RAD) / 1000);
     }
     expect(maxP).toBeGreaterThan(110);
     expect(maxP).toBeLessThan(160);
   });
-  it('frein moteur papillon fermé à 6000 tr/min : entre -25 et -70 N·m', () => {
-    const e = new Engine(car.engine);
-    const rpm = 6000;
-    const loss = e.frictionTorque(rpm) + e.spec.pumpingTorque;
-    expect(loss).toBeGreaterThan(25);
-    expect(loss).toBeLessThan(70);
+  it('pleine charge : pression maximale 45–90 bar, collecteur à la pression atmosphérique', () => {
+    const r = dyno(4000);
+    expect(r.pmax).toBeGreaterThan(45);
+    expect(r.pmax).toBeLessThan(90);
+    expect(r.map).toBeGreaterThan(0.9);
+  });
+  it('frein moteur pied levé à 6 000 tr/min (injection coupée) : −25 à −70 N·m, collecteur en dépression', () => {
+    const r = dyno(6000, 0);
+    expect(r.dfco).toBe(true);
+    expect(r.fuelLph).toBe(0);
+    expect(r.torque).toBeLessThan(-25);
+    expect(r.torque).toBeGreaterThan(-70);
+    expect(r.map).toBeLessThan(0.35);
+  });
+  it('le couple augmente avec la pédale (papillon → air → pression → couple)', () => {
+    const t = [0.2, 0.45, 1].map((p) => dyno(3000, p).torque);
+    expect(t[1]).toBeGreaterThan(t[0]);
+    expect(t[2]).toBeGreaterThan(t[1]);
   });
   it('ordre d\'allumage 1-3-4-2 : décalages de 180° et phases de bielle correctes', () => {
     const e = new Engine(car.engine);
     const off = [0, 1, 2, 3].map((c) => e.fireOffset(c) / Math.PI);
     expect(off).toEqual([0, 3, 1, 2]); // cylindre 1 : 0°, 2 : 540°, 3 : 180°, 4 : 360°
+  });
+  it('soupapes : admission et échappement s\'ouvrent au bon moment du cycle, croisement au PMH', () => {
+    const iv = car.engine.thermo.intakeValve;
+    const ev = car.engine.thermo.exhaustValve;
+    expect(valveLift(470, iv.open, iv.close, iv.maxLift)).toBeGreaterThan(0.9 * iv.maxLift);
+    expect(valveLift(250, ev.open, ev.close, ev.maxLift)).toBeGreaterThan(0.9 * ev.maxLift);
+    expect(valveLift(90, iv.open, iv.close, iv.maxLift)).toBe(0); // détente : soupapes fermées
+    expect(valveLift(90, ev.open, ev.close, ev.maxLift)).toBe(0);
+    expect(valveLift(360, iv.open, iv.close, iv.maxLift)).toBeGreaterThan(0);
+    expect(valveLift(360, ev.open, ev.close, ev.maxLift)).toBeGreaterThan(0);
   });
 });
 
@@ -98,7 +121,7 @@ describe('boîte et pont', () => {
     for (let v = 40; v < 100; v += 0.1) {
       const rpm = (v / R) * G * RAD_TO_RPM;
       if (rpm > car.engine.limiterRpm) break;
-      const t = (e.indicatedWot(rpm) - e.frictionTorque(rpm)) * car.gearbox.efficiency;
+      const t = e.targetTorque(rpm) * car.gearbox.efficiency;
       const thrust = (t * G) / R;
       const drag = 0.5 * car.aero.rho * car.aero.cdA * v * v + car.front.tire.rollingResistance * car.mass * 9.81;
       if (thrust > drag) vmax = v;

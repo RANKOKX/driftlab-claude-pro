@@ -1,4 +1,4 @@
-import { RPM_TO_RAD, clamp } from './math';
+import { clamp } from './math';
 
 /** Repère châssis : X avant, Y haut, Z droite. */
 export interface V3 {
@@ -28,8 +28,8 @@ export interface FuelEngineState {
   load: number; // 0..1
   pedal: number; // 0..1
   fuelCut: boolean;
-  /** Couple indiqué moyen (N·m) délivré par la combustion ce pas, hors pertes. */
-  indicatedMean: number;
+  /** Débit massique réellement injecté par le moteur (kg/s). */
+  fuelFlowKgs: number;
 }
 
 export interface FuelContext {
@@ -257,13 +257,10 @@ export class FuelSystem {
     this.slopeZ = clamp(this.slopeZ + dt * this.rateZ, -2, 2);
   }
 
-  /** Débit massique de carburant (kg/s) : puissance indiquée / (rendement indiqué × PCI), coupure d'injection en décélération. */
+  /** Débit massique de carburant (kg/s) : celui que le moteur injecte réellement (air admis × rapport λ), nul si le réservoir est à sec. */
   fuelMassFlow(e: FuelEngineState): number {
-    if (!e.running || e.fuelCut || this.starved || this.volumeL <= 0) return 0;
-    if (e.pedal < 0.02 && e.rpm > 1500) return 0; // coupure d'injection en décélération
-    const eta = 0.2 + 0.14 * Math.pow(clamp(e.load, 0, 1), 0.6); // rendement indiqué : 20 % au ralenti, 34 % à pleine charge
-    const power = e.indicatedMean * e.rpm * RPM_TO_RAD;
-    return Math.max(power, 0) / (eta * this.spec.lhv);
+    if (this.starved || this.volumeL <= 0) return 0;
+    return Math.max(e.fuelFlowKgs, 0);
   }
 
   private worldOf(ctx: FuelContext, local: V3): V3 {

@@ -9,6 +9,7 @@ export interface UiEvents {
   toggleSteerAssist: boolean;
   toggleDebug: boolean;
   toggleHelp: boolean;
+  toggleHood: boolean;
   toggleAbs: boolean;
   /** Variation de la répartition de freinage avant (palonnier) : + vers l'avant, - vers l'arrière. */
   biasDelta: number;
@@ -99,6 +100,11 @@ export class Controls {
         shiftDown: this.edge('f', 'pagedown'),
         gearTarget,
         toggleIgnition: this.edge('i'),
+        ignitionOnly: this.any('shift'),
+        push: drive && this.edge('tab'),
+        batteryDrain: drive && this.edge('u'),
+        batteryCharge: drive && this.edge('y'),
+        toggleHeadlights: drive && this.edge('j'),
         refuel: drive && this.any('p'),
         puncture: drive && this.edge('l'),
         ignite: drive && this.edge('o'),
@@ -112,6 +118,7 @@ export class Controls {
         toggleSteerAssist: this.edge('h'),
         toggleDebug: this.edge('g'),
         toggleHelp: this.edge('k'),
+        toggleHood: this.edge('m'),
         toggleAbs: this.edge('b'),
         biasDelta: (this.edge('BracketRight', 'NumpadAdd') ? 0.01 : 0) - (this.edge('BracketLeft', 'NumpadSubtract') ? 0.01 : 0),
       } as UiEvents,

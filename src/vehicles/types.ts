@@ -15,11 +15,34 @@ export interface EngineSpec {
   limiterRpm: number;
   limiterHysteresis: number;
   stallRpm: number;
-  starterTorque: number; // N·m
-  starterCutoffRpm: number;
+  starterCutoffRpm: number; // régime au-delà duquel le lanceur se désaccouple (roue libre)
+  /** Régime au-dessus duquel le moteur est considéré démarré (se maintient seul). */
+  startedRpm: number;
   friction: [number, number, number]; // N·m = c0 + c1·rpm + c2·rpm²
-  pumpingTorque: number; // N·m de frein moteur de pompage, papillon fermé
   firingOrder: number[]; // ex. [1,3,4,2]
+  thermo: EngineThermoSpec;
+}
+
+/** Paramètres du modèle thermodynamique (aucune courbe de couple : le couple résulte de la pression dans les cylindres). */
+export interface ValveSpec {
+  count: number;
+  diameter: number; // m
+  maxLift: number; // m
+  open: number; // ° de cycle depuis le PMH d'allumage (0..720)
+  close: number;
+  cd: number; // coefficient de décharge
+}
+
+export interface EngineThermoSpec {
+  intakeValve: ValveSpec;
+  exhaustValve: ValveSpec;
+  runner: { length: number; area: number; portVolume: number; lossCoeff: number };
+  plenumVolume: number; // m³
+  throttle: { bore: number; cd: number; minAngleDeg: number; pedalExponent: number; leakArea: number; iacMaxArea: number };
+  exhaust: { plenumVolume: number; mufflerArea: number };
+  combustion: { efficiency: number; ignitionDelay: number; wallTemp: number; burnBase: number; burnPerKrpm: number; lambdaWot: number; heatTransfer: number };
+  /** Avance à l'allumage pleine charge (° avant PMH) en fonction du régime, + gain à charge partielle (mélange moins dense, combustion plus lente). */
+  spark: { map: [number, number][]; lightLoadGain: number };
 }
 
 export interface GearboxSpec {
@@ -125,6 +148,22 @@ export interface SusHardpoints {
   springArmT: number; // position de l'ancrage bas du ressort sur le triangle inférieur (0 = pivot, 1 = rotule)
 }
 
+/** Circuit électrique : batterie plomb 12 V, démarreur, alternateur, consommateurs. */
+export interface ElectricalSpec {
+  battery: { capacityAh: number; ocvEmpty: number; ocvSpan: number; rIntFull: number; rIntEmptyExtra: number };
+  starter: {
+    motorR: number; // Ω, résistance de l'induit + câbles
+    kt: number; // N·m/A = V·s/rad (constante de couple = de force contre-électromotrice)
+    ratio: number; // couronne de volant / pignon
+    solenoidDropV: number; // le contacteur retombe sous cette tension en charge
+    solenoidPullV: number; // il ne colle qu'au-dessus de cette tension à vide
+    releaseTime: number; // s, temps de retombée avant un nouveau collage (le « clic »)
+  };
+  alternator: { ratio: number; maxA: number; cutInRpm: number; fullRpm: number; regulatedV: number; efficiency: number };
+  loads: { ignitionA: number; pumpA: number; runningA: number; headlightsA: number; brakeLightsA: number };
+  ecuMinV: number; // sous cette tension le calculateur décroche (coupure d'injection et d'allumage)
+}
+
 export interface CarSpec {
   name: string;
   mass: number; // masse totale (kg)
@@ -145,6 +184,7 @@ export interface CarSpec {
   steering: { maxAngle: number; ackermann: number };
   brakeSystem: BrakeSystemSpec;
   fuel: FuelSpec;
+  electrical: ElectricalSpec;
   /** Enveloppe de collision du châssis dans le repère CG (m). */
   hull: { front: number; rear: number; halfWidth: number };
   aero: { cdA: number; clA: number; rho: number };

@@ -13,6 +13,8 @@ export class DamageState {
   brakeFront = 1;
   brakeRear = 1;
   body = 0;
+  /** Batterie : le feu l'échauffe, l'explosion ou un choc violent la détruit (tension et capacité s'effondrent). */
+  battery = 1;
 
   /** @param fire intensité du feu sur la voiture (0..1), dt en s. Le réservoir est à l'arrière : l'arrière brûle plus vite. */
   update(dt: number, fire: number): void {
@@ -25,6 +27,7 @@ export class DamageState {
     this.brakeRear = Math.max(0, this.brakeRear - 0.06 * fire * dt);
     this.engine = Math.max(0, this.engine - 0.015 * fire * dt);
     this.body = Math.min(1, this.body + 0.04 * fire * dt);
+    this.battery = Math.max(0, this.battery - 0.05 * fire * dt);
   }
 
   onExplosion(): void {
@@ -33,6 +36,12 @@ export class DamageState {
     this.brakeFront = Math.max(0, this.brakeFront - 0.4);
     this.brakeRear = Math.max(0, this.brakeRear - 0.4);
     this.body = Math.min(1, this.body + 0.5);
+    this.battery = Math.max(0, this.battery - 0.7);
+  }
+
+  /** Choc violent : bornes arrachées, plaques endommagées. */
+  onHardImpact(): void {
+    this.battery = Math.max(0, this.battery - 0.25);
   }
 
   gripScale(i: number): number {
@@ -54,5 +63,6 @@ export class DamageState {
     this.tires.fill(1);
     this.brakeFront = this.brakeRear = 1;
     this.body = 0;
+    this.battery = 1;
   }
 }

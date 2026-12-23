@@ -435,7 +435,7 @@ export function createMaterials(maxAniso: number): Materials {
     hardware: std(brushed, { color: 0x8d9096 }, 2),
     disc: discMat(),
     caliper: new THREE.MeshPhysicalMaterial({ color: 0xc41414, metalness: 0.2, roughness: 0.38, clearcoat: 0.8 }),
-    pad: new THREE.MeshStandardMaterial({ color: 0x26211d, roughness: 0.9, metalness: 0.2 }),
+    pad: new THREE.MeshStandardMaterial({ color: 0xc98a3a, roughness: 0.8, metalness: 0.25 }), // matière de friction claire : mouvement visible
     steel: std(brushed, { color: 0x9a9ea4 }, 2),
     castIron: std(cast, { color: 0xffffff }, 2),
     alloy: std(cast, { color: 0xb9bcc2, metalness: 1 }, 3),

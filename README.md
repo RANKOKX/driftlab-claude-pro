@@ -25,6 +25,11 @@ npm run build      # production dans dist/
 | Manuel : rapport | E / F (suivant / précédent) ou 1–6, N point mort, V marche arrière |
 | Direction assistée au clavier | H |
 | ABS marche / arrêt | B |
+| Contact seul (sans démarreur) | Maj + I |
+| Capot (découpe pour voir le moteur) | M |
+| Phares | J |
+| Essais batterie : décharger / batterie neuve | U / Y |
+| Pousser la voiture (démarrage à l'élan) | Tab |
 | Faire le plein (maintenir, à l'arrêt, moteur coupé) | P |
 | Essais : percer le réservoir / étincelle / explosion forcée | L / O / Retour arrière |
 | Répartition de freinage avant/arrière | `]` / `[` (ou pavé `+` / `-`) |

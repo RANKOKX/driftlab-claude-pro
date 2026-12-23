@@ -4,7 +4,7 @@ import { rotateByQuat } from '../sim/fuel';
 import { clamp } from '../sim/math';
 import type { Vehicle } from '../sim/vehicle';
 
-interface EmitOpts {
+export interface EmitOpts {
   x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
   life: number;
@@ -16,7 +16,7 @@ interface EmitOpts {
 }
 
 /** Système de particules à tampon circulaire : position, couleur, taille et opacité évoluent avec l'âge de chaque particule. */
-class Particles {
+export class Particles {
   readonly points: THREE.Points;
   private readonly n: number;
   private head = 0;
@@ -137,8 +137,9 @@ export class FuelFx {
   shake = 0;
   private readonly flames = new Particles(900, true);
   private readonly smoke = new Particles(700, false);
-  private readonly drips = new Particles(120, false);
+  private readonly drips = new Particles(500, false);
   private readonly puddles: THREE.InstancedMesh;
+  private readonly streaks: THREE.InstancedMesh;
   private readonly burning: THREE.InstancedMesh;
   private readonly fireLight = new THREE.PointLight(0xff8a30, 0, 40, 1.6);
   private readonly ball: THREE.Mesh;
@@ -161,11 +162,12 @@ export class FuelFx {
     disc.rotateX(-Math.PI / 2);
     this.puddles = new THREE.InstancedMesh(
       disc,
-      new THREE.MeshStandardMaterial({ color: 0x1b140a, roughness: 0.08, metalness: 0.0, transparent: true, opacity: 0.7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
+      new THREE.MeshStandardMaterial({ color: 0x2a1a05, roughness: 0.04, metalness: 0.15, transparent: true, opacity: 0.82, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
       MAX_PUDDLES,
     );
     this.burning = new THREE.InstancedMesh(disc, new THREE.MeshBasicMaterial({ color: 0xff7a1a, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending }), MAX_PUDDLES);
-    for (const im of [this.puddles, this.burning]) {
+    this.streaks = new THREE.InstancedMesh(disc, this.puddles.material, MAX_PUDDLES);
+    for (const im of [this.puddles, this.burning, this.streaks]) {
       im.count = 0;
       im.frustumCulled = false;
       im.renderOrder = 3;
@@ -175,7 +177,7 @@ export class FuelFx {
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
     this.ring.rotation.x = -Math.PI / 2;
     for (const o of [this.ball, this.core, this.ring]) o.visible = false;
-    this.group.add(this.puddles, this.burning, this.flames.points, this.smoke.points, this.drips.points, this.fireLight, this.ball, this.core, this.ring);
+    this.group.add(this.puddles, this.streaks, this.burning, this.flames.points, this.smoke.points, this.drips.points, this.fireLight, this.ball, this.core, this.ring);
   }
 
   onEvent(ev: FuelEvent): void {
@@ -219,7 +221,7 @@ export class FuelFx {
     let nBurn = 0;
     for (const p of f.puddles) {
       if (nPud >= MAX_PUDDLES || nBurn >= MAX_PUDDLES) break;
-      const r = Math.max(p.radius, 0.04);
+      const r = Math.max(p.radius, 0.14); // taille minimale à l'écran (une fuite fine reste visible)
       this.s.set(r, 1, r);
       if (p.burning) {
         this.p.set(p.x, 0.014, p.z);
@@ -231,6 +233,21 @@ export class FuelFx {
       this.m.compose(this.p, this.q.identity(), this.s);
       this.puddles.setMatrixAt(nPud++, this.m);
     }
+    // traînée : deux flaques successives proches sont reliées par une trace étirée le long de la route
+    let nStreak = 0;
+    for (let i = 1; i < f.puddles.length && nStreak < MAX_PUDDLES; i++) {
+      const a = f.puddles[i - 1];
+      const b = f.puddles[i];
+      const d = Math.hypot(b.x - a.x, b.z - a.z);
+      if (d < 0.05 || d > 3) continue;
+      this.p.set((a.x + b.x) / 2, 0.0065, (a.z + b.z) / 2);
+      this.q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-(b.z - a.z), b.x - a.x));
+      this.s.set(d / 2 + 0.08, 1, Math.max(0.06, Math.min(a.radius, b.radius)));
+      this.m.compose(this.p, this.q, this.s);
+      this.streaks.setMatrixAt(nStreak++, this.m);
+    }
+    this.streaks.count = nStreak;
+    this.streaks.instanceMatrix.needsUpdate = true;
     this.puddles.count = nPud;
     this.burning.count = nBurn;
     this.puddles.instanceMatrix.needsUpdate = true;
@@ -272,14 +289,16 @@ export class FuelFx {
 
     // --- gouttes à l'orifice
     if (f.leakLps > 0.001 && !f.exploded) {
-      this.dripAcc += Math.min(f.leakLps * 400, 90) * dt;
+      this.dripAcc += Math.min(60 + f.leakLps * 500, 220) * dt; // jet continu : dense dès la moindre fuite
       const h = f.holes[0];
       if (h) {
         const hw = rotateByQuat(quat, { x: t.cx + h.x, y: t.cy - t.ly / 2, z: t.cz + h.z });
         while (this.dripAcc >= 1) {
           this.dripAcc -= 1;
           const vel = v.ch.vel;
-          this.drips.emit({ x: chassisPos.x + hw.x, y: chassisPos.y + hw.y, z: chassisPos.z + hw.z, vx: vel.x * 0.9 + rnd(-0.15, 0.15), vy: rnd(-0.4, 0.1), vz: vel.z * 0.9 + rnd(-0.15, 0.15), life: 0.35, s0: 0.05, s1: 0.04, c0: [0.85, 0.62, 0.15], c1: [0.6, 0.4, 0.1], a0: 0.9, gravity: 9.81, drag: 0.1 });
+          this.drips.emit({ x: chassisPos.x + hw.x + rnd(-0.015, 0.015), y: chassisPos.y + hw.y, z: chassisPos.z + hw.z + rnd(-0.015, 0.015), vx: vel.x * 0.75 + rnd(-0.25, 0.25), vy: rnd(-0.9, -0.2), vz: vel.z * 0.75 + rnd(-0.25, 0.25), life: rnd(0.3, 0.55), s0: 0.085, s1: 0.06, c0: [1.0, 0.72, 0.12], c1: [0.75, 0.48, 0.08], a0: 0.95, gravity: 9.81, drag: 0.8 });
+          if (Math.random() < 0.25) // éclaboussures au sol
+            this.drips.emit({ x: chassisPos.x + hw.x + rnd(-0.1, 0.1), y: 0.02, z: chassisPos.z + hw.z + rnd(-0.1, 0.1), vx: rnd(-0.8, 0.8), vy: rnd(0.4, 1.2), vz: rnd(-0.8, 0.8), life: 0.3, s0: 0.05, s1: 0.02, c0: [1.0, 0.75, 0.2], c1: [0.7, 0.45, 0.1], a0: 0.8, gravity: 9.81, drag: 0.5 });
         }
       }
     } else this.dripAcc = 0;

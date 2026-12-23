@@ -50,7 +50,7 @@ Règle de dépendance : `sim` ne connaît ni Three.js (sauf ses types de vecteur
 - Repère châssis : **X avant, Y haut, Z droite**, origine = centre de gravité (sol à y = −0,5 au repos). Angle de braquage positif = virage à gauche. Une roue qui avance tourne autour de −Z.
 - Les forces sont appliquées en **impulsions** (F·dt) pour ne dépendre d'aucune sémantique de force persistante de Rapier.
 
-## 4. Moteur (`engine.ts`)
+## 4. Moteur (`engine.ts`) — version initiale remplacée, voir §13
 
 - 4 cylindres en ligne, ordre 1-3-4-2, manetons à 0°/180°. Cinématique bielle-manivelle **exacte** : `drop(θ) = r(1−cosθ) + l − √(l²−r²sin²θ)`.
 - Couple de gaz de chaque cylindre = forme de pression (compression/détente polytropiques + dégagement de chaleur de Wiebe) × `dDrop/dθ`. La forme est étalonnée pour que le couple **moyen** sur un cycle égale la courbe de couple indiquée (courbe nette + frottement). Elle fournit les oscillations intra-cycle (ralenti irrégulier).
@@ -131,3 +131,48 @@ Chaîne simulée de bout en bout : effort de pédale (0..350 N) → servofrein �
 **Explosion** : la fraction du réservoir engloutie par le feu chauffe la paroi du ciel gazeux (seule la partie non mouillée chauffe vite : `C = 7 800·u + 300` J/K, u = fraction vide) ; à 300 °C : explosion si u ≥ 0,15, sinon (réservoir plein) rupture en grosse fuite enflammée. Énergie : masse participante `0,08·m_carburant + 0,0021·V_vide` ; ΔV du souffle `14·√(m/2,9)` m/s (≈ 14 m/s à 45 L) appliqué à la voiture (impulsion + moment, le réservoir étant derrière le CG) et aux corps dynamiques en `(3/r)^1,6` ; rayon de boule de feu `2,9·m^(1/3)`. Dégâts : moteur, pneus (adhérence), durites de frein, carbonisation, selon l'intensité du feu ; l'épave brûle 30 s.
 
 **Ravitaillement** : 0,9 L/s, voiture arrêtée, moteur coupé, pas de feu (touche P).
+
+## 13. Moteur thermodynamique (étape 4, `src/sim/engine.ts`)
+Sous-pas ≤ 2° de vilebrequin (et ≤ 0,25 ms) ; état par cylindre : masse, température, pression, carburant non brûlé, port et conduit d'admission.
+1. **Papillon** : angle = f(pédale^1,5) + by-pass de ralenti (PI) → débit d'orifice compressible (amorcé ou subsonique) vers le **collecteur** (volume).
+2. **Conduits** : débit avec inertie `dq/dt = (A/L)(p_collecteur − p_port − pertes)` puis volume du port : résonances qui façonnent la courbe de couple.
+3. **Soupapes** : levée en cosinus surélevé selon le cycle 720° (AOA 30° av. PMH, RFA 80° ap. PMB, AOE 60° av. PMB, RFE 22° ap. PMH), section = min(rideau, 85 % conduit) × Cd ; reflux possible.
+4. **Injection** : carburant proportionnel à l'air réellement admis (λ = 1, 0,9 à pleine charge, 0,8 au lancement) ; coupure en décélération (> 1 500 tr/min) et au rupteur.
+5. **Combustion** : allumage (cartographie d'avance), loi de Wiebe (a = 5, m = 2), énergie = carburant brûlable × 43 MJ/kg × 0,97.
+6. **Parois** : Woschni simplifié (facteur 0,61 issu du calage).
+7. **1re loi** : `d(m·cv·T) = dQ − p·dV + h_adm·dm_adm − h_ech·dm_ech`, γ(T) variable ; `p = m·R·T/V`.
+8. **Couple** : `(p − 1 bar)·A·d(drop)/dθ` + inertie des masses alternatives − frottements − alternateur + démarreur.
+9. **Échappement** : volume + silencieux (orifice) : contre-pression et température.
+La courbe de couple n'est **pas** utilisée par le calcul : les paramètres de respiration ont été calés numériquement pour s'en approcher (±12 % vérifié par test). Le pompage, le frein moteur, les irrégularités de ralenti et le calage résultent du modèle. Visuel : pistons, bielles, vilebrequin, soupapes, ressorts et arbres à cames (demi-régime) suivent l'angle moteur.
+
+## 14. Électricité (`src/sim/electrical.ts`) et démarrage à l'élan
+- Batterie 12 V 50 Ah : `U_vide = 10,6 + 2,1·SOC^0,45`, résistance interne `9 mΩ + 50 mΩ·(1−SOC)^2,5`, santé (dégâts) qui réduit tension et capacité.
+- Démarreur (moteur CC, couronne/pignon 12) : `I = (U_vide − U_consommateurs − k·12·ω) / (R_induit + R_interne)` ; couple = `k·12·I`. Contacteur à hystérésis : retombe sous 5,5 V en charge (« clic-clic »), recolle au-dessus de 8 V.
+- Alternateur (rapport 2,6, 90 A, 14,2 V régulés) : alimente les consommateurs et recharge ; prélève `U·I/0,65/ω` de couple. Consommateurs : contact 8 A, pompe 6 A, injection 6 A, phares 12 A, feux stop 3 A.
+- Calculateur : sous 6,5 V plus d'injection ni d'allumage.
+- **Démarrage à l'élan** : aucun script. Le solveur de transmission (§5) entraîne le vilebrequin depuis les roues ; dès 90 tr/min avec contact, carburant et tension, injection et allumage sont actifs ; le moteur est « démarré » au-dessus de 420 tr/min. Trop lent : compression qui retient, à-coups, arrêt.
+
+## 15. Alertes de télémétrie (`src/ui/alerts.ts`)
+| Grandeur | Orange | Rouge |
+|---|---|---|
+| Essence | < 7 L | < 3 L, fuite, vidange > 0,3 L/s |
+| Pompe | — | à sec |
+| Feu / paroi réservoir | nappe en feu / > 80 °C | feu sur la voiture / > 150 °C ou > 30 °C/s |
+| Régime | > 7 000 tr/min | rupteur ; < 500 moteur tournant |
+| Pression cylindre | > 75 bar | > 90 bar |
+| λ (moteur tournant) | hors 0,8–1,15 | hors 0,7–1,4 |
+| Échappement | > 1 000 °C | > 1 150 °C |
+| Tension (moteur tournant) | hors 13,2–14,8 V | hors 12,4–15,2 V |
+| Tension (contact seul / démarreur) | < 12,0 / < 9 V | < 11,5 / < 7 V, chute > 3 V/s |
+| Charge batterie | < 50 % | < 25 % |
+| Témoin de charge | — | alternateur inactif contact mis |
+| Disques | > 450 °C | > 650 °C ou > 60 °C/s |
+| Garnitures | > 400 °C ou < 4 mm | > 550 °C ou < 1,5 mm |
+| Vide servo | < 40 % | < 15 % |
+| Circuits de frein | > 100 bar | circuit perdu (ou > 130 bar) |
+| Glissement long. / dérive | > 0,12 / > 8° | > 0,25 / > 14° |
+| Patinage embrayage | > 150 tr/min | > 800 tr/min |
+| Choc ΔV | > 3 m/s | > 6 m/s |
+| Santés moteur / pneus / freins / batterie | < 60 / 70 / 60 / 70 % | < 20 / 40 / 30 / 30 % |
+| Carbonisation | > 10 % | > 30 % |
+Température des pneus : sera ajoutée avec le modèle thermique des pneus (étape 6).

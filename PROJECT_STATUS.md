@@ -8,8 +8,8 @@ _Dernière mise à jour : 15 décembre 2026 — session 2._
 | 1 | Défauts visuels + voie/roues calées sur le modèle | ✅ fait |
 | 2 | Freinage réel : hydraulique, servofrein à vide, thermique, fading, usure, ABS, frein à main | ✅ fait |
 | 3 | Carburant : réservoir, consommation, ballottement, fuite, flaque, incendie/explosion, ravitaillement | ✅ fait |
-| 4 | Moteur par pression de cylindre : papillon → air → injection → combustion → pression → couple, arbre à cames/soupapes visibles | ⏳ prochaine (« continue ») |
-| 5 | Transmission : embrayage thermique, synchros, forçage avec dégâts, cardans, différentiel par glissement | ⏳ |
+| 4 | Moteur par pression de cylindre + électricité (batterie, démarreur, alternateur, démarrage à l'élan) + alertes rouges + retours visuels | ✅ fait |
+| 5 | Transmission : embrayage thermique, synchros, forçage avec dégâts, cardans, différentiel par glissement (le démarrage à l'élan et le frein moteur restent portés par le solveur) | ⏳ prochaine (« continue ») |
 | 6 | Pneus (température, usure, pression), transfert de charge, collisions de base | ⏳ |
 
 ### Étape 1 — fait
@@ -23,6 +23,22 @@ _Dernière mise à jour : 15 décembre 2026 — session 2._
 Pédale → servofrein (vide du collecteur, réserve finie : moteur coupé la pédale devient dure) → maître-cylindre (pression = force / surface) → circuits AV/AR avec palonnier réglable et retard hydraulique → ABS par roue (désactivable) → étrier : force de serrage = pression × surface des pistons, couple = 2 × μ(T) × force × rayon effectif. Échauffement disque/garniture selon l'énergie dissipée, refroidissement selon la vitesse + rayonnement, fading au-delà de ~500 °C, usure de garniture, frein à main mécanique arrière. Visuel : plaquettes qui se rapprochent du disque, disques qui rougissent.
 **Approximations** : course visuelle des plaquettes amplifiée ×8 ; thermique à 2 nœuds par roue (pas de gradient dans le disque) ; pas d'ébullition du liquide de frein ; ABS = logique à seuils (pas de pompe détaillée) ; μ de garniture constant en pression.
 **Nouvelles touches** : `B` ABS, `[` `]` répartition avant/arrière (aide `K`). Télémétrie `G` : pédale, vide servo, pressions maître-cylindre/circuits/étriers, couple, températures disque et garniture, épaisseur de garniture, ABS par roue.
+
+### Étape 4 — fait (moteur, électricité, retours de Gabriel)
+- **Moteur** : thermodynamique par cylindre (papillon → air → conduits → soupapes → injection → allumage → combustion → pression → couple), ralenti régulé, rupteur, coupure en décélération, calage ; pistons, soupapes, ressorts et arbres à cames animés ; consommation = carburant réellement injecté ; température d'échappement réelle.
+- **Électricité** : batterie (charge, tension, résistance), démarreur avec appel de courant, chute de tension, lancement plus lent si faible et « clic-clic » si morte, alternateur avec couple prélevé, consommateurs, calculateur qui décroche, dégâts batterie (feu, explosion, choc), témoin au combiné.
+- **Démarrage à l'élan** : par la physique (roues → transmission → moteur), en manuel.
+- **Alertes** : télémétrie colorée (orange/rouge), seuils dans l'aide et dans TECHNICAL_ARCHITECTURE §15.
+- **Retours visuels** : `M` découpe le capot pour voir le moteur en vue normale (il est aussi visible en vues `X`, carrosserie fantôme plus transparente) ; culasse et cache translucides ; fuite : jet continu, éclaboussures, traînée reliée, repère rouge sur l'orifice (vue X) ; plaquettes claires avec course amplifiée ; disques qui rougissent dès ~250 °C ; fumée et étincelles de freins très chauds ; fumée de pneu selon le glissement ; phares.
+- **Nouvelles touches** : `M` capot, `J` phares, `U` décharger la batterie, `Y` batterie neuve, `Tab` pousser, `Maj+I` contact seul.
+- **Approximations** : modèle zéro-dimensionnel par cylindre (pas de gradients ni de cliquetis simulé) ; batterie sans température ; la découpe du capot est une coupe droite de la carrosserie (le modèle publié est d'un seul bloc) ; les pièces mécaniques étant dans un modèle paramétrique, certaines peuvent traverser légèrement la carrosserie, capot ouvert.
+
+### Comment tester l'étape 4
+1. `I` : démarreur (tension qui chute à ~9 V en `G`), ralenti ~850 tr/min ; `M` puis `C` (inspection) : moteur, soupapes et cames.
+2. Batterie : `U` plusieurs fois puis `I` (deux fois si besoin) : démarreur lent puis clics ; `Y` pour une batterie neuve.
+3. Élan : `T` (manuel), `U` jusqu'à 0 %, `Maj+I`, maintenir `Maj`, `Tab` deux ou trois fois, `2`, relâcher `Maj` : le moteur démarre par les roues. Trop lentement : à-coups puis arrêt.
+4. `G` : valeurs orange/rouges quand essence basse (`driftlab.vehicle.fuel.volumeL = 2`), fuite (`L`), freins chauds, rupteur, batterie faible.
+5. Fuite (`L`) à l'arrêt puis en roulant : jet et traînée. Freinages répétés : disques qui rougissent, fumée. Dérapage : fumée de pneu.
 
 ### Étape 3 — fait
 Réservoir de 60 L derrière l'essieu arrière, niveau réel en litres, consommation calculée depuis la puissance indiquée du moteur (≈ 49 L/h plein gaz, ≈ 0,7 L/h au ralenti), masse et répartition de poids qui varient avec le niveau, ballottement (oscillateur du premier mode, conservation du volume), crépine de pompe (famine en virage serré à bas niveau, panne sèche, apesanteur), fuite par orifice (Torricelli) avec flaques et traînée sur la route, allumage (manuel, étincelles de choc, échappement brûlant), nappes qui brûlent et se propagent, échauffement du réservoir, explosion (boule de feu, onde de choc, souffle qui projette la voiture et les caisses, caméra qui tremble), dégâts du feu (moteur, pneus, durites de frein, carbonisation), ravitaillement. Visuel : réservoir transparent avec surface du carburant animée (vues X), flaques brillantes, flammes, fumée, gouttes, boule de feu, lumière vacillante, combiné avec jauge d'essence et voyant de réserve, HUD, télémétrie (G).

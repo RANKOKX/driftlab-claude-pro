@@ -4,11 +4,12 @@ import type { CarSpec } from '../vehicles/types';
 import { AutoTransmission } from './autoTransmission';
 import { BrakeSystem } from './brakes';
 import { DamageState } from './damage';
+import { ElectricalSystem } from './electrical';
 import { FuelSystem, type FuelEvent } from './fuel';
 import { Corner, type Accumulator, type ChassisState } from './corner';
 import { Clutch, Gearbox, solveDriveline } from './drivetrain';
 import { Engine } from './engine';
-import { GRAVITY, RPM_TO_RAD, TAU, clamp, lerp, wrap } from './math';
+import { GRAVITY, RAD_TO_RPM, RPM_TO_RAD, TAU, clamp, lerp, wrap } from './math';
 import type { PhysicsWorld } from './world';
 
 export interface DriveInputs {
@@ -25,6 +26,11 @@ export interface DriveInputs {
   puncture?: boolean; // perce le réservoir (test)
   ignite?: boolean; // étincelle (test)
   explode?: boolean; // déclenche l'explosion du réservoir (test)
+  ignitionOnly?: boolean; // avec toggleIgnition : met le contact SANS démarreur (démarrage à l'élan)
+  push?: boolean; // pousse la voiture (+2,5 m/s) : essai de démarrage à l'élan
+  batteryDrain?: boolean; // essai : décharge la batterie d'un palier
+  batteryCharge?: boolean; // essai : batterie neuve / rechargée
+  toggleHeadlights?: boolean;
 }
 
 /** Braquage des roues avant avec géométrie d'Ackermann partielle. delta > 0 = virage à gauche. Retourne [gauche, droite]. */
@@ -48,6 +54,7 @@ export class Vehicle {
   readonly auto = new AutoTransmission();
   readonly brakes: BrakeSystem;
   readonly fuel: FuelSystem;
+  readonly electrical: ElectricalSystem;
   readonly damage = new DamageState();
   readonly sprungMass: number;
 
@@ -95,6 +102,7 @@ export class Vehicle {
   private impactImpulse = 0; // N·s, fenêtre glissante de 0,15 s
   impactDeltaV = 0;
   private lastMass = 0;
+  private hardImpactLatched = false;
   /** Événements (fuite, allumage, explosion…) à destination du rendu et de l'interface. */
   readonly events: FuelEvent[] = [];
 
@@ -126,6 +134,7 @@ export class Vehicle {
     this.gearAngles = new Array(this.gearbox.gearCount).fill(0);
     this.brakes = new BrakeSystem(spec.brakeSystem, spec.front.brake, spec.rear.brake);
     this.fuel = new FuelSystem(spec.fuel);
+    this.electrical = new ElectricalSystem(spec.electrical);
 
     // châssis : masse et inertie imposées, colliders sans densité ; l'origine du corps est le centre de gravité
     const hw = spec.hull.halfWidth;
@@ -175,6 +184,11 @@ export class Vehicle {
     return this.engine.rpm;
   }
 
+  /** Patinage d'embrayage (tr/min) : régime moteur - régime de l'arbre primaire (0 quand l'embrayage est collé ou au point mort). */
+  get clutchSlipRpm(): number {
+    return this.gearbox.total === 0 ? 0 : (this.engine.omega - this.inputOmega) * RAD_TO_RPM;
+  }
+
   /** Vitesse de roue moyenne des roues motrices ramenée au sol (m/s). */
   get drivenWheelSpeed(): number {
     return 0.5 * (this.corners[2].omega + this.corners[3].omega) * this.corners[2].reff;
@@ -192,6 +206,7 @@ export class Vehicle {
     this.brakes.reset();
     this.fuel.reset();
     this.damage.reset();
+    this.electrical.reset(this.electrical.soc); // la charge de la batterie est conservée (essais), sa santé est rétablie
     this.exhaustTemp = 20;
     this.impactImpulse = 0;
     this.lastMass = 0; // force la remise à jour de la masse au prochain pas
@@ -242,13 +257,28 @@ export class Vehicle {
         e.starter = false;
       } else {
         e.ignition = true;
-        e.starter = true;
+        e.starter = !inp.ignitionOnly; // contact seul : pas de démarreur (la voiture peut démarrer à l'élan)
         this.starterTime = 0;
       }
     }
     if (e.starter) {
       this.starterTime += dt;
       if (this.starterTime > 6) e.starter = false;
+    }
+    // essais électriques et poussée
+    if (inp.batteryDrain) {
+      const levels = [0.6, 0.35, 0.2, 0.08, 0.0];
+      this.electrical.setCharge(levels.find((l) => l < this.electrical.soc - 0.01) ?? 0);
+    }
+    if (inp.batteryCharge) {
+      this.electrical.setCharge(1);
+      this.damage.battery = 1;
+    }
+    if (inp.toggleHeadlights) this.electrical.headlights = !this.electrical.headlights;
+    if (inp.push) {
+      const m = this.lastMass || this.sprungMass;
+      const J = ch.fwd.clone().multiplyScalar(m * 2.5);
+      this.body.applyImpulse({ x: J.x, y: 0, z: J.z }, true);
     }
 
     // ---- carburant, chocs, feu ----
@@ -263,12 +293,11 @@ export class Vehicle {
     this.gApp.set(0, -GRAVITY, 0).sub(this.accFilt).applyQuaternion(this.invQuat); // gravité apparente dans le repère châssis
     this.impactImpulse = this.impactImpulse * Math.exp(-dt / 0.15) + this.physics.impactForce * dt;
     this.impactDeltaV = this.impactImpulse / this.lastMass;
-    const exhaustTarget = e.running ? 250 + 520 * e.load * clamp(e.rpm / 5000, 0.4, 1.2) : 20;
-    this.exhaustTemp += (exhaustTarget - this.exhaustTemp) * (1 - Math.exp(-dt / (exhaustTarget > this.exhaustTemp ? 20 : 60)));
+    this.exhaustTemp = e.exhaustTempC; // température réelle du collecteur d'échappement (modèle moteur)
     const fctx = {
       dt,
       gApp: { x: this.gApp.x, y: this.gApp.y, z: this.gApp.z },
-      engine: { running: e.running, rpm: e.rpm, load: e.load, pedal: e.pedal, fuelCut: e.fuelCut, indicatedMean: e.indicatedMean },
+      engine: { running: e.running, rpm: e.rpm, load: e.load, pedal: e.pedal, fuelCut: e.fuelCut, fuelFlowKgs: e.fuelFlowKgs },
       pos: { x: ch.pos.x, y: ch.pos.y, z: ch.pos.z },
       quat: ch.quat,
       vel: { x: ch.vel.x, y: ch.vel.y, z: ch.vel.z },
@@ -286,6 +315,10 @@ export class Vehicle {
       this.events.push(ev);
       if (ev.type === 'explosion') this.applyBlast(ev.center, ev.deltaV);
     }
+    if (this.impactDeltaV > 12 && !this.hardImpactLatched) {
+      this.hardImpactLatched = true;
+      this.damage.onHardImpact();
+    } else if (this.impactDeltaV < 3) this.hardImpactLatched = false;
     this.damage.update(dt, this.fuel.carFire);
     e.fuelStarved = this.fuel.starved;
     e.dead = this.damage.engineDead;
@@ -363,6 +396,12 @@ export class Vehicle {
     const v2 = ch.vel.length();
     this.acc.force.addScaledVector(ch.vel, -0.5 * spec.aero.rho * spec.aero.cdA * v2);
     this.acc.force.addScaledVector(ch.up, -0.5 * spec.aero.rho * spec.aero.clA * v2 * v2);
+
+    // ---- circuit électrique : démarreur, alternateur, consommateurs, calculateur ----
+    this.electrical.step(dt, { ignition: e.ignition, starterCmd: e.starter, engineOmega: e.omega, running: e.running, braking: brake > 0.1, health: this.damage.battery });
+    e.ecuPowered = this.electrical.ecuPowered;
+    e.starterTorque = this.electrical.starterTorque;
+    e.alternatorTorque = this.electrical.alternatorTorque;
 
     // ---- moteur + chaîne cinématique ----
     const Te = e.computeNetTorque(dt);

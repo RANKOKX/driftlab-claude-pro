@@ -41,6 +41,8 @@ import {
 import { DISC_FACE_IN, DISC_FACE_OUT, buildBrake, buildRim, buildTireGeometry } from './parts/wheelParts';
 import { tubeBetween, v3 } from './geo';
 import { buildFuelParts } from './parts/fuelParts';
+import { buildCamshaft, buildValve, buildValveSpring } from './parts/valveParts';
+import { DEG } from '../sim/math';
 
 export type BodyMode = 0 | 1 | 2 | 3; // 0 pleine, 1 fantôme, 2 sans carrosserie, 3 mécanique seule
 
@@ -140,6 +142,21 @@ export class CarView {
   private liquidMat: THREE.MeshPhysicalMaterial | null = null;
   private readonly baseColors = new Map<THREE.Material, THREE.Color>();
   private lastChar = -1;
+  private readonly valves: { mesh: THREE.Mesh; spring: THREE.Mesh; cyl: number; intake: boolean; y: number }[] = [];
+  private readonly camGroups: THREE.Group[] = [];
+  private holeMarker: THREE.Mesh | null = null;
+  private bayLight: THREE.PointLight | null = null;
+  hoodOpen = false;
+  /** Boîte « capot » (repère châssis) découpée dans la carrosserie : x, y, z. */
+  private readonly hoodPlanes: THREE.Plane[] = [
+    new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0.45),
+    new THREE.Plane(new THREE.Vector3(1, 0, 0), -2.35),
+    new THREE.Plane(new THREE.Vector3(0, -1, 0), -0.12),
+    new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.7),
+    new THREE.Plane(new THREE.Vector3(0, 0, -1), -0.62),
+    new THREE.Plane(new THREE.Vector3(0, 0, 1), -0.62),
+  ];
+  private readonly worldPlanes = this.hoodPlanes.map((p) => p.clone());
   private readonly cabinStatic: THREE.Object3D[] = [];
   private readonly cabinControls: THREE.Object3D[] = [];
   private readonly ownSteering: THREE.Object3D[] = [];
@@ -262,8 +279,8 @@ export class CarView {
     this.drivelineGroup.add(eg);
     const blk = buildBlock(spec.engine);
     mesh(blk.block, m.alloyGhost, eg);
-    mesh(blk.head, m.alloy, eg);
-    mesh(blk.cover, m.paint, eg);
+    mesh(blk.head, m.alloyGhost, eg);
+    mesh(blk.cover, m.alloyGhost, eg);
     mesh(blk.pan, m.alloy, eg);
     mesh(blk.bell, m.alloyGhost, eg);
     mesh(blk.intake, m.alloy, eg);
@@ -281,6 +298,8 @@ export class CarView {
       this.pistons.push(mesh(pg, m.piston, eg, false));
       this.rods.push(mesh(rg, m.rod, eg, false));
     }
+
+    this.buildValvetrain(eg);
 
     // boîte
     const gb = buildGearbox(spec.gearbox);
@@ -356,6 +375,76 @@ export class CarView {
     void cylX;
   }
 
+  /** Soupapes (2 admission + 2 échappement par cylindre), ressorts et arbres à cames tournant à demi-régime. */
+  private buildValvetrain(eg: THREE.Group): void {
+    const { m, v } = this;
+    const spec = v.spec.engine;
+    const th = spec.thermo;
+    const n = spec.cylinders;
+    const valveGeoI = buildValve(th.intakeValve.diameter);
+    const valveGeoE = buildValve(th.exhaustValve.diameter);
+    const springGeo = buildValveSpring();
+    const deck = 0.2;
+    for (let c = 0; c < n; c++) {
+      for (const intake of [true, false]) {
+        for (const dx of [-0.019, 0.019]) {
+          const z = intake ? -0.024 : 0.024;
+          const x = cylX(c, n) + dx;
+          const mm = mesh(intake ? valveGeoI : valveGeoE, intake ? m.gear : m.exhaust, eg);
+          mm.position.set(x, deck - 0.001, z);
+          const sp = mesh(springGeo, m.spring, eg);
+          sp.position.set(x, deck + 0.045, z);
+          this.valves.push({ mesh: mm, spring: sp, cyl: c, intake, y: deck - 0.001 });
+        }
+      }
+    }
+    // arbres à cames : chaque came pointe vers la soupape au milieu de sa levée
+    for (const intake of [true, false]) {
+      const vs = intake ? th.intakeValve : th.exhaustValve;
+      const peak = ((vs.open + vs.close) / 2) * DEG;
+      const lobes: { x: number; angle: number }[] = [];
+      for (let c = 0; c < n; c++) {
+        const psiPeak = peak + v.engine.fireOffset(c);
+        const alphaPeak = psiPeak / 2;
+        for (const dx of [-0.019, 0.019]) lobes.push({ x: cylX(c, n) + dx, angle: alphaPeak + Math.PI });
+      }
+      const g = new THREE.Group();
+      g.position.set(0, deck + 0.132, intake ? -0.024 : 0.024);
+      mesh(buildCamshaft(lobes, n * 0.092 + 0.04), m.steel, g);
+      eg.add(g);
+      this.camGroups.push(g);
+    }
+  }
+
+  private updateValvetrain(): void {
+    const e = this.v.engine;
+    for (const val of this.valves) {
+      const lift = val.intake ? e.intakeLift(val.cyl) : e.exhaustLift(val.cyl);
+      val.mesh.position.y = val.y - lift;
+      val.spring.scale.y = 1 - lift / 0.06;
+    }
+    for (const g of this.camGroups) g.rotation.x = -e.psi / 2;
+  }
+
+  /** Ouvre (découpe) la zone capot de la carrosserie pour voir le moteur en vue normale. */
+  setHood(open: boolean): void {
+    this.hoodOpen = open;
+    const mats = new Set<THREE.Material>([this.m.paint, this.m.innerShell, this.m.glass, this.m.trim, this.m.carbon, this.m.chrome]);
+    this.bodyGroup.traverse((o) => {
+      const mm = (o as THREE.Mesh).material;
+      if (mm) (Array.isArray(mm) ? mm : [mm]).forEach((x) => mats.add(x));
+    });
+    if (this.modelRes) for (const x of this.modelRes.materials) mats.add(x);
+    for (const mat of mats) {
+      mat.clippingPlanes = open ? this.worldPlanes : null;
+      mat.clipIntersection = open;
+      mat.clipShadows = open;
+      mat.needsUpdate = true;
+    }
+    this.drivelineGroup.visible = !this.modelRes || this.mode >= 1 || open;
+    if (this.bayLight) this.bayLight.intensity = open ? 1.2 : 0;
+  }
+
   // ------------------------------------------------------------------ carburant
   private buildFuelTank(): void {
     const { m, v } = this;
@@ -370,6 +459,14 @@ export class CarView {
     liq.renderOrder = 1;
     this.drivelineGroup.add(liq);
     this.liquid = liq;
+    const marker = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.008, 8, 24), new THREE.MeshStandardMaterial({ color: 0xff2a1a, emissive: 0xff2a1a, emissiveIntensity: 1.5 }));
+    marker.rotation.x = Math.PI / 2;
+    marker.visible = false;
+    this.drivelineGroup.add(marker);
+    this.holeMarker = marker;
+    this.bayLight = new THREE.PointLight(0xfff4e0, 0, 2.2, 1.8);
+    this.bayLight.position.set(ENGINE_POS.x, ENGINE_POS.y + 0.55, 0);
+    this.root.add(this.bayLight);
     this.liquidGrid = { x: f.gridX, z: f.gridZ };
   }
 
@@ -402,6 +499,11 @@ export class CarView {
     liq.geometry.computeVertexNormals();
     liq.visible = fuel.volumeL > 0.01;
     if (this.liquidMat) this.liquidMat.emissive.setRGB(fuel.engulf * 0.6, fuel.engulf * 0.18, 0);
+    if (this.holeMarker) {
+      const h = fuel.holes[0];
+      this.holeMarker.visible = !!h;
+      if (h) this.holeMarker.position.set(t.cx + h.x, t.cy - t.ly / 2 - 0.004, t.cz + h.z);
+    }
   }
 
   /** Carbonisation de la carrosserie (suie) et vitres encrassées, d'après les dégâts. */
@@ -561,7 +663,10 @@ export class CarView {
     cv.upright.rotation.x = -(p.uprightAngle - g.uprightAngle0);
     cv.steerPivot.quaternion.setFromAxisAngle(cv.kpAxis, c.steer * c.side);
     cv.spin.rotation.z = -c.spin;
-    cv.discMat.emissiveIntensity = smoothstep(380, 820, c.temp) * 1.3;
+    // rougeoiement : rouge sombre dès ~250 °C (lisibilité), orange vif vers 800 °C
+    const heat = smoothstep(230, 800, c.temp);
+    cv.discMat.emissive.setRGB(0.55 + 0.45 * heat, 0.02 + 0.42 * heat * heat, 0.0);
+    cv.discMat.emissiveIntensity = heat * 2.4;
     // garnitures : elles se rapprochent du disque avec la pression d'étrier et s'amincissent avec l'usure
     const bs = this.v.brakes;
     const gap = bs.padGap(cv.index);
@@ -667,6 +772,12 @@ export class CarView {
     this.updateCornersAll();
     this.updateFuelTank();
     this.updateChar();
+    this.updateValvetrain();
+    this.m.lampFront.emissiveIntensity = v.electrical.headlights && v.electrical.voltage > 9 ? 2.4 : 0.25;
+    if (this.hoodOpen) {
+      this.root.updateMatrixWorld(true);
+      for (let i = 0; i < 6; i++) this.worldPlanes[i].copy(this.hoodPlanes[i]).applyMatrix4(this.root.matrixWorld);
+    }
 
     // habitacle : volant, pédales, levier
     const spinner = this.steeringWheel.userData.spinner as THREE.Group;
@@ -736,13 +847,13 @@ export class CarView {
     const model = this.modelRes;
     for (const mat of [m.paint, m.innerShell]) {
       mat.transparent = ghost;
-      mat.opacity = ghost ? 0.13 : 1;
+      mat.opacity = ghost ? 0.08 : 1;
       mat.depthWrite = !ghost;
       mat.needsUpdate = true;
     }
     this.shellMeshes.forEach((s) => (s.castShadow = !ghost && mode === 0));
     this.bodyGroup.visible = !model && mode <= 1;
-    this.drivelineGroup.visible = !model || mode >= 1;
+    this.drivelineGroup.visible = !model || mode >= 1 || this.hoodOpen;
     this.cabinGroup.visible = mode <= 2;
     m.glass.opacity = ghost ? 0.1 : 0.38;
     if (model) {
@@ -752,7 +863,7 @@ export class CarView {
         const b = this.modelBackup.get(mat);
         if (!b || mat === m.glass) continue;
         mat.transparent = ghost ? true : b.transparent;
-        mat.opacity = ghost ? 0.13 : b.opacity;
+        mat.opacity = ghost ? 0.08 : b.opacity;
         mat.depthWrite = ghost ? false : b.depthWrite;
         mat.needsUpdate = true;
       }
