@@ -11,6 +11,10 @@ export interface UiEvents {
   toggleHelp: boolean;
   toggleHood: boolean;
   toggleAbs: boolean;
+  /** Vue technique : bascule, système précédent/suivant, ralenti. */
+  toggleTech: boolean;
+  techStep: number;
+  cycleRate: boolean;
   /** Variation de la répartition de freinage avant (palonnier) : + vers l'avant, - vers l'arrière. */
   biasDelta: number;
 }
@@ -120,11 +124,19 @@ export class Controls {
         toggleHelp: this.edge('k'),
         toggleHood: this.edge('m'),
         toggleAbs: this.edge('b'),
+        toggleTech: this.edge('enter'),
+        techStep: (this.edge('Digit8', 'Numpad8') ? 1 : 0) - (this.edge('Digit7', 'Numpad7') ? 1 : 0),
+        cycleRate: this.edge('Digit9', 'Numpad9'),
         biasDelta: (this.edge('BracketRight', 'NumpadAdd') ? 0.01 : 0) - (this.edge('BracketLeft', 'NumpadSubtract') ? 0.01 : 0),
       } as UiEvents,
     };
     this.pressed = new Set();
     return out;
+  }
+
+  /** Simule l'appui d'une touche (boutons de l'interface). */
+  tap(key: string): void {
+    this.pressed.add(key);
   }
 
   isDown(key: string): boolean {

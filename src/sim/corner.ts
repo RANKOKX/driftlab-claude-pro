@@ -101,6 +101,9 @@ export class Corner {
   resist0 = 0;
   kImpl = 0;
   brakeSigned = 0;
+  /** Vitesse de glissement de la gomme sur le sol (m/s) et puissance de frottement (W) : chauffe le pneu, dépose la gomme. */
+  slipSpeed = 0;
+  slipPower = 0;
   readonly hub = new Vector3();
   readonly axleDir = new Vector3(0, 0, -1);
   readonly contact = new Vector3();
@@ -218,6 +221,8 @@ export class Corner {
         this.slipRatio = this.kf;
         this.slipAngle = Math.atan(-this.sf);
         kw = (this.reff * this.reff * a * F.slopeX) / den;
+        this.slipSpeed = Math.hypot(rw - vx, vy);
+        this.slipPower = Math.abs(fx * (rw - vx)) + Math.abs(fy * vy);
         ftire.addScaledVector(nrm, fn).addScaledVector(df, fx).addScaledVector(dl, fy);
       }
     }
@@ -227,6 +232,8 @@ export class Corner {
       this.sigma = 0;
       this.slipRatio = 0;
       this.slipAngle = 0;
+      this.slipSpeed = 0;
+      this.slipPower = 0;
       this.reff = t.radius;
     }
     this.fn = fn;

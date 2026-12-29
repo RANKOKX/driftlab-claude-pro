@@ -53,9 +53,9 @@ export const RULES: Rule[] = [
   { id: 'fire', label: 'Feu', doc: 'rouge dès que le carburant brûle, orange si une nappe est en feu', eval: (v) => (v.fuel.carFire > 0.03 || v.fuel.exploded ? 'bad' : v.fuel.puddles.some((p) => p.burning) ? 'warn' : 'ok') },
   { id: 'wall', label: 'Paroi réservoir', doc: 'orange > 80 °C, rouge > 150 °C ou > 30 °C/s', eval: (v, t) => (t.rate('wall') > 30 ? 'bad' : high(v.fuel.wallTemp, 80, 150)) },
   { id: 'rpm', label: 'Régime', doc: 'orange > 7 000 tr/min, rouge au rupteur ; rouge < 500 tr/min moteur tournant (risque de calage)', eval: (v) => (v.engine.fuelCut || v.rpm > 7450 ? 'bad' : v.engine.running && v.rpm < 500 ? 'bad' : v.rpm > 7000 ? 'warn' : 'ok') },
-  { id: 'pmax', label: 'Pression cylindre', doc: 'orange > 75 bar, rouge > 90 bar (cliquetis)', eval: (v) => high(v.engine.pmaxBar, 75, 90) },
+  { id: 'pmax', label: 'Pression cylindre', doc: 'orange > 95 bar, rouge > 110 bar', eval: (v) => high(v.engine.pmaxBar, 95, 110) },
   { id: 'lambda', label: 'Richesse λ', doc: 'orange hors 0,8–1,15, rouge hors 0,7–1,4 (moteur tournant)', eval: (v) => (!v.engine.running ? 'ok' : v.engine.lambda > 1.4 || v.engine.lambda < 0.7 ? 'bad' : v.engine.lambda > 1.15 || v.engine.lambda < 0.8 ? 'warn' : 'ok') },
-  { id: 'exh', label: 'Échappement', doc: 'orange > 1 000 °C, rouge > 1 150 °C', eval: (v) => high(v.engine.exhaustTempC, 1000, 1150) },
+  { id: 'exh', label: 'Échappement', doc: 'orange > 1 050 °C, rouge > 1 150 °C', eval: (v) => high(v.engine.exhaustTempC, 1050, 1150) },
   { id: 'volt', label: 'Tension batterie', doc: 'moteur tournant : normal 13,2–14,8 V, rouge hors 12,4–15,2 V ; contact seul : orange < 12,0 V, rouge < 11,5 V ; au démarreur : orange < 9 V, rouge < 7 V ; rouge si chute > 3 V/s', eval: (v, t) => {
       const e = v.electrical;
       if (v.engine.starter && e.starterCurrent > 0) return low(e.voltage, 9, 7);
@@ -76,6 +76,12 @@ export const RULES: Rule[] = [
   { id: 'slip', label: 'Glissement long.', doc: 'orange > 0,12 (pic du pneu), rouge > 0,25 (blocage / patinage)', eval: (v) => high(maxOf(v.corners.map((c) => Math.abs(c.slipRatio))), 0.12, 0.25) },
   { id: 'alpha', label: 'Dérive', doc: 'orange > 8°, rouge > 14°', eval: (v) => high(maxOf(v.corners.map((c) => Math.abs(c.slipAngle))) * (180 / Math.PI), 8, 14) },
   { id: 'clutch', label: 'Patinage embrayage', doc: 'orange > 150 tr/min d\'écart, rouge > 800 tr/min', eval: (v) => high(Math.abs(v.clutchSlipRpm), 150, 800) },
+  { id: 'knock', label: 'Cliquetis', doc: 'orange : le calculateur retarde l\'allumage de plus de 3°, rouge : plus de 9°', eval: (v) => high(v.engine.knockRetard, 3, 9) },
+  { id: 'rail', label: 'Pression d\'essence', doc: 'orange < 2,6 bar, rouge < 2 bar (contact mis)', eval: (v) => (v.engine.ignition ? low(v.engine.rail.bar, 2.6, 2) : 'ok') },
+  { id: 'clutchT', label: 'Embrayage chaud', doc: 'orange > 250 °C, rouge > 380 °C (la garniture glace et patine)', eval: (v) => high(v.clutch.liningC, 250, 380) },
+  { id: 'synchro', label: 'Synchros', doc: 'orange < 60 %, rouge < 25 %', eval: (v) => low(Math.min(...v.gearbox.synchro) * 100, 60, 25) },
+  { id: 'tireT', label: 'Pneus chauds', doc: 'orange > 120 °C, rouge > 170 °C (la gomme graisse)', eval: (v) => high(maxOf(v.tires.map((t) => t.surfC)), 120, 170) },
+  { id: 'tread', label: 'Gomme', doc: 'orange < 3 mm, rouge < 1,2 mm', eval: (v) => low(Math.min(...v.tires.map((t) => t.treadMm)), 3, 1.2) },
   { id: 'impact', label: 'Choc', doc: 'orange > 3 m/s, rouge > 6 m/s (percement du réservoir)', eval: (v) => high(v.impactDeltaV, 3, 6) },
   { id: 'dmgEngine', label: 'Santé moteur', doc: 'orange < 60 %, rouge < 20 %', eval: (v) => low(v.damage.engine * 100, 60, 20) },
   { id: 'dmgTires', label: 'Santé pneus', doc: 'orange < 70 %, rouge < 40 %', eval: (v) => low(Math.min(...v.damage.tires) * 100, 70, 40) },

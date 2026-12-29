@@ -132,18 +132,18 @@ Chaîne simulée de bout en bout : effort de pédale (0..350 N) → servofrein �
 
 **Ravitaillement** : 0,9 L/s, voiture arrêtée, moteur coupé, pas de feu (touche P).
 
-## 13. Moteur thermodynamique (étape 4, `src/sim/engine.ts`)
-Sous-pas ≤ 2° de vilebrequin (et ≤ 0,25 ms) ; état par cylindre : masse, température, pression, carburant non brûlé, port et conduit d'admission.
-1. **Papillon** : angle = f(pédale^1,5) + by-pass de ralenti (PI) → débit d'orifice compressible (amorcé ou subsonique) vers le **collecteur** (volume).
-2. **Conduits** : débit avec inertie `dq/dt = (A/L)(p_collecteur − p_port − pertes)` puis volume du port : résonances qui façonnent la courbe de couple.
-3. **Soupapes** : levée en cosinus surélevé selon le cycle 720° (AOA 30° av. PMH, RFA 80° ap. PMB, AOE 60° av. PMB, RFE 22° ap. PMH), section = min(rideau, 85 % conduit) × Cd ; reflux possible.
-4. **Injection** : carburant proportionnel à l'air réellement admis (λ = 1, 0,9 à pleine charge, 0,8 au lancement) ; coupure en décélération (> 1 500 tr/min) et au rupteur.
-5. **Combustion** : allumage (cartographie d'avance), loi de Wiebe (a = 5, m = 2), énergie = carburant brûlable × 43 MJ/kg × 0,97.
-6. **Parois** : Woschni simplifié (facteur 0,61 issu du calage).
-7. **1re loi** : `d(m·cv·T) = dQ − p·dV + h_adm·dm_adm − h_ech·dm_ech`, γ(T) variable ; `p = m·R·T/V`.
-8. **Couple** : `(p − 1 bar)·A·d(drop)/dθ` + inertie des masses alternatives − frottements − alternateur + démarreur.
-9. **Échappement** : volume + silencieux (orifice) : contre-pression et température.
-La courbe de couple n'est **pas** utilisée par le calcul : les paramètres de respiration ont été calés numériquement pour s'en approcher (±12 % vérifié par test). Le pompage, le frein moteur, les irrégularités de ralenti et le calage résultent du modèle. Visuel : pistons, bielles, vilebrequin, soupapes, ressorts et arbres à cames (demi-régime) suivent l'angle moteur.
+## 13. Moteur physique (`src/sim/engine.ts`, `gas.ts`, `flame.ts`, `fuelRail.ts`, `liquid.ts`)
+Sous-pas ≤ 2° de vilebrequin et ≤ 0,25 ms ; gaz et mécanique avancent ensemble.
+1. **Réservoir** (`liquid.ts`) : Saint-Venant sur 14 × 10 cellules, grille décalée, flux limités (épaisseur ≥ 0, masse exacte), plafond par contre-pression, dispersion `tanh(kh)/kh`.
+2. **Circuit d'essence** (`fuelRail.ts`) : `dp/dt = (Q_pompe(U, p) − Q_injecteurs) / souplesse`, régulateur 3 bar ; injecteur `ṁ = Cd·A·√(2ρΔp)`, durée calculée par le calculateur d'après l'air du cycle précédent.
+3. **Évaporation** : sur la soupape chaude (9 ms), puis des gouttelettes dans le cylindre (d'autant plus vite que le gaz est chaud, 350 kJ/kg prélevés au gaz). Seule la vapeur brûle.
+4. **Air** : papillon (orifice compressible) → collecteur → conduits (inertie) → soupapes ; air, vapeur et gaz résiduels suivis séparément, refoulement compris.
+5. **Flamme** (`flame.ts`) : noyau à l'étincelle, entraînement `ρ_u·A_f·(u' + S_L)`, combustion à l'échelle de Taylor `τ = λ_T/S_L`, `A_f` = sphère coupée par la culasse, le piston et la chemise ; `S_L(T, p, richesse, résiduels)`.
+6. **Chaleur** : `min(essence, air/14,7) × 43 MJ/kg × 0,97`. **Gaz** (`gas.ts`) : énergies NASA, dissociation à l'équilibre (table T × p), deux zones à la même pression.
+7. **Parois** : Woschni complet (terme de combustion), coefficient publié. **Cliquetis** : intégrale `∫dt/τ` de Douaud et Eyzat ; le calculateur retarde l'allumage.
+8. **Mécanique** : `J(θ)·α = Σ F_gaz·x' − Σ m·x'·x''·ω² − frottements − charge` ; effort de bielle, poussée latérale et couple par cylindre exposés. Travail échangé avec la pression moyenne du sous-pas : énergie conservée.
+9. **Échappement** : volume + silencieux, contre-pression et température.
+`traces[c]` relève chaque cylindre tous les 4° (affichage) ; `power` et `work` donnent le bilan d'énergie. La courbe de couple de la fiche ne sert qu'aux tests.
 
 ## 14. Électricité (`src/sim/electrical.ts`) et démarrage à l'élan
 - Batterie 12 V 50 Ah : `U_vide = 10,6 + 2,1·SOC^0,45`, résistance interne `9 mΩ + 50 mΩ·(1−SOC)^2,5`, santé (dégâts) qui réduit tension et capacité.
@@ -176,3 +176,17 @@ La courbe de couple n'est **pas** utilisée par le calcul : les paramètres de r
 | Santés moteur / pneus / freins / batterie | < 60 / 70 / 60 / 70 % | < 20 / 40 / 30 / 30 % |
 | Carbonisation | > 10 % | > 30 % |
 Température des pneus : sera ajoutée avec le modèle thermique des pneus (étape 6).
+
+## 16. Mécanique visible (`src/render/mechanics.ts`, `focus.ts`, `parts/cutawayParts.ts`, `ui/techUi.ts`, `ui/techPanel.ts`)
+- **Lecture seule** : le rendu ne modifie jamais la simulation. `Engine.traceP/traceT` relèvent pression et température du cylindre 1 tous les 4° ; les quatre cylindres lisent ce relevé à leur propre phase.
+- **`VisualClock`** : intègre les vitesses réelles multipliées par un même facteur k (≤ 1) pour que l'arbre le plus rapide reste sous ~8 rad/s à l'écran. Rapports, phases et engrènements sont donc conservés.
+- **`Focus`** : chaque pièce porte la liste de ses systèmes ; hors sujet, elle passe en matière « radiographie » (ou disparaît si `hide`). Passer par `focus.setMaterial` pour changer la matière d'une pièce.
+- **`FlowLine`** : billes le long d'une courbe, vitesse et sens = débit ou intensité.
+- **`LivePip`** : second rendu (calque 1) limité au groupe moteur, dans un coin de l'écran pendant la conduite.
+- **Ajouter une étiquette** : une entrée dans `Mechanics.buildLabels`.
+
+## 17. Transmission et pneus (`src/sim/drivetrain.ts`, `src/sim/tireState.ts`)
+- Embrayage : P = C·Δω ; garniture 420 J/K, volant + plateau 3 900 J/K ; μ(T) stable jusqu'à 250 °C, 55 % à 450 °C ; usure accélérée au-delà de 300 °C.
+- Synchro : durée = 0,08 s + J·Δω / 55 N·m (davantage s'il est usé). Sans embrayer : −3 % et plus par craquement, passage en force au 3e essai en 2 s (−15 %), rapport perdu à 0 %.
+- Pneu : 50 % de la puissance de glissement dans 1 mm de gomme, convection ≈ 10 + 3·v W/(m²·K), conduction vers la carcasse et la route ; P·V = nRT ; μ maximal entre 70 et 105 °C ; usure 0,4 mm par MJ/m².
+- Traces (`render/skidMarks.ts`) : noirceur = puissance de glissement / surface balayée (kJ/m²).

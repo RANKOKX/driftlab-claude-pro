@@ -128,7 +128,11 @@ describe('ballottement et crépine de pompe', () => {
       const nz = 60;
       for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) vol += f.depthAt(((i + 0.5) / nx) * t.lx - t.lx / 2, ((j + 0.5) / nz) * t.lz - t.lz / 2);
       vol *= (t.lx / nx) * (t.lz / nz) * 1000;
-      expect(Math.abs(vol / v - 1)).toBeLessThan(0.04);
+      expect(Math.abs(vol / v - 1)).toBeLessThan(0.06); // surface interpolée (affichage)
+      // le liquide lui-même : volume exact, même secoué dans tous les sens pendant 3 s
+      for (let i = 0; i < 720; i++) f.update(ctx({ gApp: { x: 9 * Math.sin(i * 0.05), y: -9.81, z: 8 * Math.cos(i * 0.031) } }));
+      expect(f.liquid.volume * 1000).toBeCloseTo(v, 6);
+      expect(Math.min(...f.liquid.h)).toBeGreaterThanOrEqual(0);
     }
   });
 
@@ -367,7 +371,7 @@ describe('dégâts', () => {
     expect(e.engine).toBeLessThan(0.5);
     expect(e.tires[0]).toBeCloseTo(0.5, 6);
   });
-  it('un moteur mort ou affamé ne démarre pas et cale', () => {
+  it('un moteur mort ou sans courant ne démarre pas et cale', () => {
     const e = new Engine(car.engine);
     e.ignition = true;
     e.starter = true;
@@ -378,7 +382,7 @@ describe('dégâts', () => {
     const s = new Engine(car.engine);
     s.ignition = true;
     s.starter = true;
-    s.fuelStarved = true;
+    s.ecuPowered = false; // sans courant : ni injection, ni étincelle
     s.omega = 600 * (Math.PI / 30);
     s.computeNetTorque(dt);
     expect(s.running).toBe(false);

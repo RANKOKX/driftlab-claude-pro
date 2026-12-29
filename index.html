@@ -2,6 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8" />
+<link rel="icon" href="data:," />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DriftLab — simulateur automobile physique</title>
 <style>
@@ -40,7 +41,52 @@
   #help b { color:var(--accent); font-weight:600; }
   kbd { background:rgba(255,255,255,.14); border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:0 6px; font:12px ui-monospace, "SF Mono", Menlo, monospace; }
   #debug { display:none; position:fixed; right:20px; bottom:20px; max-height:calc(100vh - 40px); max-width:calc(100vw - 40px); overflow:hidden; padding:12px 14px; font:11px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre; pointer-events:none; }
-  #credit { display:none; position:fixed; left:50%; bottom:6px; transform:translateX(-50%); max-width:92vw; font-size:11px; color:rgba(238,242,247,.62); text-shadow:0 1px 4px rgba(0,0,0,.7); pointer-events:none; text-align:center; }
+  #credit { display:none; position:fixed; left:50%; bottom:6px; transform:translateX(-50%); max-width:44vw; font-size:11px; color:rgba(238,242,247,.62); text-shadow:0 1px 4px rgba(0,0,0,.7); pointer-events:none; text-align:center; }
+  button { font:inherit; color:inherit; }
+  #techbar { position:fixed; left:16px; top:14px; display:none; gap:4px; padding:4px; border-radius:12px; background:rgba(12,15,20,.78); border:1px solid var(--line); z-index:4; }
+  body.tech #techbar { display:flex; }
+  #techbar .tab { border:0; background:transparent; padding:8px 12px; border-radius:9px; cursor:pointer; font-size:14px; white-space:nowrap; }
+  #techbar .tab:hover { background:rgba(255,255,255,.1); }
+  #techbar .tab[aria-pressed="true"] { background:var(--accent); color:#14181f; font-weight:650; }
+  #techright { position:fixed; right:16px; top:14px; display:flex; gap:8px; z-index:4; }
+  #techright button { border:1px solid var(--line); background:rgba(12,15,20,.78); border-radius:12px; padding:10px 14px; cursor:pointer; white-space:nowrap; font-size:14px; }
+  #techright button:hover { border-color:rgba(255,255,255,.4); }
+  #techright kbd { margin-left:8px; }
+  #techright #techtoggle { background:var(--accent); border-color:var(--accent); color:#14181f; font-weight:700; }
+  #techright #techtoggle kbd { background:rgba(0,0,0,.14); border-color:rgba(0,0,0,.25); }
+  #ratebtn { display:none; } body.tech #ratebtn { display:block; } #ratebtn.on { color:var(--accent); }
+  button:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+  body.tech #top { display:none; }
+  body.tech #msg { top:112px; font-size:16px; }
+  #techpanel { position:fixed; right:16px; top:72px; width:328px; max-height:calc(100vh - 92px); overflow-y:auto; padding:16px; display:none; z-index:3; background:rgba(12,15,20,.82); }
+  body.tech #techpanel { display:block; }
+  #techpanel h2 { margin:0 0 6px; font-size:19px; letter-spacing:-.01em; }
+  #techpanel p { margin:0 0 14px; color:#c3cbd6; font-size:13px; line-height:1.45; }
+  #techpanel .switches { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }
+  #techpanel .switches button { border:1px solid #199e70; background:rgba(25,158,112,.18); border-radius:8px; padding:5px 9px; font-size:12px; cursor:pointer; }
+  #techpanel .switches button::before { content:'● '; color:#2fd07f; }
+  #techpanel .switches button[aria-pressed="false"] { border-color:#ffb020; background:rgba(255,176,32,.12); color:#ffd48a; text-decoration:line-through; }
+  #techpanel .switches button[aria-pressed="false"]::before { content:'○ '; color:#ffb020; }
+  #techpanel canvas { width:100%; margin-bottom:12px; }
+  #techpanel dl { display:grid; grid-template-columns:1fr auto; margin:0; font-size:13px; }
+  #techpanel dt { color:var(--dim); padding:5px 10px 5px 0; border-top:1px solid rgba(255,255,255,.08); }
+  #techpanel dd { margin:0; padding:5px 0; text-align:right; font-weight:600; font-variant-numeric:tabular-nums; border-top:1px solid rgba(255,255,255,.08); }
+  #techpanel dd.warn { color:#ffb020; } #techpanel dd.bad { color:#ff6a5e; }
+  #technote { position:fixed; left:16px; top:70px; font-size:12.5px; color:#dfe6ef; padding:5px 10px; border-radius:8px; background:rgba(12,15,20,.7); pointer-events:none; z-index:2; }
+  #taglayer { position:fixed; inset:0; pointer-events:none; z-index:2; overflow:hidden; display:none; }
+  body.tech #taglayer { display:block; }
+  #taglayer svg { position:absolute; inset:0; width:100%; height:100%; }
+  #taglayer line { stroke:rgba(255,255,255,.55); stroke-width:1.2; }
+  #taglayer circle { fill:var(--accent); stroke:#14181f; stroke-width:1.5; }
+  .tag { position:absolute; left:0; top:0; display:block; text-align:left; max-width:210px; padding:6px 10px; border-radius:9px; background:rgba(12,15,20,.8); border:1px solid var(--line); font-size:12px; line-height:1.3; pointer-events:auto; cursor:pointer; }
+  .tag:hover { border-color:var(--accent); }
+  .tag b { display:block; font-size:13px; font-weight:650; }
+  .tag span { color:#c3cbd6; font-variant-numeric:tabular-nums; }
+  #pip { position:fixed; right:16px; bottom:16px; width:380px; height:236px; padding:0; border:2px solid rgba(12,15,20,.85); border-radius:0; background:transparent; cursor:pointer; display:none; z-index:2; }
+  #pip.on { display:block; }
+  #pip span { position:absolute; left:0; right:0; bottom:0; padding:6px 10px; font-size:12px; text-align:left; background:rgba(12,15,20,.8); font-variant-numeric:tabular-nums; }
+  @media (max-width:1180px) { #techbar { flex-wrap:wrap; right:16px; top:66px; } #techpanel { top:158px; max-height:calc(100vh - 178px); width:290px; } #technote { top:116px; } body.tech #msg { top:152px; } #pip { width:280px; height:176px; } }
+  @media (prefers-reduced-transparency: reduce) { .panel, #techbar, .tag { background:#0c0f14; } }
   #loading { position:fixed; inset:0; display:grid; place-items:center; background:#10141a; z-index:10; text-align:center; transition:opacity .4s; }
   #loading.done { opacity:0; pointer-events:none; }
   #loading h1 { margin:0 0 8px; font-size:26px; letter-spacing:-.01em; }
@@ -56,12 +102,16 @@
   <div id="gear" class="panel">N</div>
   <div id="pedals" class="panel"><div><i id="p-clutch"></i></div><div><i id="p-brake"></i></div><div><i id="p-throttle"></i></div></div>
 </div>
-<div id="help" class="panel">
+<div id="help" class="panel hidden">
+  <b>Vue technique</b><br>
+  <kbd>Entrée</kbd> vue technique ⇄ conduite · <kbd>7</kbd> <kbd>8</kbd> système précédent / suivant · <kbd>9</kbd> ralenti (×1, ×1/4, ×1/20)<br>
+  souris : glisser pour tourner autour, molette pour zoomer<br>
   <b>Conduite</b><br>
   <kbd>Z</kbd><kbd>Q</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>W</kbd><kbd>A</kbd> ou flèches · <kbd>Espace</kbd> frein à main<br>
   <kbd>I</kbd> contact / démarreur · <kbd>R</kbd> réinitialiser<br>
   <b>Transmission</b><br>
   <kbd>T</kbd> automatique ⇄ manuel · manuel : <kbd>Maj</kbd> embrayage, <kbd>E</kbd>/<kbd>F</kbd> ou <kbd>1</kbd>–<kbd>6</kbd>, <kbd>N</kbd>, <kbd>V</kbd> marche arrière<br>
+  passer sans embrayer abîme le synchro ; insister trois fois fait entrer le rapport en force<br>
   <kbd>H</kbd> direction assistée au clavier<br>
   <b>Freinage</b><br>
   <kbd>B</kbd> ABS · <kbd>[</kbd> <kbd>]</kbd> (ou pavé <kbd>-</kbd> <kbd>+</kbd>) répartition avant/arrière<br>
@@ -74,7 +124,7 @@
   <kbd>U</kbd> essai : décharger la batterie (60 → 35 → 20 → 8 → 0 %) · <kbd>Y</kbd> batterie neuve<br>
   <b>Démarrage à l'élan</b> : <kbd>T</kbd> (manuel), <kbd>Maj</kbd>+<kbd>I</kbd>, <kbd>Tab</kbd> pousse (+9 km/h), <kbd>Maj</kbd> + <kbd>2</kbd>, puis relâcher <kbd>Maj</kbd><br>
   <b>Alertes (G)</b> <span style="color:#ffb020">orange</span> proche de la limite · <span style="color:#ff4b3e">rouge</span> critique ou brutal<br>
-  essence &lt; 7 / 3 L, fuite · tension moteur tournant hors 13,2–14,8 / 12,4–15,2 V, au démarreur &lt; 9 / 7 V · charge &lt; 50 / 25 % · disques &gt; 450 / 650 °C · garnitures &gt; 400 / 550 °C ou &lt; 4 / 1,5 mm · régime &gt; 7 000 / rupteur · cylindre &gt; 75 / 90 bar · échappement &gt; 1 000 / 1 150 °C · glissement &gt; 0,12 / 0,25 · dérive &gt; 8 / 14° · embrayage &gt; 150 / 800 tr/min<br>
+  essence &lt; 7 / 3 L, fuite · tension moteur tournant hors 13,2–14,8 / 12,4–15,2 V, au démarreur &lt; 9 / 7 V · charge &lt; 50 / 25 % · disques &gt; 450 / 650 °C · garnitures &gt; 400 / 550 °C ou &lt; 4 / 1,5 mm · régime &gt; 7 000 / rupteur · cylindre &gt; 95 / 110 bar · échappement &gt; 1 050 / 1 150 °C · glissement &gt; 0,12 / 0,25 · dérive &gt; 8 / 14° · embrayage &gt; 150 / 800 tr/min<br>
   <b>Vue</b><br>
   <kbd>C</kbd> caméra (poursuite, intérieur, inspection, libre) · <kbd>X</kbd> carrosserie → mécanique · <kbd>M</kbd> ouvrir le capot<br>
   intérieur : glisser · orbite : glisser/molette · libre : clic droit + ZQSD<br>

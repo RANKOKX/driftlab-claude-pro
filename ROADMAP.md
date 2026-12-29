@@ -29,8 +29,11 @@ ZQSD/WASD, Espace, R, C, I, T, H, X, G, K, embrayage/boîte manuels et assistés
 - [x] Étape 2 : freinage hydraulique, thermique, ABS, frein à main
 - [x] Étape 3 : carburant, ballottement, fuite, incendie/explosion, ravitaillement
 - [x] Étape 4 : moteur thermodynamique, électricité, démarrage à l'élan, alertes, retours visuels
-- [ ] Étape 5 : transmission (synchros, embrayage thermique, forçage avec dégâts, différentiel) — conserver le démarrage à l'élan et le frein moteur par le solveur bidirectionnel ; alertes de température d'embrayage
-- [ ] Étape 6 : pneus (température, usure, pression + alertes), châssis, collisions de base
+- [x] Étape 4 ter : moteur entièrement physique (liquide, injection, flamme, pistons, vilebrequin) et chaîne visible
+- [x] Étape 5 : transmission (synchros, embrayage thermique, forçage avec dégâts, différentiel) — conserver le démarrage à l'élan et le frein moteur par le solveur bidirectionnel ; alertes de température d'embrayage
+- [x] Étape 4 bis : mécanique visible (vue technique, écorché, circuits, traces de gomme)
+- [x] Étape 6 : pneus (température, usure, pression + alertes), transfert de charge visible
+- [ ] Étape 7 : collisions de roue (trottoirs, murs), refroidissement et huile moteur, son
 
 ## Visuel (retour de session 2)
 - [x] Pipeline d'intégration GLB + cahier des charges (docs/MODELS.md)

@@ -70,10 +70,6 @@ export class Hud {
     this.el.help.classList.toggle('hidden');
   }
 
-  hideHelpLater(ms: number): void {
-    window.setTimeout(() => this.el.help.classList.add('hidden'), ms);
-  }
-
   update(dt: number, v: Vehicle, cameraName: string, bodyMode: number, hoodOpen: boolean): void {
     this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * 0.05;
     this.acc += dt;
@@ -117,9 +113,16 @@ export class Hud {
     else if (e.dead) msg = 'Moteur détruit — R pour réinitialiser';
     else if (e.starter && clicking) msg = 'Clic-clic… batterie trop faible (Y : batterie neuve, ou démarrage à l’élan)';
     else if (!e.ecuPowered && e.ignition) msg = 'Calculateur sans tension : injection et allumage coupés';
+    else if (!v.pumpPlugged) msg = `Pompe à essence débranchée : ${fr(e.rail.bar)} bar dans la rampe`;
+    else if (e.plugs.some((p) => !p)) msg = `Bougie ${e.plugs.map((p, i) => (p ? '' : i + 1)).filter(Boolean).join(', ')} débranchée : le mélange ne brûle plus dans ce cylindre`;
     else if (fu.starved && fu.volumeL < 0.3) msg = 'Panne sèche — P pour faire le plein (à l’arrêt, moteur coupé)';
     else if (fu.starved) msg = 'Pompe à sec (carburant ballotté) : le moteur s’étouffe';
+    else if (g.brokenTimer > 0) msg = 'Synchro détruit : ce rapport n’entre plus — R pour réparer';
+    else if (g.forcedTimer > 0) msg = 'Rapport passé en force : synchro très abîmé';
     else if (g.grindTimer > 0) msg = 'Craquement ! Enfoncez l’embrayage (Maj) avant de changer de rapport';
+    else if (v.tires.some((t) => t.burst)) msg = 'Pneu éclaté (gomme usée) — R pour remplacer';
+    else if (v.rpm > 8300) msg = 'Surrégime mécanique : les roues emballent le moteur';
+    else if (v.clutch.liningC > 320) msg = 'L’embrayage brûle : lâchez-le ou levez le pied';
     else if (!e.ignition) msg = 'Contact coupé — I : démarrer (Maj+I : contact seul)';
     else if (e.starter) msg = `Démarreur… ${fr(el.voltage)} V`;
     else if (!e.running) msg = 'Moteur arrêté, contact mis — I deux fois pour relancer, ou démarrage à l’élan (T, rapport, relâcher l’embrayage)';
@@ -152,6 +155,7 @@ export class Hud {
     L.push(`MOTEUR  ${c('rpm', `${(e.omega * RAD_TO_RPM).toFixed(0)} tr/min`)}  couple net ${e.netTorque.toFixed(0)} N·m  ${e.running ? 'tourne' : 'arrêté'}${e.dfco ? '  coupure décél.' : ''}`);
     L.push(`  papillon ${fr(e.throttleAngle)}°  collecteur ${fr(e.pm / 1e5, 2)} bar  air ${fr(e.airFlowKgs * 1000)} g/s  remplissage ${(e.volEff * 100).toFixed(0)} %  ${c('lambda', `λ ${fr(e.lambda, 2)}`)}  avance ${e.sparkAdv.toFixed(0)}°`);
     L.push(`  ${c('pmax', `pression cyl. max ${e.pmaxBar.toFixed(0)} bar`)}  PMI ${fr(e.imepBar)} bar  échappement ${fr(e.pe / 1e5, 2)} bar  ${c('exh', `${e.exhaustTempC.toFixed(0)} °C`)}`);
+    L.push(`  combustion ${e.burnDeg.toFixed(0)}° (10–90 %)  ${c('knock', `cliquetis ${e.knockCount}, retard ${fr(e.knockRetard)}°`)}  ${c('rail', `rampe ${fr(e.rail.bar, 2)} bar`)}  essence ${(e.power.chemical / 1000).toFixed(0)} kW → travail ${(e.power.gasWork / 1000).toFixed(0)} kW`);
     L.push(`  ${c('clutch', `patinage embrayage ${v.clutchSlipRpm.toFixed(0)} tr/min`)}  embrayage ${(v.clutch.engagement() * 100).toFixed(0)} % collé  couple ${v.clutchTorque.toFixed(0)} N·m  rapport ${fr(v.gearbox.total, 2)}`);
     L.push('');
     L.push(`ÉLECTRIQUE  ${c('volt', `${fr(el.voltage, 2)} V`)}  ${c('soc', `charge ${(el.soc * 100).toFixed(0)} %`)}  courant batterie ${el.batteryCurrent.toFixed(0)} A  ${c('dmgBattery', `santé ${(dm.battery * 100).toFixed(0)} %`)}`);
@@ -162,6 +166,8 @@ export class Hud {
     const pud = fu.puddles.reduce((a, p) => a + p.volumeL, 0);
     L.push(`  ${c('fuel', `fuite ${fr(fu.leakLps, 3)} L/s`)} (${fu.holes.length} orifice(s))  flaques ${fu.puddles.length} / ${fr(pud, 2)} L  ${c('fire', fu.ignited ? `FEU ${(fu.carFire * 100).toFixed(0)} %` : 'pas de feu')}  ${c('wall', `paroi ${fu.wallTemp.toFixed(0)} °C`)}`);
     L.push('');
+    L.push(`TRANSMISSION  ${c('clutchT', `embrayage ${v.clutch.liningC.toFixed(0)} °C`)}  garniture ${(v.clutch.lining * 100).toFixed(0)} %  synchros ${v.gearbox.synchro.map((x) => (x * 100).toFixed(0)).join('/')} %  pont ${v.diffTempC.toFixed(0)} °C`);
+    L.push(`PNEUS  ${c('tireT', `surface ${v.tires.map((t) => t.surfC.toFixed(0)).join('/')} °C`)}  pression ${v.tires.map((t) => fr(t.pressureBar)).join('/')} bar  ${c('tread', `gomme ${v.tires.map((t) => fr(t.treadMm)).join('/')} mm`)}`);
     L.push(`DÉGÂTS  ${c('dmgEngine', `moteur ${(dm.engine * 100).toFixed(0)} %`)}  ${c('dmgTires', `pneus ${dm.tires.map((x) => (x * 100).toFixed(0)).join('/')} %`)}  ${c('dmgBrakes', `freins AV ${(dm.brakeFront * 100).toFixed(0)} AR ${(dm.brakeRear * 100).toFixed(0)} %`)}  ${c('char', `carbonisation ${(dm.body * 100).toFixed(0)} %`)}`);
     L.push('');
     L.push(`FREINS  pédale ${bk.pedalForce.toFixed(0)} N  ${c('vac', `vide ${(bk.vacuum * 100).toFixed(0)} %`)}  maître-cyl. ${(bk.mcPressure / 1e5).toFixed(0)} bar  ${c('line', `circuits AV ${(bk.lineF / 1e5).toFixed(0)} / AR ${(bk.lineR / 1e5).toFixed(0)} bar`)}  ${(bk.biasFront * 100).toFixed(0)} % AV  ABS ${bk.absEnabled ? 'oui' : 'non'}`);

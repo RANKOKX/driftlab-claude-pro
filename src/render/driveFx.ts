@@ -1,37 +1,71 @@
 import * as THREE from 'three';
 import type { Vehicle } from '../sim/vehicle';
-import { clamp } from '../sim/math';
+import { clamp, smoothstep } from '../sim/math';
 import { Particles } from './fuelFx';
 
 const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
 
-/** Fumée de pneu (glissement réel), fumée et étincelles de freins très chauds. Lecture seule de la simulation. */
+/** Fumée de gomme, débris de pneu, gaz d'échappement, fumée et étincelles de freins, fumée d'embrayage. Lecture seule de la simulation. */
 export class DriveFx {
   readonly group = new THREE.Group();
-  private readonly smoke = new Particles(600, false);
+  private readonly smoke = new Particles(1500, false, true);
+  private readonly bits = new Particles(260, false);
   private readonly sparks = new Particles(200, true);
   private readonly acc = [0, 0, 0, 0];
   private readonly hot = [0, 0, 0, 0];
+  private bitAcc = 0;
+  private exhAcc = 0;
+  private clutchAcc = 0;
+  private readonly t = new THREE.Vector3();
 
   constructor(private readonly viewportHeight: () => number) {
-    this.group.add(this.smoke.points, this.sparks.points);
+    this.group.add(this.smoke.points, this.bits.points, this.sparks.points);
   }
 
   update(dt: number, v: Vehicle, camera: THREE.PerspectiveCamera): void {
     const scale = this.viewportHeight() / (2 * Math.tan((camera.fov * Math.PI) / 360));
-    this.smoke.material.uniforms.scale.value = scale;
-    this.sparks.material.uniforms.scale.value = scale;
+    for (const s of [this.smoke, this.bits, this.sparks]) s.material.uniforms.scale.value = scale;
     const speed = Math.abs(v.speed);
+    const vel = v.ch.vel;
     v.corners.forEach((c, i) => {
-      // puissance de glissement : force × vitesse de glissement au contact
+      const tire = v.tires[i];
       if (c.inContact) {
-        const slipSpeed = Math.abs(c.slipRatio) * Math.max(speed, Math.abs(c.omega * c.reff)) + Math.abs(Math.sin(c.slipAngle)) * speed;
-        const power = (Math.hypot(c.fx, c.fy) * slipSpeed) / 1000; // kW
-        const excess = clamp((power - 12) / 60, 0, 1) * (slipSpeed > 2.5 ? 1 : 0);
-        this.acc[i] += excess * 55 * dt;
+        // la gomme fume quand la température de contact dépasse ~130 °C ; le débit suit la puissance de frottement
+        const vapor = smoothstep(115, 235, tire.flashC) * smoothstep(4000, 32000, tire.slipPower);
+        const rate = vapor * (28 + 42 * clamp(tire.slipPower / 60000, 0, 1));
+        this.acc[i] = Math.min(this.acc[i] + rate * dt, 6);
+        // la fumée part dans le sens où la bande de roulement balaie le sol
+        const rw = c.omega * c.reff;
+        const fx = -c.axleDir.z;
+        const fz = c.axleDir.x;
+        const along = vel.x * fx + vel.z * fz;
+        const throwV = clamp((along - rw) * 0.22, -5, 5);
         while (this.acc[i] >= 1) {
           this.acc[i] -= 1;
-          this.smoke.emit({ x: c.contact.x + rnd(-0.15, 0.15), y: c.contact.y + 0.08, z: c.contact.z + rnd(-0.15, 0.15), vx: v.ch.vel.x * 0.15 + rnd(-0.5, 0.5), vy: rnd(0.4, 1.4), vz: v.ch.vel.z * 0.15 + rnd(-0.5, 0.5), life: rnd(0.9, 2.2), s0: 0.25, s1: rnd(1.2, 2.4), c0: [0.85, 0.85, 0.86], c1: [0.7, 0.7, 0.72], a0: 0.35, drag: 1.2 });
+          const side = rnd(-0.5, 0.5) * c.axle.tire.width;
+          const dense = 0.16 + 0.3 * vapor;
+          this.smoke.emit({
+            x: c.contact.x + c.axleDir.x * side + rnd(-0.08, 0.08),
+            y: c.contact.y + rnd(0.05, 0.16),
+            z: c.contact.z + c.axleDir.z * side + rnd(-0.08, 0.08),
+            vx: vel.x * 0.32 + fx * throwV + rnd(-0.5, 0.5),
+            vy: rnd(0.25, 0.9),
+            vz: vel.z * 0.32 + fz * throwV + rnd(-0.5, 0.5),
+            life: rnd(1.6, 3.6),
+            s0: rnd(0.28, 0.42),
+            s1: rnd(2.0, 3.8),
+            c0: [0.86, 0.87, 0.9],
+            c1: [0.74, 0.76, 0.8],
+            a0: dense,
+            drag: 1.15,
+            gravity: -0.12,
+          });
+        }
+        // miettes de gomme arrachées
+        this.bitAcc += smoothstep(12000, 60000, tire.slipPower) * 26 * dt;
+        while (this.bitAcc >= 1) {
+          this.bitAcc -= 1;
+          this.bits.emit({ x: c.contact.x, y: c.contact.y + 0.03, z: c.contact.z, vx: vel.x * 0.4 + fx * throwV * 1.6 + rnd(-1.2, 1.2), vy: rnd(0.6, 2.6), vz: vel.z * 0.4 + fz * throwV * 1.6 + rnd(-1.2, 1.2), life: rnd(0.35, 0.8), s0: 0.028, s1: 0.02, c0: [0.03, 0.03, 0.03], c1: [0.05, 0.05, 0.05], a0: 1, gravity: 9.81, drag: 0.5 });
         }
       }
       // freins très chauds : fumée de garniture et étincelles en freinant
@@ -40,18 +74,41 @@ export class DriveFx {
         this.hot[i] += clamp((t - 500) / 300, 0, 1) * 18 * dt;
         while (this.hot[i] >= 1) {
           this.hot[i] -= 1;
-          this.smoke.emit({ x: c.hub.x, y: c.hub.y + 0.15, z: c.hub.z, vx: v.ch.vel.x * 0.5 + rnd(-0.2, 0.2), vy: rnd(0.4, 1.0), vz: v.ch.vel.z * 0.5 + rnd(-0.2, 0.2), life: rnd(0.8, 1.6), s0: 0.12, s1: 0.7, c0: [0.35, 0.33, 0.3], c1: [0.55, 0.55, 0.55], a0: 0.4, drag: 1 });
+          this.smoke.emit({ x: c.hub.x, y: c.hub.y + 0.15, z: c.hub.z, vx: vel.x * 0.5 + rnd(-0.2, 0.2), vy: rnd(0.4, 1.0), vz: vel.z * 0.5 + rnd(-0.2, 0.2), life: rnd(0.8, 1.6), s0: 0.12, s1: 0.8, c0: [0.35, 0.33, 0.3], c1: [0.55, 0.55, 0.55], a0: 0.4, drag: 1 });
           if (t > 600 && v.brakeEff > 0.3 && speed > 8 && Math.random() < 0.5)
-            this.sparks.emit({ x: c.hub.x, y: c.hub.y - 0.15, z: c.hub.z, vx: v.ch.vel.x * 0.6 + rnd(-1, 1), vy: rnd(-0.5, 1.2), vz: v.ch.vel.z * 0.6 + rnd(-1, 1), life: rnd(0.15, 0.4), s0: 0.035, s1: 0.01, c0: [1, 0.85, 0.4], c1: [1, 0.35, 0.05], a0: 1, gravity: 9.81, drag: 0.6 });
+            this.sparks.emit({ x: c.hub.x, y: c.hub.y - 0.15, z: c.hub.z, vx: vel.x * 0.6 + rnd(-1, 1), vy: rnd(-0.5, 1.2), vz: vel.z * 0.6 + rnd(-1, 1), life: rnd(0.15, 0.4), s0: 0.035, s1: 0.01, c0: [1, 0.85, 0.4], c1: [1, 0.35, 0.05], a0: 1, gravity: 9.81, drag: 0.6 });
         }
       }
     });
+    // échappement : légère vapeur moteur tournant, proportionnelle au débit d'air réel
+    const e = v.engine;
+    if (e.running) {
+      this.exhAcc += (4 + e.airFlowKgs * 160) * dt;
+      while (this.exhAcc >= 1) {
+        this.exhAcc -= 1;
+        const p = this.t.set(-2.2, -0.24, rnd(-0.18, 0.18)).applyQuaternion(v.ch.quat).add(v.ch.pos);
+        const out = 1.2 + e.airFlowKgs * 60;
+        this.smoke.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x - v.ch.fwd.x * out + rnd(-0.1, 0.1), vy: rnd(0.05, 0.35), vz: vel.z - v.ch.fwd.z * out + rnd(-0.1, 0.1), life: rnd(0.5, 1.1), s0: 0.07, s1: rnd(0.4, 0.75), c0: [0.72, 0.74, 0.78], c1: [0.8, 0.82, 0.85], a0: 0.1, drag: 2.2 });
+      }
+    }
+    // embrayage qui brûle : fumée sous la cloche
+    const burn = smoothstep(300, 480, v.clutch.liningC);
+    if (burn > 0) {
+      this.clutchAcc += burn * 22 * dt;
+      while (this.clutchAcc >= 1) {
+        this.clutchAcc -= 1;
+        const p = this.t.set(0.78, -0.36, rnd(-0.15, 0.15)).applyQuaternion(v.ch.quat).add(v.ch.pos);
+        this.smoke.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x * 0.6 + rnd(-0.6, 0.6), vy: rnd(0.2, 0.8), vz: vel.z * 0.6 + rnd(-0.9, 0.9), life: rnd(1, 2.2), s0: 0.16, s1: 1.2, c0: [0.5, 0.48, 0.44], c1: [0.62, 0.62, 0.62], a0: 0.4, drag: 1.2 });
+      }
+    }
     this.smoke.update(dt);
+    this.bits.update(dt);
     this.sparks.update(dt);
   }
 
   reset(): void {
     this.smoke.clear();
+    this.bits.clear();
     this.sparks.clear();
   }
 }

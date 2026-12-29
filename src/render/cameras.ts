@@ -3,7 +3,15 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Controls } from '../input/controls';
 import { clamp, smoothstep } from '../sim/math';
 
-export const CAMERA_NAMES = ['Poursuite', 'Intérieur', 'Inspection (orbite)', 'Libre'];
+export const CAMERA_NAMES = ['Poursuite', 'Intérieur', 'Inspection (orbite)', 'Libre', 'Technique'];
+
+/** Point de vue attaché à la voiture : cible (repère châssis), azimut (0 = devant, 90 = à droite), élévation (°), distance (m). */
+export interface TechShot {
+  target: [number, number, number];
+  az: number;
+  el: number;
+  dist: number;
+}
 
 const angleDiff = (a: number, b: number): number => {
   let d = a - b;
@@ -26,6 +34,11 @@ export class CameraRig {
   private freeYaw = 0;
   private freePitch = 0;
   private rmb = false;
+  private readonly shot = { t: new THREE.Vector3(0, -0.1, 0), az: 40, el: 22, dist: 5 };
+  private readonly goal = { t: new THREE.Vector3(0, -0.1, 0), az: 40, el: 22, dist: 5 };
+  private techYaw = 0;
+  /** Décalage horizontal de l'image (fraction de largeur) pour laisser la place au panneau. */
+  shift = 0;
   private drag = false;
   private readonly lastCar = new THREE.Vector3();
   private initialised = false;
@@ -45,12 +58,24 @@ export class CameraRig {
       if (e.button === 2) this.rmb = true;
       if (e.button === 0) this.drag = true;
     });
+    dom.addEventListener(
+      'wheel',
+      (e) => {
+        if (this.mode !== 4) return;
+        e.preventDefault();
+        this.goal.dist = clamp(this.goal.dist * Math.exp(e.deltaY * 0.001), 0.45, 14);
+      },
+      { passive: false },
+    );
     window.addEventListener('pointerup', (e) => {
       if (e.button === 2) this.rmb = false;
       if (e.button === 0) this.drag = false;
     });
     window.addEventListener('pointermove', (e) => {
-      if (this.mode === 1 && this.drag) {
+      if (this.mode === 4 && this.drag) {
+        this.goal.az += e.movementX * 0.35;
+        this.goal.el = clamp(this.goal.el + e.movementY * 0.3, -35, 86);
+      } else if (this.mode === 1 && this.drag) {
         this.headYaw = clamp(this.headYaw - e.movementX * 0.004, -2.2, 2.2);
         this.headPitch = clamp(this.headPitch - e.movementY * 0.004, -0.9, 0.9);
       } else if (this.mode === 3 && this.rmb) {
@@ -60,12 +85,42 @@ export class CameraRig {
     });
   }
 
+  /** Passe en caméra technique (ou change de cible) : le mouvement est progressif, sauf à la première image. */
+  technical(s: TechShot, snap = false): void {
+    if (this.mode !== 4) {
+      this.mode = 4;
+      this.orbit.enabled = false;
+      this.controls.suppress = false;
+      this.initialised = false;
+    }
+    this.goal.t.set(...s.target);
+    // chemin le plus court en azimut
+    this.goal.az = s.az + 360 * Math.round((this.shot.az - s.az) / 360);
+    this.goal.el = s.el;
+    this.goal.dist = s.dist;
+    if (snap) {
+      this.shot.t.copy(this.goal.t);
+      this.shot.az = this.goal.az;
+      this.shot.el = this.goal.el;
+      this.shot.dist = this.goal.dist;
+    }
+  }
+
+  /** Revient à la caméra de poursuite. */
+  chase(): void {
+    this.mode = 0;
+    this.orbit.enabled = false;
+    this.initialised = false;
+    this.camera.clearViewOffset();
+  }
+
   get name(): string {
     return CAMERA_NAMES[this.mode];
   }
 
   next(): void {
     this.mode = (this.mode + 1) % 4;
+    this.camera.clearViewOffset();
     this.orbit.enabled = this.mode === 2;
     this.initialised = false;
     this.controls.suppress = false;
@@ -118,6 +173,34 @@ export class CameraRig {
       cam.position.add(delta);
       this.lastCar.copy(carPos);
       this.orbit.update();
+    } else if (this.mode === 4) {
+      cam.fov = 40;
+      const fwd = this.t1.set(1, 0, 0).applyQuaternion(carQuat);
+      const yaw = Math.atan2(-fwd.z, fwd.x);
+      if (!this.initialised) {
+        this.techYaw = yaw;
+        this.initialised = true;
+      }
+      this.techYaw += angleDiff(yaw, this.techYaw) * (1 - Math.exp(-14 * dt));
+      const s = this.shot;
+      const g = this.goal;
+      const k = 1 - Math.exp(-5 * dt);
+      s.t.lerp(g.t, k);
+      s.az += (g.az - s.az) * k;
+      s.el += (g.el - s.el) * k;
+      s.dist += (g.dist - s.dist) * k;
+      const az = (s.az * Math.PI) / 180;
+      const el = (s.el * Math.PI) / 180;
+      // repère horizontal lié au cap : on voit la caisse prendre du roulis et du tangage
+      const up = this.t2.set(0, 1, 0);
+      const target = this.look.copy(s.t).applyAxisAngle(up, this.techYaw).add(carPos);
+      this.pos.set(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)).applyAxisAngle(up, this.techYaw).multiplyScalar(s.dist).add(target);
+      this.pos.y = Math.max(this.pos.y, 0.06);
+      cam.position.copy(this.pos);
+      cam.lookAt(target);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      cam.setViewOffset(w, h, Math.round(w * this.shift), 0, w, h);
     } else {
       cam.fov = 62;
       this.controls.suppress = this.rmb;

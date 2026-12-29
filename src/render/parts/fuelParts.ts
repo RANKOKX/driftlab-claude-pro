@@ -18,7 +18,7 @@ export function buildFuelParts(spec: FuelSpec): FuelParts {
   const shell = roundedBox(t.lx, t.ly, t.lz, 0.02, 3);
   // nervures de renfort sur le dessus
   const ribs: THREE.BufferGeometry[] = [];
-  for (let i = -2; i <= 2; i++) ribs.push(roundedBox(0.012, 0.012, t.lz * 0.9, 0.004).translate((i * t.lx) / 6, t.ly / 2 + 0.003, 0));
+  for (let i = -2; i <= 2; i++) ribs.push(roundedBox(0.012, 0.012, t.lz * 0.9, 0.004).translate(t.cx + (i * t.lx) / 6, t.cy + t.ly / 2 + 0.003, t.cz));
   const neck = new THREE.TubeGeometry(
     new THREE.CatmullRomCurve3([v3(t.cx - 0.2, t.cy + t.ly / 2 - 0.02, t.cz + t.lz / 2 - 0.05), v3(t.cx - 0.28, t.cy + 0.1, t.cz + 0.58), v3(t.cx - 0.2, t.cy + 0.26, 0.86), v3(t.cx - 0.12, t.cy + 0.34, 0.89)]),
     24,

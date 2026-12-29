@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Corner } from '../sim/corner';
-import { TAU, smoothstep, wrap } from '../sim/math';
+import { clamp, smoothstep } from '../sim/math';
 import type { Vehicle } from '../sim/vehicle';
 import { Cluster } from '../ui/cluster';
 import type { Materials } from './materials';
@@ -15,18 +15,6 @@ import {
   buildCabin,
 } from './parts/bodyParts';
 import {
-  COLLECTOR_LOCAL,
-  buildBlock,
-  buildConrod,
-  buildCrankshaft,
-  buildDifferential,
-  buildExhaust,
-  buildGearbox,
-  buildPiston,
-  buildPropshaft,
-  cylX,
-} from './parts/powertrainParts';
-import {
   buildBallEnd,
   buildCrossmember,
   buildDamperBody,
@@ -39,16 +27,13 @@ import {
   buildWishbone,
 } from './parts/suspensionParts';
 import { DISC_FACE_IN, DISC_FACE_OUT, buildBrake, buildRim, buildTireGeometry } from './parts/wheelParts';
-import { tubeBetween, v3 } from './geo';
+import { cyl, merge, tubeBetween, v3 } from './geo';
 import { buildFuelParts } from './parts/fuelParts';
-import { buildCamshaft, buildValve, buildValveSpring } from './parts/valveParts';
-import { DEG } from '../sim/math';
+import { Focus, type System } from './focus';
+import { DIFF_Y, ENGINE_POS, Mechanics } from './mechanics';
+import { createTechMaterials, type TechMaterials } from './techMaterials';
 
 export type BodyMode = 0 | 1 | 2 | 3; // 0 pleine, 1 fantôme, 2 sans carrosserie, 3 mécanique seule
-
-export const ENGINE_POS = new THREE.Vector3(1.05, -0.24, 0);
-export const GEARBOX_X = 0.72;
-export const DIFF_Y = -0.235;
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const tmpA = new THREE.Vector3();
@@ -97,6 +82,12 @@ interface CornerView {
   discMat: THREE.MeshStandardMaterial;
   padIn: THREE.Mesh;
   padOut: THREE.Mesh;
+  hub: THREE.Group;
+  pistonsIn: THREE.Mesh;
+  pistonsOut: THREE.Mesh;
+  hose: THREE.Mesh;
+  tireMat: THREE.MeshStandardMaterial;
+  arrows: { load: THREE.Group; grip: THREE.Group };
   index: number;
 }
 
@@ -111,23 +102,6 @@ export class CarView {
   private readonly v: Vehicle;
   private readonly m: Materials;
   private readonly corners: CornerView[] = [];
-  private readonly crankGroup = new THREE.Group();
-  private readonly pistons: THREE.Mesh[] = [];
-  private readonly rods: THREE.Mesh[] = [];
-  private readonly inputGroup = new THREE.Group();
-  private readonly csGroup = new THREE.Group();
-  private readonly mainGroup = new THREE.Group();
-  private readonly freeGears: THREE.Mesh[] = [];
-  private readonly propGroup = new THREE.Group();
-  private readonly propTube: THREE.Mesh;
-  private readonly propJointA = new THREE.Mesh();
-  private readonly propJointB = new THREE.Mesh();
-  private readonly ringGroup = new THREE.Group();
-  private readonly sideL = new THREE.Mesh();
-  private readonly sideR = new THREE.Mesh();
-  private readonly spiderA = new THREE.Mesh();
-  private readonly spiderB = new THREE.Mesh();
-  private readonly pinion = new THREE.Mesh();
   private readonly steeringWheel = new THREE.Group();
   private readonly pedals: THREE.Group[] = [];
   private readonly lever = new THREE.Group();
@@ -140,13 +114,17 @@ export class CarView {
   private liquid: THREE.Mesh | null = null;
   private liquidGrid = { x: 14, z: 10 };
   private liquidMat: THREE.MeshPhysicalMaterial | null = null;
+  readonly tech: TechMaterials;
+  readonly focus: Focus;
+  readonly mech: Mechanics;
   private readonly baseColors = new Map<THREE.Material, THREE.Color>();
   private lastChar = -1;
-  private readonly valves: { mesh: THREE.Mesh; spring: THREE.Mesh; cyl: number; intake: boolean; y: number }[] = [];
-  private readonly camGroups: THREE.Group[] = [];
   private holeMarker: THREE.Mesh | null = null;
   private bayLight: THREE.PointLight | null = null;
   hoodOpen = false;
+  /** Pièces tournantes au ralenti même carrosserie fermée (fenêtre « moteur en direct »). */
+  slowParts = false;
+  private readonly brakeLamps: THREE.MeshStandardMaterial[] = [];
   /** Boîte « capot » (repère châssis) découpée dans la carrosserie : x, y, z. */
   private readonly hoodPlanes: THREE.Plane[] = [
     new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0.45),
@@ -162,7 +140,8 @@ export class CarView {
   private readonly ownSteering: THREE.Object3D[] = [];
   private dial: THREE.Mesh | null = null;
   private modelSteer: { pivot: THREE.Group; axis: THREE.Vector3 } | null = null;
-  private readonly modelBackup = new Map<THREE.Material, { transparent: boolean; opacity: number; depthWrite: boolean }>();
+  /** Pièces extérieures du modèle : matière d'origine, et appartenance à la « peau » (seule visible en radiographie). */
+  private readonly modelSkin: { mesh: THREE.Mesh; mat: THREE.Material | THREE.Material[]; skin: boolean }[] = [];
 
   constructor(vehicle: Vehicle, materials: Materials) {
     this.v = vehicle;
@@ -171,9 +150,9 @@ export class CarView {
     this.mechGroup.add(this.drivelineGroup);
     this.buildBody();
     this.buildCabin();
-    const prop = buildPropshaft();
-    this.propTube = new THREE.Mesh(prop.tube, materials.steel);
-    this.buildPowertrain(prop);
+    this.tech = createTechMaterials(materials);
+    this.focus = new Focus(this.tech.dim);
+    this.mech = new Mechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup);
     this.buildFuelTank();
     this.buildCorners();
     this.cluster = new Cluster();
@@ -268,164 +247,6 @@ export class CarView {
     this.cabinStatic.push(mirror);
   }
 
-  // ------------------------------------------------------------------ groupe motopropulseur
-  private buildPowertrain(prop: { tube: THREE.BufferGeometry; joint: THREE.BufferGeometry }): void {
-    const { m, v } = this;
-    const spec = v.spec;
-    const e = v.engine;
-    const n = spec.engine.cylinders;
-    const eg = new THREE.Group();
-    eg.position.copy(ENGINE_POS);
-    this.drivelineGroup.add(eg);
-    const blk = buildBlock(spec.engine);
-    mesh(blk.block, m.alloyGhost, eg);
-    mesh(blk.head, m.alloyGhost, eg);
-    mesh(blk.cover, m.alloyGhost, eg);
-    mesh(blk.pan, m.alloy, eg);
-    mesh(blk.bell, m.alloyGhost, eg);
-    mesh(blk.intake, m.alloy, eg);
-    mesh(blk.manifold, m.exhaust, eg);
-    const phases = Array.from({ length: n }, (_, c) => wrap(-e.fireOffset(c), TAU));
-    const cp = buildCrankshaft(spec.engine, phases);
-    mesh(cp.crank, m.crank, this.crankGroup);
-    mesh(cp.flywheel, m.steel, this.crankGroup);
-    mesh(cp.clutch, m.castIron, this.crankGroup);
-    mesh(cp.pulley, m.alloy, this.crankGroup);
-    eg.add(this.crankGroup);
-    const pg = buildPiston(spec.engine);
-    const rg = buildConrod(spec.engine);
-    for (let c = 0; c < n; c++) {
-      this.pistons.push(mesh(pg, m.piston, eg, false));
-      this.rods.push(mesh(rg, m.rod, eg, false));
-    }
-
-    this.buildValvetrain(eg);
-
-    // boîte
-    const gb = buildGearbox(spec.gearbox);
-    const gbg = new THREE.Group();
-    gbg.position.set(GEARBOX_X, ENGINE_POS.y, 0);
-    this.drivelineGroup.add(gbg);
-    mesh(gb.casing, m.alloyGhost, gbg);
-    mesh(gb.inputShaft, m.steel, this.inputGroup);
-    mesh(gb.inputGear, m.gear, this.inputGroup);
-    mesh(gb.counterShaft, m.steel, this.csGroup);
-    mesh(gb.counterInputGear, m.gearAlt, this.csGroup);
-    gb.fixedGears.forEach((g) => mesh(g, m.gearAlt, this.csGroup));
-    mesh(gb.mainShaft, m.steel, this.mainGroup);
-    gb.freeGears.forEach((g, k) => this.freeGears.push(mesh(g, k % 2 ? m.gear : m.gearAlt, gbg)));
-    gbg.add(this.inputGroup, this.csGroup, this.mainGroup);
-
-    // arbre de transmission et croisillons
-    const start = new THREE.Vector3(GEARBOX_X - 0.64, ENGINE_POS.y, 0);
-    const bx = -(spec.wheelbase * spec.frontWeight);
-    const end = new THREE.Vector3(bx + 0.215 - 0.03, DIFF_Y - 0.03, 0);
-    const len = end.distanceTo(start);
-    this.propGroup.position.copy(start);
-    this.propGroup.lookAt(end);
-    this.propGroup.rotateY(-Math.PI / 2); // axe X local -> direction de l'arbre
-    this.propTube.scale.set(len, 1, 1);
-    this.propGroup.add(this.propTube);
-    this.propTube.castShadow = false;
-    this.drivelineGroup.add(this.propGroup);
-    for (const [jm, x] of [
-      [this.propJointA, 0.02],
-      [this.propJointB, len - 0.02],
-    ] as const) {
-      jm.geometry = prop.joint;
-      jm.material = m.steel;
-      jm.position.set(x, 0, 0);
-      this.propGroup.add(jm);
-    }
-    this.propGroup.userData.len = len;
-
-    // pont arrière
-    const d = buildDifferential(spec.gearbox.finalDrive);
-    const dg = new THREE.Group();
-    dg.position.set(bx, DIFF_Y, 0);
-    this.drivelineGroup.add(dg);
-    mesh(d.housing, m.alloyGhost, dg);
-    mesh(d.ringCarrier, m.gear, this.ringGroup);
-    for (const [spm, y] of [
-      [this.spiderA, 0.04],
-      [this.spiderB, -0.04],
-    ] as const) {
-      spm.geometry = d.spider;
-      spm.material = m.gearAlt;
-      spm.position.set(0, y, 0);
-      this.ringGroup.add(spm);
-    }
-    this.sideL.geometry = d.sideGear;
-    this.sideR.geometry = d.sideGear;
-    this.sideL.material = m.steel;
-    this.sideR.material = m.steel;
-    this.sideL.position.set(0, 0, -0.043);
-    this.sideR.position.set(0, 0, 0.043);
-    dg.add(this.ringGroup, this.sideL, this.sideR);
-    this.pinion.geometry = d.pinion;
-    this.pinion.material = m.gearAlt;
-    this.pinion.position.set(0.115, -0.03, 0);
-    dg.add(this.pinion);
-    const fl = new THREE.Mesh(d.flange, m.steel);
-    fl.position.set(0, -0.03, 0);
-    dg.add(fl);
-
-    // échappement
-    mesh(buildExhaust(COLLECTOR_LOCAL(spec.engine).add(ENGINE_POS)), m.exhaust, this.drivelineGroup, true);
-    void cylX;
-  }
-
-  /** Soupapes (2 admission + 2 échappement par cylindre), ressorts et arbres à cames tournant à demi-régime. */
-  private buildValvetrain(eg: THREE.Group): void {
-    const { m, v } = this;
-    const spec = v.spec.engine;
-    const th = spec.thermo;
-    const n = spec.cylinders;
-    const valveGeoI = buildValve(th.intakeValve.diameter);
-    const valveGeoE = buildValve(th.exhaustValve.diameter);
-    const springGeo = buildValveSpring();
-    const deck = 0.2;
-    for (let c = 0; c < n; c++) {
-      for (const intake of [true, false]) {
-        for (const dx of [-0.019, 0.019]) {
-          const z = intake ? -0.024 : 0.024;
-          const x = cylX(c, n) + dx;
-          const mm = mesh(intake ? valveGeoI : valveGeoE, intake ? m.gear : m.exhaust, eg);
-          mm.position.set(x, deck - 0.001, z);
-          const sp = mesh(springGeo, m.spring, eg);
-          sp.position.set(x, deck + 0.045, z);
-          this.valves.push({ mesh: mm, spring: sp, cyl: c, intake, y: deck - 0.001 });
-        }
-      }
-    }
-    // arbres à cames : chaque came pointe vers la soupape au milieu de sa levée
-    for (const intake of [true, false]) {
-      const vs = intake ? th.intakeValve : th.exhaustValve;
-      const peak = ((vs.open + vs.close) / 2) * DEG;
-      const lobes: { x: number; angle: number }[] = [];
-      for (let c = 0; c < n; c++) {
-        const psiPeak = peak + v.engine.fireOffset(c);
-        const alphaPeak = psiPeak / 2;
-        for (const dx of [-0.019, 0.019]) lobes.push({ x: cylX(c, n) + dx, angle: alphaPeak + Math.PI });
-      }
-      const g = new THREE.Group();
-      g.position.set(0, deck + 0.132, intake ? -0.024 : 0.024);
-      mesh(buildCamshaft(lobes, n * 0.092 + 0.04), m.steel, g);
-      eg.add(g);
-      this.camGroups.push(g);
-    }
-  }
-
-  private updateValvetrain(): void {
-    const e = this.v.engine;
-    for (const val of this.valves) {
-      const lift = val.intake ? e.intakeLift(val.cyl) : e.exhaustLift(val.cyl);
-      val.mesh.position.y = val.y - lift;
-      val.spring.scale.y = 1 - lift / 0.06;
-    }
-    for (const g of this.camGroups) g.rotation.x = -e.psi / 2;
-  }
-
   /** Ouvre (découpe) la zone capot de la carrosserie pour voir le moteur en vue normale. */
   setHood(open: boolean): void {
     this.hoodOpen = open;
@@ -450,14 +271,16 @@ export class CarView {
     const { m, v } = this;
     const spec = v.spec.fuel;
     const f = buildFuelParts(spec);
-    mesh(f.shell, m.alloyGhost, this.drivelineGroup).position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
-    mesh(f.fittings, m.steel, this.drivelineGroup);
-    mesh(f.line, m.rubber, this.drivelineGroup);
-    this.liquidMat = new THREE.MeshPhysicalMaterial({ color: 0xe9a418, transparent: true, opacity: 0.82, roughness: 0.12, metalness: 0, clearcoat: 1, emissive: 0x000000 });
+    const FU: System[] = ['carburant'];
+    const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
+    shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
+    shell.renderOrder = 4;
+    this.focus.tag(mesh(f.fittings, m.steel, this.drivelineGroup), FU);
+    this.liquidMat = this.tech.fuel;
     const liq = new THREE.Mesh(f.liquid, this.liquidMat);
     liq.position.set(spec.tank.cx, spec.tank.cy - spec.tank.ly / 2 + 0.002, spec.tank.cz);
     liq.renderOrder = 1;
-    this.drivelineGroup.add(liq);
+    this.drivelineGroup.add(this.focus.tag(liq, FU, true));
     this.liquid = liq;
     const marker = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.008, 8, 24), new THREE.MeshStandardMaterial({ color: 0xff2a1a, emissive: 0xff2a1a, emissiveIntensity: 1.5 }));
     marker.rotation.x = Math.PI / 2;
@@ -479,7 +302,6 @@ export class CarView {
     const t = fuel.spec.tank;
     const w = t.lx * 0.985;
     const d = t.lz * 0.985;
-    const ripple = Math.min(0.004, Math.abs(fuel.slopeX) * 0.02 + Math.abs(fuel.slopeZ) * 0.02);
     for (let i = 0; i < pos.count; i++) {
       // sommets du haut : y = 1 (réglé en hauteur de liquide), sommets du bas : y = 0
       const ux = pos.getX(i);
@@ -492,13 +314,13 @@ export class CarView {
       }
       if (isTop) {
         const depth = fuel.depthAt(ux * (t.lx / w), uz * (t.lz / d));
-        pos.setY(i, Math.max(depth, 0.0005) + Math.sin(this.frame * 0.1 + ux * 14 + uz * 9) * ripple);
+        pos.setY(i, Math.max(depth, 0.0005)); // vagues : celles du calcul, rien d'ajouté
       } else pos.setY(i, 0);
     }
     pos.needsUpdate = true;
     liq.geometry.computeVertexNormals();
-    liq.visible = fuel.volumeL > 0.01;
-    if (this.liquidMat) this.liquidMat.emissive.setRGB(fuel.engulf * 0.6, fuel.engulf * 0.18, 0);
+    liq.visible = fuel.volumeL > 0.01 && !liq.userData.off;
+    if (this.liquidMat) this.liquidMat.emissive.setRGB(0.1 + fuel.engulf * 0.6, 0.02 + fuel.engulf * 0.18, 0);
     if (this.holeMarker) {
       const h = fuel.holes[0];
       this.holeMarker.visible = !!h;
@@ -538,15 +360,18 @@ export class CarView {
     const rodG = buildRod();
     const ball = buildBallEnd();
     const hs = buildHalfshaft();
+    const pistonG = merge([-0.22, 0.22].map((a) => cyl(0.016, 0.02, 'z', 18).translate(Math.cos(Math.PI - 0.38 + a) * 0.142, Math.sin(Math.PI - 0.38 + a) * 0.142, 0)));
+    const CH: System[] = ['chassis'];
+    const FR: System[] = ['freins'];
     const [fl, fr, rl, rr] = v.corners;
     void fr;
     void rr;
     // traverses
     const x0 = fl.x;
     const x1 = rl.x;
-    mesh(buildCrossmember(fl.geom, x0, 0.17), m.arm, this.drivelineGroup);
-    mesh(buildCrossmember(rl.geom, x1, 0.17), m.arm, this.drivelineGroup);
-    mesh(tubeBetween(v3(x0 - 0.118, -0.218, -0.3), v3(x0 - 0.118, -0.218, 0.3), 0.017, 12), m.steel, this.drivelineGroup);
+    this.focus.tag(mesh(buildCrossmember(fl.geom, x0, 0.17), m.arm, this.drivelineGroup), CH);
+    this.focus.tag(mesh(buildCrossmember(rl.geom, x1, 0.17), m.arm, this.drivelineGroup), CH);
+    this.focus.tag(mesh(tubeBetween(v3(x0 - 0.118, -0.218, -0.3), v3(x0 - 0.118, -0.218, 0.3), 0.017, 12), m.steel, this.drivelineGroup), CH);
 
     v.corners.forEach((c, idx) => {
       const g = c.geom;
@@ -586,21 +411,27 @@ export class CarView {
       steerPivot.add(hub);
       const br = idx < 2 ? brakeF : brakeR;
       const rimP = idx < 2 ? rimF : rimR;
-      mesh(br.caliperBody, m.caliper, hub, true);
-      const padIn = mesh(br.padIn, m.pad, hub);
-      const padOut = mesh(br.padOut, m.pad, hub);
+      this.calipers.push(this.focus.tag(mesh(br.caliperBody, m.caliper, hub, true), FR));
+      const padIn = this.focus.tag(mesh(br.padIn, this.tech.pad, hub), FR);
+      const padOut = this.focus.tag(mesh(br.padOut, this.tech.pad, hub), FR);
+      const k = (idx < 2 ? v.spec.front : v.spec.rear).brake.discRadius / 0.165;
+      const pistonsIn = this.focus.tag(mesh(pistonG, this.tech.brakePiston, hub), FR);
+      const pistonsOut = this.focus.tag(mesh(pistonG, this.tech.brakePiston, hub), FR);
+      pistonsIn.scale.set(k, k, 1);
+      pistonsOut.scale.set(k, k, 1);
       padIn.position.z = DISC_FACE_IN;
       padOut.position.z = DISC_FACE_OUT;
-      mesh(br.caliperHardware, m.steel, hub);
+      this.focus.tag(mesh(br.caliperHardware, m.steel, hub), FR);
       const spin = new THREE.Group();
       hub.add(spin);
       const discMat = m.discs[idx];
-      mesh(br.disc, discMat, spin, true);
-      mesh(br.hub, m.steel, spin);
+      this.focus.tag(mesh(br.disc, discMat, spin, true), FR);
+      this.focus.tag(mesh(br.hub, m.steel, spin), c.axle.driven ? ['freins', 'transmission'] : FR);
       mesh(rimP.barrel, m.rimBarrel, spin, true);
       mesh(rimP.spokes, m.rim, spin, true);
       mesh(rimP.hardware, m.hardware, spin);
-      mesh(front ? tires.front : tires.rear, c.side < 0 ? m.tireL : m.tireR, spin, true);
+      const tireMat = (c.side < 0 ? m.tireL : m.tireR).clone();
+      mesh(front ? tires.front : tires.rear, tireMat, spin, true);
 
       const sp = mesh(spring, m.spring, cg, true);
       const db = mesh(dBody, m.damper, cg, true);
@@ -609,7 +440,15 @@ export class CarView {
       const tie = mesh(rodG, m.steel, cg);
       const tieEnd = mesh(ball, m.steel, cg);
       const tieInner = mesh(ball, m.steel, cg);
+      const hose = this.focus.tag(mesh(rodG, m.rubber, this.drivelineGroup), FR);
+      const arrows = { load: this.arrow(this.tech.load, cg), grip: this.arrow(this.tech.grip, cg) };
       const cv: CornerView = {
+        hub,
+        pistonsIn,
+        pistonsOut,
+        hose,
+        tireMat,
+        arrows,
         c,
         cg,
         lowerArm,
@@ -640,9 +479,10 @@ export class CarView {
         const outer = mesh(hs.jointOuter, m.steel, holder);
         const bootIn = mesh(hs.boot, m.rubber, holder);
         const bootOut = mesh(hs.boot, m.rubber, holder);
-        cg.add(holder);
+        cg.add(this.focus.tag(holder, ['transmission']));
         cv.shaft = { holder, shaft, inner, outer, bootIn, bootOut };
       }
+      this.focus.tag(cg, CH); // tout le reste du coin : bras, fusée, ressort, amortisseur, jante, pneu
       this.corners.push(cv);
     });
     // position de repos de la rotule de biellette (repère coin) pour fixer la longueur de la barre
@@ -652,7 +492,30 @@ export class CarView {
     }
   }
 
-  private updateCorner(cv: CornerView, rest = false): void {
+  private readonly calipers: THREE.Mesh[] = [];
+
+  /** Flèche d'effort (longueur ajustée à chaque image) : tige unité le long de Y + pointe. */
+  private arrow(mat: THREE.Material, parent: THREE.Object3D): THREE.Group {
+    const g = new THREE.Group();
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1, 14).translate(0, 0.5, 0), mat);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.046, 0.1, 18).translate(0, 0.05, 0), mat);
+    g.add(shaft, tip);
+    g.userData.shaft = shaft;
+    g.userData.tip = tip;
+    g.visible = false;
+    this.focus.tag(g, ['chassis']);
+    parent.add(g);
+    return g;
+  }
+
+  private setArrow(g: THREE.Group, len: number): void {
+    g.visible = this.focus.current === 'chassis' && len > 0.03;
+    if (!g.visible) return;
+    (g.userData.shaft as THREE.Mesh).scale.y = Math.max(len - 0.08, 0.01);
+    (g.userData.tip as THREE.Mesh).position.y = Math.max(len - 0.08, 0.01);
+  }
+
+  private updateCorner(cv: CornerView, rest = false, lag = 0): void {
     const { c } = cv;
     const g = c.geom;
     const p = c.pose;
@@ -662,7 +525,7 @@ export class CarView {
     cv.upright.position.set(0, p.lowerBall[1], p.lowerBall[0]);
     cv.upright.rotation.x = -(p.uprightAngle - g.uprightAngle0);
     cv.steerPivot.quaternion.setFromAxisAngle(cv.kpAxis, c.steer * c.side);
-    cv.spin.rotation.z = -c.spin;
+    cv.spin.rotation.z = -(c.spin - c.omega * lag); // interpolation entre deux pas physiques
     // rougeoiement : rouge sombre dès ~250 °C (lisibilité), orange vif vers 800 °C
     const heat = smoothstep(230, 800, c.temp);
     cv.discMat.emissive.setRGB(0.55 + 0.45 * heat, 0.02 + 0.42 * heat * heat, 0.0);
@@ -675,6 +538,27 @@ export class CarView {
     const thick = Math.max(bs.padThickness[cv.index] / c.axle.brake.padThickness, 0.12);
     cv.padIn.scale.z = thick;
     cv.padOut.scale.z = thick;
+    // pistons d'étrier : poussés par la pression, au contact du dos des garnitures
+    cv.pistonsIn.position.z = cv.padIn.position.z - 0.004 * thick - 0.01;
+    cv.pistonsOut.position.z = cv.padOut.position.z + 0.004 * thick + 0.01;
+    // charge verticale (vert) et adhérence utilisée (orange) au contact : 1 m = 8 kN
+    const yc = p.wheel[1] - c.reff + 0.03;
+    const zc = p.wheel[0] + c.axle.tire.width / 2 + 0.1;
+    cv.arrows.load.position.set(0, yc, zc);
+    this.setArrow(cv.arrows.load, c.fn / 8000);
+    const F = Math.hypot(c.fx, c.fy);
+    cv.arrows.grip.position.set(0, yc, zc);
+    if (F > 1) {
+      // fx : vers l'avant de la roue ; fy : vers la droite (repère du coin : Z vers l'extérieur)
+      const cs = Math.cos(c.steer);
+      const sn = Math.sin(c.steer);
+      cv.arrows.grip.quaternion.setFromUnitVectors(Y_AXIS, tmpC.set((c.fx * cs + c.fy * sn) / F, 0, ((c.fy * cs - c.fx * sn) / F) * c.side));
+    }
+    this.setArrow(cv.arrows.grip, F / 8000);
+    // vue « pneus » : température de surface en couleur (bleu froid → vert idéal → rouge trop chaud)
+    const heatT = this.focus.current === 'chassis' ? 0.55 : 0;
+    cv.tireMat.emissiveIntensity = heatT;
+    if (heatT > 0) tireColor(this.v.tires[cv.index].surfC, cv.tireMat.emissive);
 
     // ressort et amortisseur entre l'appui châssis et le triangle inférieur
     const top = tmpA.set(0, g.springTop[1], g.springTop[0]);
@@ -720,59 +604,37 @@ export class CarView {
       s.holder.quaternion.setFromUnitVectors(Y_AXIS, dir);
       s.shaft.scale.y = Math.max(len - 0.12, 0.05);
       s.shaft.position.y = 0.06;
-      s.shaft.rotation.y = -c.spin;
+      s.shaft.rotation.y = -(cv.index === 2 ? this.mech.clock.left : this.mech.clock.right); // même ralenti d'affichage que le pont
       s.inner.position.y = -0.02;
       s.outer.position.y = len - 0.07;
       s.bootIn.position.y = 0.03;
       s.bootOut.position.y = len - 0.17;
     }
+
+    // flexible de frein : du point fixe sur la caisse à l'étrier, il suit le débattement et le braquage
+    if (!rest) {
+      const start = this.mech.hoseStart[cv.index];
+      const k = c.axle.brake.discRadius / 0.165;
+      const endP = cv.hub.localToWorld(tmpA.set(-0.13 * k, 0.09 * k, -0.06));
+      this.root.worldToLocal(endP);
+      place(cv.hose, start, endP, true);
+    }
   }
 
   // ------------------------------------------------------------------ mise à jour par image
-  update(pos: THREE.Vector3, quat: THREE.Quaternion): void {
+  /** @param dt temps simulé depuis l'image précédente ; `rate` : ralenti (1 = temps réel) ; `lag` : retard de l'image sur le dernier pas physique (s). */
+  update(pos: THREE.Vector3, quat: THREE.Quaternion, dt = 0, rate = 1, lag = 0): void {
     const { v } = this;
     this.root.position.copy(pos);
     this.root.quaternion.copy(quat);
-    const eng = v.engine;
-    const spec = v.spec;
+    this.mech.update(dt, rate, this.mode !== 0 || this.hoodOpen || this.slowParts);
 
-    // moteur : vilebrequin, pistons (cinématique exacte bielle-manivelle), bielles
-    this.crankGroup.rotation.x = -wrap(eng.psi, TAU);
-    const r = eng.kin.r;
-    const n = spec.engine.cylinders;
-    for (let c = 0; c < n; c++) {
-      const th = eng.cylinderAngle(c);
-      const x = cylX(c, n);
-      const pinY = r * Math.cos(th);
-      const pinZ = -r * Math.sin(th);
-      const wristY = r + eng.kin.l - eng.kin.drop(th);
-      this.pistons[c].position.set(ENGINE_POS.x + x, ENGINE_POS.y + wristY, 0);
-      this.rods[c].position.set(ENGINE_POS.x + x, ENGINE_POS.y + pinY, pinZ);
-      this.rods[c].rotation.x = eng.kin.rodAngle(th);
-    }
-    // boîte : arbre primaire, contre-arbre (sens inverse), pignons libres de l'arbre secondaire, arbre secondaire = sortie
-    this.inputGroup.rotation.x = -v.inputAngle;
-    this.csGroup.rotation.x = v.inputAngle * (spec.gearbox.inputStage[0] / spec.gearbox.inputStage[1]);
-    this.mainGroup.rotation.x = -v.propAngle;
-    this.freeGears.forEach((g, k) => {
-      // le pignon engagé est solidaire de l'arbre secondaire (même angle) ; les autres tournent librement à leur vitesse propre
-      g.rotation.x = -v.gearAngles[k];
-    });
-    this.propTube.rotation.x = -v.propAngle;
-    this.propJointA.rotation.x = -v.propAngle;
-    this.propJointB.rotation.x = -v.propAngle;
-    // pont : couronne et boîtier = vitesse porte-satellites ; planétaires = roues ; satellites tournent sur eux-mêmes
-    this.ringGroup.rotation.z = -v.carrierAngle;
-    this.sideL.rotation.z = -v.corners[2].spin;
-    this.sideR.rotation.z = -v.corners[3].spin;
-    this.spiderA.rotation.y = v.spiderAngle;
-    this.spiderB.rotation.y = -v.spiderAngle;
-    this.pinion.rotation.x = -v.propAngle;
-
-    this.updateCornersAll();
+    this.updateCornersAll(lag);
     this.updateFuelTank();
     this.updateChar();
-    this.updateValvetrain();
+    const braking = v.brakeEff > 0.05 && v.electrical.voltage > 6;
+    for (const mat of this.brakeLamps) mat.emissiveIntensity = braking ? 4.5 : v.electrical.headlights ? 1.4 : 0.7;
+    this.m.lampRear.emissiveIntensity = braking ? 3 : 0.55;
     this.m.lampFront.emissiveIntensity = v.electrical.headlights && v.electrical.voltage > 9 ? 2.4 : 0.25;
     if (this.hoodOpen) {
       this.root.updateMatrixWorld(true);
@@ -793,9 +655,9 @@ export class CarView {
     if ((this.frame++ & 3) === 0) this.cluster.draw(v);
   }
 
-  private updateCornersAll(): void {
-    this.mechGroup.updateMatrixWorld(true);
-    for (const cv of this.corners) this.updateCorner(cv);
+  private updateCornersAll(lag: number): void {
+    this.root.updateMatrixWorld(true);
+    for (const cv of this.corners) this.updateCorner(cv, false, lag);
   }
 
   /** Position de l'œil du conducteur (monde). */
@@ -836,7 +698,16 @@ export class CarView {
       pivot.attach(res.steering.node);
       this.modelSteer = { pivot, axis: res.steering.axis.clone() };
     }
-    for (const mat of res.materials) this.modelBackup.set(mat, { transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite });
+    for (const o of res.exterior) {
+      const mm = o as THREE.Mesh;
+      const names = (Array.isArray(mm.material) ? mm.material : [mm.material]).map((x) => x.name).join('/');
+      this.modelSkin.push({ mesh: mm, mat: mm.material, skin: /paint|glass|mirror_case|lens/i.test(names) || mm.material === this.m.glass || mm.material === this.m.carbon });
+    }
+    for (const mat of res.materials) if (/^(LED_Red|Lens_Red)$/i.test(mat.name)) {
+      const std = mat as THREE.MeshStandardMaterial;
+      std.emissive?.setHex(0xff1a10);
+      this.brakeLamps.push(std);
+    }
     this.setBodyMode(this.mode);
   }
 
@@ -856,25 +727,58 @@ export class CarView {
     this.drivelineGroup.visible = !model || mode >= 1 || this.hoodOpen;
     this.cabinGroup.visible = mode <= 2;
     m.glass.opacity = ghost ? 0.1 : 0.38;
+    this.calipers.forEach((c) => this.focus.setMaterial(c, mode === 0 ? m.caliper : this.tech.caliperGlass));
     if (model) {
-      // vue fantôme : tous les matériaux du modèle deviennent translucides ; sans carrosserie : seul l'habitacle du modèle reste
-      model.root.visible = mode <= 2;
-      for (const mat of model.materials) {
-        const b = this.modelBackup.get(mat);
-        if (!b || mat === m.glass) continue;
-        mat.transparent = ghost ? true : b.transparent;
-        mat.opacity = ghost ? 0.08 : b.opacity;
-        mat.depthWrite = ghost ? false : b.depthWrite;
-        mat.needsUpdate = true;
+      // radiographie : seule la peau du modèle reste, réduite à ses contours ; sans carrosserie : seul l'habitacle du modèle reste
+      model.root.visible = mode === 0 || mode === 1 || mode === 2;
+      for (const s of this.modelSkin) {
+        s.mesh.material = ghost ? this.tech.bodyXray : s.mat;
+        s.mesh.visible = ghost ? s.skin : mode === 0;
+        s.mesh.castShadow = mode === 0;
+        s.mesh.renderOrder = ghost ? 6 : 0;
       }
-      model.exterior.forEach((o) => ((o as THREE.Mesh).castShadow = mode === 0));
-      model.exterior.forEach((o) => (o.visible = mode <= 1));
+      model.root.traverse((o) => {
+        const mm = o as THREE.Mesh;
+        if (mm.isMesh && mm.userData.interior === undefined) mm.userData.interior = !this.modelSkin.some((s) => s.mesh === mm) && mm.visible;
+        if (mm.isMesh && mm.userData.interior) mm.visible = !ghost;
+      });
     }
+    if (ghost) this.cabinGroup.visible = false;
+    if (this.modelSteer) this.modelSteer.pivot.visible = mode !== 1 && mode !== 3;
+    if (mode === 0) this.focus.apply(null);
+  }
+
+  /** Isole un système (vue technique) ; `null` : toutes les pièces en matière réelle. */
+  setFocus(sys: System | null): void {
+    // en gros plan, les pièces estompées et la carrosserie s'effacent davantage
+    const close = sys !== null && sys !== 'ensemble' && sys !== 'chaine';
+    this.tech.dim.uniforms.uE.value = close ? 0.075 : 0.13;
+    this.tech.dim.uniforms.uB.value = close ? 0.0015 : 0.004;
+    this.tech.bodyXray.uniforms.uE.value = sys === 'moteur' || sys === 'transmission' ? 0.12 : close ? 0.26 : 0.42;
+    this.focus.apply(sys);
   }
 
   get bodyMode(): BodyMode {
     return this.mode;
   }
+}
+
+/** Couleur de température de gomme (°C). */
+export function tireColor(c: number, out: THREE.Color): THREE.Color {
+  const stops: [number, number, number, number][] = [
+    [20, 0.1, 0.3, 0.95],
+    [60, 0.05, 0.55, 0.7],
+    [85, 0.08, 0.75, 0.3],
+    [115, 0.9, 0.7, 0.05],
+    [150, 0.95, 0.3, 0.02],
+    [200, 0.9, 0.02, 0.02],
+  ];
+  let i = 0;
+  while (i < stops.length - 2 && c > stops[i + 1][0]) i++;
+  const [t0, r0, g0, b0] = stops[i];
+  const [t1, r1, g1, b1] = stops[i + 1];
+  const u = clamp((c - t0) / (t1 - t0), 0, 1);
+  return out.setRGB(r0 + (r1 - r0) * u, g0 + (g1 - g0) * u, b0 + (b1 - b0) * u);
 }
 
 export { BODY };

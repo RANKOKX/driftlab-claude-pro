@@ -216,10 +216,10 @@ export function buildBrake(discRadiusWanted: number): BrakeParts {
   const zc = -0.012;
   const ri = 0.098;
   const plate = (z0: number, z1: number): THREE.BufferGeometry => {
-    const s = new THREE.Shape();
-    s.absarc(0, 0, discRadius, 0, TAU, false);
-    const h = new THREE.Path();
-    h.absarc(0, 0, ri, 0, TAU, true);
+    // contours en 96 et 64 segments (les perçages gardent la finesse de `curveSegments`) : le bord du disque reste rond en gros plan
+    const ringPts = (r: number, n: number, dir: number): THREE.Vector2[] => Array.from({ length: n }, (_, i) => new THREE.Vector2(r * Math.cos((dir * i * TAU) / n), r * Math.sin((dir * i * TAU) / n)));
+    const s = new THREE.Shape(ringPts(discRadius, 96, 1));
+    const h = new THREE.Path(ringPts(ri, 64, -1));
     s.holes.push(h);
     // perçages croisés sur deux couronnes
     for (let k = 0; k < 36; k++) {
@@ -233,7 +233,7 @@ export function buildBrake(discRadiusWanted: number): BrakeParts {
         s.holes.push(hole);
       }
     }
-    const g = new THREE.ExtrudeGeometry(s, { depth: z1 - z0, bevelEnabled: false, curveSegments: 10 });
+    const g = new THREE.ExtrudeGeometry(s, { depth: z1 - z0, bevelEnabled: false, curveSegments: 6 });
     return g.translate(0, 0, z0);
   };
   const parts: THREE.BufferGeometry[] = [plate(zc - 0.014, zc - 0.0075), plate(zc + 0.0075, zc + 0.014)];

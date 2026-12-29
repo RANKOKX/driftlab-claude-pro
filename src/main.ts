@@ -8,9 +8,13 @@ import { GameScene } from './render/scene';
 import { ContactShadow } from './render/contactShadow';
 import { DriveFx } from './render/driveFx';
 import { FuelFx } from './render/fuelFx';
+import { SkidMarks } from './render/skidMarks';
+import { SYSTEMS, type System } from './render/focus';
+import { LivePip } from './render/livePip';
 import { PHYSICS_DT, PhysicsWorld } from './sim/world';
 import { Vehicle, type DriveInputs } from './sim/vehicle';
 import { Hud } from './ui/hud';
+import { RATES, SHOTS, TechUi } from './ui/techUi';
 import { sportCoupe } from './vehicles/sportCoupe';
 
 const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
@@ -34,6 +38,8 @@ async function boot(): Promise<void> {
     gs.scene.add(fx.group);
     const driveFx = new DriveFx(() => gs.renderer.domElement.height);
     gs.scene.add(driveFx.group);
+    const skids = new SkidMarks();
+    gs.scene.add(skids.mesh);
 
     const hud = new Hud();
     // modèle 3D optionnel : déposé dans public/models/car (manifest.json + .glb), sinon la carrosserie procédurale reste en place
@@ -63,7 +69,9 @@ async function boot(): Promise<void> {
 
     const controls = new Controls();
     const rig = new CameraRig(gs.camera, canvas, controls);
-    hud.hideHelpLater(16000);
+    const pip = new LivePip(gs.renderer, gs.scene, view);
+    let rateIdx = 0;
+    let tech: System | null = null;
     canvas.focus();
 
     // interpolation visuelle entre deux pas physiques (la physique tourne à 240 Hz fixe)
@@ -88,6 +96,34 @@ async function boot(): Promise<void> {
     let acc = 0;
     let last = performance.now();
 
+    const setTech = (sys: System | null): void => {
+      const from = tech;
+      tech = sys;
+      ui3d.show(sys);
+      if (sys) {
+        if (view.hoodOpen) view.setHood(false);
+        bodyMode = 1;
+        view.setBodyMode(1);
+        view.setFocus(sys);
+        rig.technical(SHOTS[sys], from === null);
+        gs.setStudio(true);
+      } else {
+        bodyMode = 0;
+        view.setBodyMode(0);
+        gs.setStudio(false);
+        rig.chase();
+        rateIdx = 0;
+        ui3d.setRate(0);
+      }
+      contact.group.visible = !sys;
+    };
+    const cycleRate = (): void => {
+      rateIdx = (rateIdx + 1) % RATES.length;
+      ui3d.setRate(rateIdx);
+    };
+    const ui3d = new TechUi(view.mech, { setTech, cycleRate, ignition: () => controls.tap('i'), zoom: (s) => rig.technical(s) }, canvas);
+    setTech('ensemble'); // on arrive sur la mécanique : « Conduire » (Entrée) pour prendre le volant
+
     const frame = (now: number): void => {
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
@@ -96,10 +132,17 @@ async function boot(): Promise<void> {
         vehicle.reset(0, 0, 0);
         fx.reset();
         driveFx.reset();
+        skids.reset();
         hud.reset();
       }
-      if (ui.camera) rig.next();
-      if (ui.bodyMode) {
+      if (ui.camera) {
+        if (tech) setTech(null);
+        else rig.next();
+      }
+      if (ui.toggleTech) setTech(tech ? null : 'ensemble');
+      if (ui.techStep) setTech(tech ? SYSTEMS[(SYSTEMS.indexOf(tech) + ui.techStep + SYSTEMS.length) % SYSTEMS.length] : 'ensemble');
+      if (ui.cycleRate) cycleRate();
+      if (ui.bodyMode && !tech) {
         bodyMode = ((bodyMode + 1) % 4) as BodyMode;
         view.setBodyMode(bodyMode);
       }
@@ -107,11 +150,13 @@ async function boot(): Promise<void> {
       if (ui.toggleSteerAssist) vehicle.steerAssist = !vehicle.steerAssist;
       if (ui.toggleDebug) hud.toggleDebug();
       if (ui.toggleHelp) hud.toggleHelp();
-      if (ui.toggleHood) view.setHood(!view.hoodOpen);
+      if (ui.toggleHood && !tech) view.setHood(!view.hoodOpen);
       if (ui.toggleAbs) vehicle.brakes.absEnabled = !vehicle.brakes.absEnabled;
       if (ui.biasDelta) vehicle.brakes.adjustBias(ui.biasDelta);
 
-      acc += dt;
+      const rate = RATES[rateIdx];
+      const simDt = dt * rate;
+      acc += simDt;
       let input: DriveInputs = drive;
       let steps = 0;
       while (acc >= PHYSICS_DT && steps < 24) {
@@ -129,7 +174,9 @@ async function boot(): Promise<void> {
       const alpha = acc / PHYSICS_DT;
       pos.lerpVectors(prevP, curP, alpha);
       quat.slerpQuaternions(prevQ, curQ, alpha);
-      view.update(pos, quat);
+      pip.visible = tech === null && rig.mode === 0 && !hud.debugOn;
+      view.slowParts = pip.visible;
+      view.update(pos, quat, simDt, rate, PHYSICS_DT - acc);
       contact.update(vehicle, pos, quat);
       gs.syncProps();
       gs.followSun(pos);
@@ -138,12 +185,17 @@ async function boot(): Promise<void> {
         fx.onEvent(ev);
         hud.onFuelEvent(ev);
       }
-      fx.update(dt, vehicle, gs.camera);
-      driveFx.update(dt, vehicle, gs.camera);
+      fx.update(simDt, vehicle, gs.camera);
+      driveFx.update(simDt, vehicle, gs.camera);
+      skids.update(simDt, vehicle);
       rig.shake = fx.shake;
+      rig.shift = window.innerWidth > 900 ? 172 / window.innerWidth : 0; // recentre la voiture à gauche du panneau
       rig.update(dt, pos, quat, vehicle.ch.vel, eye);
       hud.update(dt, vehicle, rig.name, bodyMode, view.hoodOpen);
+      gs.followLamp(pos);
       gs.renderer.render(gs.scene, gs.camera);
+      ui3d.update(dt, vehicle, gs.camera, view.root);
+      pip.render(ui3d.pip);
       requestAnimationFrame(frame);
     };
     (window as unknown as Record<string, unknown>).driftlab = {
@@ -151,6 +203,9 @@ async function boot(): Promise<void> {
       physics,
       view,
       rig,
+      setTech,
+      skids,
+      driveFx,
       model: modelRes,
       /** Après avoir déplacé model.pivot à la main (ex. driftlab.model.pivot.position.x += 0.02), affiche les valeurs à reporter dans manifest.json. */
       adjustments: () => (modelRes ? exportAdjustments(modelRes) : null),

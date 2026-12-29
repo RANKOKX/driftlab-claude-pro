@@ -1,3 +1,4 @@
+import { LiquidTank } from './liquid';
 import { clamp } from './math';
 
 /** Repère châssis : X avant, Y haut, Z droite. */
@@ -114,13 +115,11 @@ export class FuelSystem {
   readonly volumeTotalL: number; // volume géométrique du réservoir
   volumeL: number;
 
-  // ballottement : pentes de la surface libre (dy/dx, dy/dz) et leurs vitesses
-  slopeX = 0;
-  slopeZ = 0;
-  private rateX = 0;
-  private rateZ = 0;
+  /** Le liquide lui-même : épaisseur et vitesse sur une grille, équations de Saint-Venant. */
+  readonly liquid: LiquidTank;
+  private sx = 0; // pentes moyennes de la surface libre
+  private sz = 0;
   weightless = false;
-  private h0 = 0; // hauteur de liquide au centre du fond, après conservation du volume
   cgX = 0; // centre de gravité du liquide, relatif au centre du réservoir
   cgY = 0; // depuis le fond
   cgZ = 0;
@@ -128,6 +127,9 @@ export class FuelSystem {
 
   // pompe
   pickupDepth = 0;
+  /** La crépine aspire de l'air en ce moment (la pompe ne débite plus). */
+  dry = false;
+  /** À sec depuis assez longtemps pour vider la conduite : alarme. */
   starved = false;
   private starveTimer = 0;
   private recoverTimer = 0;
@@ -158,16 +160,13 @@ export class FuelSystem {
   refueling = false;
 
   private readonly rng: () => number;
-  private readonly cellX: number[] = [];
-  private readonly cellZ: number[] = [];
 
   constructor(spec: FuelSpec, rng: () => number = makeRng()) {
     this.spec = spec;
     this.rng = rng;
     const t = spec.tank;
     this.volumeTotalL = t.lx * t.ly * t.lz * 1000;
-    for (let i = 0; i < GRID_X; i++) this.cellX.push(((i + 0.5) / GRID_X) * t.lx - t.lx / 2);
-    for (let j = 0; j < GRID_Z; j++) this.cellZ.push(((j + 0.5) / GRID_Z) * t.lz - t.lz / 2);
+    this.liquid = new LiquidTank(GRID_X, GRID_Z, t.lx, t.ly, t.lz);
     this.volumeL = spec.initialL;
     this.solveLiquid();
   }
@@ -182,58 +181,39 @@ export class FuelSystem {
     return this.volumeL / (t.lx * t.lz * 1000);
   }
 
+  /** Pente moyenne de la surface libre, vers l'avant et vers la droite. L'affecter incline le liquide (essais). */
+  get slopeX(): number {
+    return this.sx;
+  }
+  set slopeX(v: number) {
+    this.liquid.setVolume(this.volumeL / 1000);
+    this.liquid.tilt(v, this.sz);
+    this.sx = v;
+  }
+  get slopeZ(): number {
+    return this.sz;
+  }
+  set slopeZ(v: number) {
+    this.liquid.setVolume(this.volumeL / 1000);
+    this.liquid.tilt(this.sx, v);
+    this.sz = v;
+  }
+
   /** Épaisseur de liquide (m) au point (x, z) du fond, relatif au centre du réservoir. */
   depthAt(x: number, z: number): number {
-    return clamp(this.h0 + this.slopeX * x + this.slopeZ * z, 0, this.spec.tank.ly);
+    return this.liquid.depth(x, z);
   }
 
-  private volumeFor(h0: number): number {
-    const t = this.spec.tank;
-    const dA = (t.lx / GRID_X) * (t.lz / GRID_Z);
-    let v = 0;
-    for (let i = 0; i < GRID_X; i++)
-      for (let j = 0; j < GRID_Z; j++) v += clamp(h0 + this.slopeX * this.cellX[i] + this.slopeZ * this.cellZ[j], 0, t.ly);
-    return v * dA * 1000;
-  }
-
-  /** Cherche la hauteur de référence h0 qui conserve le volume pour les pentes actuelles ; calcule centre de gravité et mouillage. */
+  /** Accorde la masse de liquide au volume restant, puis relève centre de gravité, pentes et mouillage. */
   solveLiquid(): void {
-    const t = this.spec.tank;
-    const reach = Math.abs(this.slopeX) * t.lx * 0.5 + Math.abs(this.slopeZ) * t.lz * 0.5;
-    let lo = -reach - 1e-3;
-    let hi = t.ly + reach + 1e-3;
-    const V = clamp(this.volumeL, 0, this.volumeTotalL);
-    for (let k = 0; k < 28; k++) {
-      const mid = 0.5 * (lo + hi);
-      if (this.volumeFor(mid) < V) lo = mid;
-      else hi = mid;
-    }
-    this.h0 = 0.5 * (lo + hi);
-    const dA = (t.lx / GRID_X) * (t.lz / GRID_Z);
-    let sx = 0;
-    let sz = 0;
-    let sy = 0;
-    let vol = 0;
-    let wet = 0;
-    for (let i = 0; i < GRID_X; i++)
-      for (let j = 0; j < GRID_Z; j++) {
-        const d = clamp(this.h0 + this.slopeX * this.cellX[i] + this.slopeZ * this.cellZ[j], 0, t.ly);
-        vol += d;
-        sx += d * this.cellX[i];
-        sz += d * this.cellZ[j];
-        sy += 0.5 * d * d;
-        if (d > 1e-4) wet++;
-      }
-    if (vol > 1e-9) {
-      this.cgX = sx / vol;
-      this.cgZ = sz / vol;
-      this.cgY = sy / vol;
-    } else {
-      this.cgX = this.cgZ = 0;
-      this.cgY = 0;
-    }
-    this.wettedFraction = wet / (GRID_X * GRID_Z);
-    void dA;
+    this.liquid.setVolume(clamp(this.volumeL, 0, this.volumeTotalL) / 1000);
+    const m = this.liquid.moments();
+    this.cgX = m.cx;
+    this.cgY = m.cy;
+    this.cgZ = m.cz;
+    this.sx = m.slopeX;
+    this.sz = m.slopeZ;
+    this.wettedFraction = m.wet;
   }
 
   /** Pulsation propre du premier mode de ballottement d'un réservoir parallélépipédique de longueur L : ω² = (π g / L)·tanh(π h / L). */
@@ -242,19 +222,10 @@ export class FuelSystem {
   }
 
   private stepSlosh(dt: number, gApp: V3): void {
-    const t = this.spec.tank;
-    const gMag = Math.hypot(gApp.x, gApp.y, gApp.z);
-    this.weightless = gMag < 1.5;
-    const eqX = this.weightless ? 0 : clamp(-gApp.x / gApp.y, -2, 2);
-    const eqZ = this.weightless ? 0 : clamp(-gApp.z / gApp.y, -2, 2);
-    const g = Math.max(gMag, 1);
-    const zeta = 0.12; // chicanes dans le réservoir
-    const wX = this.sloshOmega(t.lx, g);
-    const wZ = this.sloshOmega(t.lz, g);
-    this.rateX += dt * (-2 * zeta * wX * this.rateX - wX * wX * (this.slopeX - eqX));
-    this.rateZ += dt * (-2 * zeta * wZ * this.rateZ - wZ * wZ * (this.slopeZ - eqZ));
-    this.slopeX = clamp(this.slopeX + dt * this.rateX, -2, 2);
-    this.slopeZ = clamp(this.slopeZ + dt * this.rateZ, -2, 2);
+    const g = -gApp.y; // composante qui plaque le liquide au fond
+    this.weightless = g < 1.5; // chute libre ou voiture retournée : le liquide quitte le fond, la crépine est à l'air
+    if (this.weightless) return;
+    this.liquid.step(dt, clamp(gApp.x, -25, 25), clamp(gApp.z, -25, 25), Math.min(g, 30));
   }
 
   /** Débit massique de carburant (kg/s) : celui que le moteur injecte réellement (air admis × rapport λ), nul si le réservoir est à sec. */
@@ -423,7 +394,9 @@ export class FuelSystem {
 
   reset(): void {
     this.volumeL = this.spec.initialL;
-    this.slopeX = this.slopeZ = this.rateX = this.rateZ = 0;
+    this.dry = false;
+    this.liquid.setVolume(this.volumeL / 1000);
+    this.liquid.still();
     this.holes.length = 0;
     this.puddles.length = 0;
     this.leakLps = this.leakedL = this.evaporatedL = this.burnedPuddleL = this.burnedL = 0;
@@ -445,8 +418,8 @@ export class FuelSystem {
     // crépine : de l'air à l'aspiration = le moteur se noie… ou s'étouffe (manque de carburant)
     const t = this.spec.tank;
     this.pickupDepth = this.depthAt(this.spec.pickup.x, this.spec.pickup.z);
-    const dry = this.pickupDepth < this.spec.pickupMinDepth || this.weightless || this.volumeL < 0.15;
-    if (dry) {
+    this.dry = this.pickupDepth < this.spec.pickupMinDepth || this.weightless || this.volumeL < 0.15;
+    if (this.dry) {
       this.recoverTimer = 0;
       this.starveTimer += dt;
       if (this.starveTimer > 0.6) this.starved = true; // les durites contiennent ~0,6 s de carburant
@@ -463,12 +436,15 @@ export class FuelSystem {
     const used = Math.min(dV, this.volumeL);
     this.volumeL -= used;
     this.burnedL += used;
+    this.liquid.addAt(this.spec.pickup.x, this.spec.pickup.z, -used / 1000);
     if (this.volumeL <= 0 && flow > 0) this.events.push({ type: 'empty' });
 
     // ravitaillement
     this.refueling = false;
     if (ctx.refuel && ctx.stationary && !this.ignited && !this.exploded && !ctx.engine.running && this.volumeL < this.spec.capacityL) {
-      this.volumeL = Math.min(this.spec.capacityL, this.volumeL + this.spec.refuelRateLps * dt);
+      const add = Math.min(this.spec.capacityL - this.volumeL, this.spec.refuelRateLps * dt);
+      this.volumeL += add;
+      this.liquid.addAt(-t.lx * 0.36, t.lz * 0.44, add / 1000); // au pied du goulot : le jet fait des vagues
       this.refueling = true;
     }
 
@@ -481,6 +457,7 @@ export class FuelSystem {
       const q = CD_ORIFICE * h.area * Math.sqrt(2 * gMag * depth); // m³/s
       const vol = Math.min(q * 1000 * dt, this.volumeL); // L
       this.volumeL -= vol;
+      this.liquid.addAt(h.x, h.z, -vol / 1000);
       leak += vol / dt;
       this.leakedL += vol;
       this.addLeak(ctx, h, vol);

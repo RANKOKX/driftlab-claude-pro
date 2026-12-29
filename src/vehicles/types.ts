@@ -33,6 +33,15 @@ export interface ValveSpec {
   cd: number; // coefficient de décharge
 }
 
+export interface InjectionSpec {
+  pressure: number; // Pa, relative (régulateur)
+  staticFlow: number; // kg/s d'un injecteur ouvert à cette pression
+  pumpFlow: number; // m³/s à vide sous 12,5 V
+  pumpStall: number; // Pa, pression qui arrête la pompe sous 12,5 V
+  compliance: number; // m³/Pa, souplesse de la conduite et de l'amortisseur de rampe
+  density: number; // kg/m³
+}
+
 export interface EngineThermoSpec {
   intakeValve: ValveSpec;
   exhaustValve: ValveSpec;
@@ -40,7 +49,11 @@ export interface EngineThermoSpec {
   plenumVolume: number; // m³
   throttle: { bore: number; cd: number; minAngleDeg: number; pedalExponent: number; leakArea: number; iacMaxArea: number };
   exhaust: { plenumVolume: number; mufflerArea: number };
-  combustion: { efficiency: number; ignitionDelay: number; wallTemp: number; burnBase: number; burnPerKrpm: number; lambdaWot: number; heatTransfer: number };
+  /** `turbulence` = vitesse des tourbillons / vitesse moyenne du piston ; `octane` = résistance au cliquetis ; aucune durée de combustion n'est donnée. */
+  combustion: { efficiency: number; wallTemp: number; lambdaWot: number; heatTransfer: number; turbulence: number; octane: number };
+  injection: InjectionSpec;
+  /** Frottement segments + jupe : effort constant (N), part de la poussée latérale, terme visqueux (N·s/m). */
+  pistonFriction: { ring: number; side: number; viscous: number };
   /** Avance à l'allumage pleine charge (° avant PMH) en fonction du régime, + gain à charge partielle (mélange moins dense, combustion plus lente). */
   spark: { map: [number, number][]; lightLoadGain: number };
 }

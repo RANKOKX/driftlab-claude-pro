@@ -10,6 +10,7 @@ import { Corner, type Accumulator, type ChassisState } from './corner';
 import { Clutch, Gearbox, solveDriveline } from './drivetrain';
 import { Engine } from './engine';
 import { GRAVITY, RAD_TO_RPM, RPM_TO_RAD, TAU, clamp, lerp, wrap } from './math';
+import { TireState } from './tireState';
 import type { PhysicsWorld } from './world';
 
 export interface DriveInputs {
@@ -56,6 +57,8 @@ export class Vehicle {
   readonly fuel: FuelSystem;
   readonly electrical: ElectricalSystem;
   readonly damage = new DamageState();
+  /** Température, pression et usure de chaque pneu (AVG, AVD, ARG, ARD). */
+  readonly tires: TireState[];
   readonly sprungMass: number;
 
   assisted = true; // boîte et embrayage automatiques
@@ -91,6 +94,18 @@ export class Vehicle {
   spiderAngle = 0;
   inputOmega = 0;
   clutchTorque = 0;
+  /** Couples délivrés à chaque roue arrière par le pont (N·m) et température d'huile du pont (°C). */
+  driveL = 0;
+  driveR = 0;
+  diffTempC = 20;
+  /** Puissances moyennes (W, même filtre que le bilan du moteur) : entrée d'embrayage et roues. */
+  clutchPower = 0;
+  wheelPower = 0;
+  /** Pompe à essence branchée (essai : la débrancher vide la rampe et éteint le moteur). */
+  pumpPlugged = true;
+  /** Basculement du moteur sur ses supports (rad) : réaction au couple, il tremble si un cylindre ne donne plus. */
+  mountAngle = 0;
+  private mountRate = 0;
   // carburant / chocs / feu
   exhaustTemp = 20;
   private readonly prevVel = new Vector3();
@@ -128,6 +143,7 @@ export class Vehicle {
       });
     this.corners = [mk('FL', true, -1), mk('FR', true, 1), mk('RL', false, -1), mk('RR', false, 1)];
 
+    this.tires = this.corners.map((c) => new TireState(c.axle.tire));
     this.engine = new Engine(spec.engine);
     this.clutch = new Clutch(spec.clutch);
     this.gearbox = new Gearbox(spec.gearbox);
@@ -194,9 +210,15 @@ export class Vehicle {
     return 0.5 * (this.corners[2].omega + this.corners[3].omega) * this.corners[2].reff;
   }
 
+  /** Écart de vitesse (rad/s, sur l'arbre primaire) que le synchro du rapport visé doit absorber. */
+  private syncDelta(gear: number): number {
+    const wOut = this.gearbox.finalRatio * 0.5 * (this.corners[2].omega + this.corners[3].omega);
+    return Math.abs(this.gearbox.ratioOf(clamp(gear, -1, this.gearbox.gearCount)) * wOut - this.inputOmega);
+  }
+
   /** Remet la voiture au-dessus du sol à (x, z) avec le cap `yaw` ; le moteur reste en marche s'il l'était. */
   reset(x = 0, z = 0, yaw = 0): void {
-    const wasRunning = this.engine.running;
+    const wasRunning = this.engine.running && !this.engine.dead;
     this.body.setTranslation({ x, y: 0.7, z }, true);
     const q = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), yaw);
     this.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
@@ -211,14 +233,17 @@ export class Vehicle {
     this.impactImpulse = 0;
     this.lastMass = 0; // force la remise à jour de la masse au prochain pas
     this.events.length = 0;
-    this.engine.reset();
-    if (wasRunning) {
-      this.engine.ignition = true;
-      this.engine.running = true;
-      this.engine.omega = this.spec.engine.idleRpm * RPM_TO_RAD;
+    if (!wasRunning) this.engine.reset(); // un moteur qui tourne continue de tourner : rien n'est relancé artificiellement
+    else {
+      this.engine.health = 1;
+      this.engine.plugs.fill(true);
     }
-    this.gearbox.gear = 0;
-    this.clutch.pedal = 0;
+    this.gearbox.reset();
+    this.clutch.reset();
+    this.tires.forEach((t) => t.reset());
+    this.pumpPlugged = true;
+    this.diffTempC = 20;
+    this.driveL = this.driveR = 0;
     this.auto.reset();
     this.steerAngle = 0;
     this.readChassis();
@@ -320,11 +345,15 @@ export class Vehicle {
       this.damage.onHardImpact();
     } else if (this.impactDeltaV < 3) this.hardImpactLatched = false;
     this.damage.update(dt, this.fuel.carFire);
-    e.fuelStarved = this.fuel.starved;
+    // la pompe tourne avec la tension de bord et n'aspire que s'il y a du liquide à la crépine : la suite est affaire de pression
+    e.rail.volts = e.ignition && this.pumpPlugged ? this.electrical.voltage : 0;
+    e.rail.wet = !this.fuel.dry;
+    e.health = this.damage.engine;
     e.dead = this.damage.engineDead;
     this.brakes.failFront = this.damage.frontLineFailed;
     this.brakes.failRear = this.damage.rearLineFailed;
-    this.corners.forEach((c, i) => (c.gripScale = this.damage.gripScale(i)));
+    if (e.rpm > 8300) this.damage.onOverrev(dt, e.rpm);
+    this.corners.forEach((c, i) => (c.gripScale = this.damage.gripScale(i) * this.tires[i].grip()));
 
     // ---- pédales, boîte, embrayage ----
     let throttle = inp.throttle;
@@ -343,7 +372,7 @@ export class Vehicle {
         ratioOf: (g) => this.gearbox.ratioOf(g),
         shiftTime: spec.gearbox.shiftTime,
       });
-      if (out.gearRequest !== null) this.gearbox.request(out.gearRequest, this.clutch.engagement(), true);
+      if (out.gearRequest !== null) this.gearbox.request(out.gearRequest, this.clutch.engagement(), true, this.syncDelta(out.gearRequest));
       const target = this.clutch.pedalForEngagement(out.clutchEngagement);
       const d = target - this.clutch.pedal;
       this.clutch.pedal += clamp(d, -3.5 * dt, 10 * dt);
@@ -359,7 +388,7 @@ export class Vehicle {
       else if (inp.shiftUp) target = this.gearbox.targetGear + 1;
       else if (inp.shiftDown) target = this.gearbox.targetGear - 1;
       if (target !== null && !(target === -1 && Math.abs(this.speed) > 2)) {
-        this.gearbox.request(target, this.clutch.engagement(), false);
+        this.gearbox.request(target, this.clutch.engagement(), false, this.syncDelta(target));
       }
     }
     this.gearbox.update(dt);
@@ -428,6 +457,12 @@ export class Vehicle {
       diff: spec.diff,
     });
     this.clutchTorque = out.clutchTorque;
+    this.driveL = out.driveL;
+    this.driveR = out.driveR;
+    this.clutch.heat(dt, out.clutchTorque, G !== 0 ? e.omega - out.inputOmega : 0);
+    // huile du pont : disques de l'autobloquant qui glissent + pertes d'engrènement ; ≈ 18 kg d'acier et d'huile
+    const diffHeat = Math.abs(0.5 * (out.driveL - out.driveR) * (rl.omega - rr.omega)) + 0.35 * (1 - gb.efficiency) * Math.abs(out.clutchTorque * out.inputOmega);
+    this.diffTempC += ((diffHeat - (10 + 1.5 * speedAbs) * (this.diffTempC - 20)) * dt) / 9000;
     const speedMs = ch.vel.length();
     const wLold = rl.omega;
     const wRold = rr.omega;
@@ -438,9 +473,17 @@ export class Vehicle {
       c.commitSpin(dt, c.omega + dw);
     }
     e.integrate(dt, out.clutchTorque);
+    const kp = 1 - Math.exp(-dt / 0.35);
+    this.clutchPower += (out.clutchTorque * e.omega - this.clutchPower) * kp;
+    this.wheelPower += (out.driveL * rl.omega + out.driveR * rr.omega - this.wheelPower) * kp;
+    // supports élastiques : bloc de 9 kg·m², 9 Hz, amorti à 15 %
+    const wm = 2 * Math.PI * 9;
+    this.mountRate += dt * (e.netTorque / 9 - wm * wm * this.mountAngle - 2 * 0.15 * wm * this.mountRate);
+    this.mountAngle += dt * this.mountRate;
     // échauffement des freins : énergie réellement dissipée par le frottement de garniture
     this.brakes.thermal(dt, this.corners.map((c) => ({ omega: c.omega, radius: c.reff })), this.corners.map((c) => c.brakeSigned), speedMs);
     this.corners.forEach((c, i) => (c.temp = this.brakes.discT[i]));
+    this.corners.forEach((c, i) => this.tires[i].update(dt, { slipPower: c.slipPower, fn: c.fn, speed: speedMs, inContact: c.inContact }));
 
     // réactions sur le châssis : couples d'essieu (entraînement - frein) et réaction du groupe moteur/boîte
     const tq = this.tmp;

@@ -1,6 +1,6 @@
 # État du projet
 
-_Dernière mise à jour : 15 décembre 2026 — session 2._
+_Dernière mise à jour : 29 décembre 2026 — session 4._
 
 ## Session 3 — physique réelle, par étapes (chantier demandé après publication du Widebody)
 | Étape | Contenu | État |
@@ -9,8 +9,38 @@ _Dernière mise à jour : 15 décembre 2026 — session 2._
 | 2 | Freinage réel : hydraulique, servofrein à vide, thermique, fading, usure, ABS, frein à main | ✅ fait |
 | 3 | Carburant : réservoir, consommation, ballottement, fuite, flaque, incendie/explosion, ravitaillement | ✅ fait |
 | 4 | Moteur par pression de cylindre + électricité (batterie, démarreur, alternateur, démarrage à l'élan) + alertes rouges + retours visuels | ✅ fait |
-| 5 | Transmission : embrayage thermique, synchros, forçage avec dégâts, cardans, différentiel par glissement (le démarrage à l'élan et le frein moteur restent portés par le solveur) | ⏳ prochaine (« continue ») |
-| 6 | Pneus (température, usure, pression), transfert de charge, collisions de base | ⏳ |
+| 4 bis | Mécanique visible : vue technique, moteur écorché, circuits, traces de gomme, fumée | ✅ fait |
+| 4 ter | Moteur entièrement physique : liquide, pompe, injection, flamme, pistons, vilebrequin ; chaîne visible jusqu'aux roues | ✅ fait |
+| 5 | Transmission : embrayage thermique, synchros, forçage avec dégâts, différentiel visible et échauffement du pont | ✅ fait |
+| 6 | Pneus (température, usure, pression), transfert de charge visible | ✅ fait ; collisions de roue ⏳ |
+
+### Étape 4 ter — faite : plus aucun raccourci entre l'essence et les roues
+| Avant | Maintenant |
+|---|---|
+| Durée de combustion imposée (loi de Wiebe) | Front de flamme qui se propage : vitesse chimique × turbulence × surface réelle dans la chambre |
+| Chaleur ajoutée à un gaz « moyen » | cp réels (polynômes NASA), dissociation de CO2 et H2O, deux zones (gaz frais / brûlés), réaction limitée par l'oxygène |
+| Essence ajoutée en proportion de l'air | Pompe → rampe à 3 bar → injecteur (Bernoulli) → évaporation (soupape chaude, puis cylindre) |
+| Réservoir : plan incliné oscillant + ondulation décorative | Équations de Saint-Venant : vraies vagues, fond découvert, plafond ; volume exact |
+| Couple moyen par pas, régime constant pendant le pas | Newton sur chaque piston → effort de bielle → couple sur le vilebrequin, par sous-pas de 2° au plus |
+| Coupure scriptée « plus d'essence » | La crépine aspire de l'air, la pression tombe, le mélange s'appauvrit, la flamme s'éteint |
+| Réinitialiser relançait le moteur au ralenti | Un moteur qui tourne continue de tourner, sinon il faut le démarrer |
+
+- **Essais** : boutons Bougie 1–4 et Pompe dans la vue technique. Le cliquetis, l'avance optimale, le ralenti irrégulier avec trop de croisement de soupapes sortent du calcul.
+- **Vérifié** : 1er principe fermé à mieux que 1 % (0,01 % sur un 0-150 km/h), flamme adiabatique dans la plage publiée (≈ 2 270 K), couple à ±12 % de la fiche de 1 500 à 6 500 tr/min, ralenti 851 tr/min, 0-100 km/h 8,1 s (8,2 s avant), même coût de calcul.
+- **Corrélations empiriques conservées** (publiées, comme dans les logiciels de motoristes) : vitesse laminaire (Metghalchi et Keck), échange aux parois (Woschni), délai d'auto-inflammation (Douaud et Eyzat), frottements. Un seul réglage de combustion : turbulence = 0,5 × vitesse du piston. La respiration (soupapes, silencieux) est calée sur la courbe de couple.
+- **Pas simulé** : mouvement 3D des gaz (CFD), température du bloc et refroidissement (parois à 430 K), huile, torsion des arbres.
+
+### Étapes 4 bis, 5 et 6 — faites (retours de Monsieur Pezzoli : « on ne voit ni moteur, ni carburant, ni éléments techniques »)
+**Pourquoi on ne voyait rien** : pistons et bielles étaient dessinés 1,05 m trop en avant et 24 cm trop bas (position du moteur ajoutée deux fois) ; l'arbre intermédiaire de la boîte tournait autour du mauvais axe ; les nervures du réservoir étaient posées au milieu de l'habitacle ; tout le reste était gris translucide, caché derrière la touche `X`. Corrigé.
+- **Vue technique** (`Entrée`, ouverte au lancement) : 7 onglets, étiquettes reliées aux pièces, panneau avec schéma animé et valeurs, zoom au clic, ralenti général (`9`).
+- **Moteur** : bloc coupé, gaz colorés d'après la pression et la température calculées, étincelle, injection, papillon, chaîne de distribution, courroie, collecteur qui rougit ; courbe de pression réelle du cylindre 1.
+- **Carburant** : pompe, conduite, rampe, injecteurs ; vitesse des billes = débit. **Électricité** : batterie (niveau de charge), démarreur avec pignon lanceur, alternateur bobiné, câbles avec sens et intensité du courant. **Freins** : servofrein, maître-cylindre, bloc ABS, conduites éclairées par la pression, flexibles, pistons d'étrier, garnitures.
+- **Transmission** : disque qui se décolle, repères jaunes de patinage, manchons de synchro, chemin du couple en vert, marche arrière à pignon intermédiaire, différentiel ouvert à pignons coniques. Physique : température et usure de garniture, durée de synchronisation selon l'écart de vitesse, synchros qui s'abîment, passage en force au 3e essai, surrégime mécanique, huile de pont.
+- **Pneus** : température de surface et de carcasse, pression (gaz parfaits), usure, éclatement ; adhérence qui en dépend. Flèches de charge et d'adhérence sur chaque roue.
+- **Réalisme** : traces de gomme dont la noirceur suit l'énergie de frottement au sol, fumée en volutes selon la température de contact, miettes de gomme, vapeur d'échappement, feux stop.
+- **Vérifié** : tests, build, captures d'écran de chaque vue ; 0-100 km/h, freinage 150-0 et virage comparés à la version précédente (écart < 1 %).
+- **Approximations** : ralenti d'affichage des pièces tournantes (facteur affiché) ; jeux d'embrayage et de garnitures agrandis ; pas de refroidissement liquide ni de circuit d'huile (donc non dessinés) ; pneu à une seule zone de température sur la largeur ; collisions de roue latérales toujours absentes.
+- **Non vérifié** : fluidité sur une vraie carte graphique (captures faites sans GPU).
 
 ### Étape 1 — fait
 - **Roues dans les ailes** (cause : voie du modèle 1,64 m pour 2,46 m d'empattement, recalée à 2,62 m = 1,725/1,772 m de voie, pneus 0,357/0,373 m de rayon contre 0,317 m en physique). Solution : **la physique est calée sur le modèle** (voie, pneus AV 309/27 R21,5 et AR 384/23 R22,5, rapport final 43/11 → 51/11 pour garder accélération et vitesse maxi, barres antiroulis abaissées pour garder la raideur de roulis, masse 1 340 kg pour garder 1 180 kg suspendus). Détail et effets dans TECHNICAL_ARCHITECTURE.md §10 ; test `widebody.test.ts` mesure le fichier GLB et exige un écart < 5 mm.

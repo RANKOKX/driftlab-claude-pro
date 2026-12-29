@@ -12,6 +12,10 @@ export class GameScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly camera: THREE.PerspectiveCamera;
   readonly sun: THREE.DirectionalLight;
+  /** Lampe d'atelier portée par la caméra (vue technique) : débouche les faces à l'ombre du soleil. */
+  private readonly lamp = new THREE.DirectionalLight(0xfff6ea, 0);
+  private readonly sky: Sky;
+  private readonly ground: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
   private readonly dynamicProps: { prop: Prop; mesh: THREE.Mesh }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
@@ -20,7 +24,7 @@ export class GameScene {
     r.setSize(window.innerWidth, window.innerHeight);
     r.shadowMap.enabled = true;
     r.localClippingEnabled = true; // découpe du capot
-    r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.shadowMap.type = THREE.PCFShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 0.72;
     this.renderer = r;
@@ -36,6 +40,7 @@ export class GameScene {
     u['mieDirectionalG'].value = 0.82;
     u['sunPosition'].value.copy(SUN_DIR);
     this.scene.add(sky);
+    this.sky = sky;
     this.scene.fog = new THREE.FogExp2(0xb7c8dc, 0.00042);
 
     // éclairage d'environnement : dôme dégradé (ciel / horizon / sol) + disque solaire, filtré pour les reflets PBR
@@ -78,7 +83,7 @@ export class GameScene {
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.012;
     this.sun.shadow.radius = 2.5;
-    this.scene.add(this.sun, this.sun.target);
+    this.scene.add(this.sun, this.sun.target, this.lamp, this.lamp.target);
     this.scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x6b6e72, 0.35));
 
     // sol : béton gris clair, quadrillage de 1 m, joints de 10 m
@@ -90,6 +95,7 @@ export class GameScene {
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     this.scene.add(ground);
+    this.ground = ground;
     gt.map.anisotropy = gt.normalMap.anisotropy = r.capabilities.getMaxAnisotropy();
 
     // repères visuels pour le sens de la vitesse : mâts tous les 150 m (sans collision)
@@ -109,6 +115,24 @@ export class GameScene {
       this.camera.updateProjectionMatrix();
       r.setSize(window.innerWidth, window.innerHeight);
     });
+  }
+
+  /** Vue technique : sol assombri façon atelier, pour que les pièces ressortent. */
+  setStudio(on: boolean): void {
+    this.ground.material.color.setHex(on ? 0x5b6470 : 0xffffff);
+    this.lamp.intensity = on ? 1.5 : 0;
+    this.sky.visible = !on;
+    this.scene.background = on ? new THREE.Color(0x232a34) : null;
+    (this.scene.fog as THREE.FogExp2).color.setHex(on ? 0x232a34 : 0xb7c8dc);
+    (this.scene.fog as THREE.FogExp2).density = on ? 0.012 : 0.00042;
+  }
+
+  /** Place la lampe d'atelier juste au-dessus de la caméra. */
+  followLamp(target: THREE.Vector3): void {
+    this.lamp.position.copy(this.camera.position);
+    this.lamp.position.y += 0.6;
+    this.lamp.target.position.copy(target);
+    this.lamp.target.updateMatrixWorld();
   }
 
   /** Obstacles de test (rampes, dos d'âne, caisses) : même géométrie côté physique et côté rendu. */

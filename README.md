@@ -12,10 +12,24 @@ npm test           # tests de formules et de géométrie (aucune partie lancée)
 npm run build      # production dans dist/
 ```
 
+## Vue technique
+
+Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte coupés en deux (tranches rouges), étiquettes reliées aux pièces avec leurs valeurs réelles.
+
+- Onglets : Ensemble, Moteur, Carburant, Électricité, Freins, Transmission, Pneus et châssis. Un clic sur une étiquette zoome sur la pièce, un second clic revient.
+- Souris : glisser pour tourner autour, molette pour zoomer. La voiture se conduit aussi dans cette vue.
+- Les pièces tournantes sont affichées au ralenti (facteur écrit à l'écran), sinon l'œil ne verrait que du scintillement ; rapports et phases restent exacts.
+- Onglet **Essence → roues** : toute la chaîne avec ses forces (flèches rouges : poussée sur les pistons ; jaunes : couples ; orange : poussée des pneus), le bilan d'énergie et le cycle pression-volume.
+- Boutons **Bougie 1 à 4** et **Pompe** : débrancher un maillon pour voir la chaîne s'arrêter.
+- En conduite, une fenêtre montre le moteur en direct (clic pour l'ouvrir en grand).
+
 ## Contrôles
 
 | Action | Touches |
 |---|---|
+| Vue technique ⇄ conduite | Entrée |
+| Système précédent / suivant | 7 / 8 |
+| Ralenti de toute la simulation (×1, ×1/4, ×1/20) | 9 |
 | Accélérer / freiner / tourner | Z Q S D ou W A S D ou flèches |
 | Frein à main | Espace |
 | Contact / démarreur | I |

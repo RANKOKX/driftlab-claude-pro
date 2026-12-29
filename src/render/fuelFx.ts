@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { FuelEvent } from '../sim/fuel';
 import { rotateByQuat } from '../sim/fuel';
 import { clamp } from '../sim/math';
+import { fbm } from './materials';
 import type { Vehicle } from '../sim/vehicle';
 
 export interface EmitOpts {
@@ -13,6 +14,34 @@ export interface EmitOpts {
   a0: number;
   gravity?: number;
   drag?: number;
+}
+
+let puffTex: THREE.CanvasTexture | null = null;
+/** Quatre volutes de fumée (bruit fractal × masque rond) : canal R = densité, canal G = relief pour l'éclairage. */
+function puffTexture(): THREE.CanvasTexture {
+  if (puffTex) return puffTex;
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = S * 2;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(S * 2, S * 2);
+  for (let q = 0; q < 4; q++)
+    for (let y = 0; y < S; y++)
+      for (let x = 0; x < S; x++) {
+        const u = x / S;
+        const v = y / S;
+        const n = fbm(u, v, 3, 5, 31 + q * 13);
+        const d = Math.hypot(u - 0.5, v - 0.5) * 2;
+        const edge = clamp((1 - d) * 1.9 + (n - 0.5) * 1.5, 0, 1);
+        const i = ((y + (q >> 1) * S) * S * 2 + x + (q & 1) * S) * 4;
+        img.data[i] = edge * edge * (3 - 2 * edge) * 255 * clamp((1 - d) * 3.5, 0, 1); // s'éteint avant le bord : pas de cercle visible
+        img.data[i + 1] = clamp(n * 1.2 + 0.5 * (0.5 - v) - 0.05, 0, 1) * 255;
+        img.data[i + 2] = 0;
+        img.data[i + 3] = 255;
+      }
+  g.putImageData(img, 0, 0);
+  puffTex = new THREE.CanvasTexture(c);
+  return puffTex;
 }
 
 /** Système de particules à tampon circulaire : position, couleur, taille et opacité évoluent avec l'âge de chaque particule. */
@@ -36,7 +65,8 @@ export class Particles {
   private readonly drag: Float32Array;
   readonly material: THREE.ShaderMaterial;
 
-  constructor(n: number, additive: boolean) {
+  /** `puffy` : volutes texturées, tournantes, éclairées par le haut et posées sur le sol (jamais coupées par lui), au lieu de disques flous. */
+  constructor(n: number, additive: boolean, puffy = false) {
     this.n = n;
     this.pos = new Float32Array(n * 3);
     this.col = new Float32Array(n * 3);
@@ -57,14 +87,23 @@ export class Particles {
     g.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
     g.setAttribute('size', new THREE.BufferAttribute(this.size, 1));
     g.setAttribute('alpha', new THREE.BufferAttribute(this.alpha, 1));
+    const seed = new Float32Array(n);
+    for (let i = 0; i < n; i++) seed[i] = Math.random();
+    g.setAttribute('seed', new THREE.BufferAttribute(seed, 1));
     this.material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      uniforms: { scale: { value: 800 } },
-      vertexShader: `attribute float size; attribute float alpha; attribute vec3 color; uniform float scale; varying float vA; varying vec3 vC;
+      uniforms: puffy ? { scale: { value: 800 }, map: { value: puffTexture() } } : { scale: { value: 800 } },
+      vertexShader: puffy
+        ? `attribute float size; attribute float alpha; attribute float seed; attribute vec3 color; uniform float scale; varying float vA; varying vec3 vC; varying vec3 vS;
+        void main(){ vA = alpha; vC = color; float a = seed * 6.283 + size * (seed - 0.5) * 1.6; vS = vec3(cos(a), sin(a), floor(fract(seed * 7.0) * 4.0)); vec3 q = position; q.y = max(q.y, size * 0.6); vec4 mv = modelViewMatrix * vec4(q,1.0); gl_PointSize = max(size * 1.35 * scale / -mv.z, 0.0); gl_Position = projectionMatrix * mv; }`
+        : `attribute float size; attribute float alpha; attribute vec3 color; uniform float scale; varying float vA; varying vec3 vC;
         void main(){ vA = alpha; vC = color; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = max(size * scale / -mv.z, 0.0); gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `varying float vA; varying vec3 vC;
+      fragmentShader: puffy
+        ? `uniform sampler2D map; varying float vA; varying vec3 vC; varying vec3 vS;
+        void main(){ vec2 p = gl_PointCoord - 0.5; vec2 r = vec2(p.x * vS.x - p.y * vS.y, p.x * vS.y + p.y * vS.x); if (length(r) > 0.495) discard; vec2 cell = vec2(mod(vS.z, 2.0), floor(vS.z / 2.0)); vec4 t = texture2D(map, (clamp(r + 0.5, 0.004, 0.996) + cell) * 0.5); float a = vA * t.r; if (a < 0.004) discard; float lit = 0.72 + 0.34 * t.g - 0.22 * p.y; gl_FragColor = vec4(vC * lit, a); }`
+        : `varying float vA; varying vec3 vC;
         void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = vA * smoothstep(1.0, 0.15, d); if (a < 0.003) discard; gl_FragColor = vec4(vC, a); }`,
     });
     this.points = new THREE.Points(g, this.material);
@@ -136,7 +175,7 @@ export class FuelFx {
   /** Amplitude de secousse à appliquer à la caméra (m), décroissante. */
   shake = 0;
   private readonly flames = new Particles(900, true);
-  private readonly smoke = new Particles(700, false);
+  private readonly smoke = new Particles(700, false, true);
   private readonly drips = new Particles(500, false);
   private readonly puddles: THREE.InstancedMesh;
   private readonly streaks: THREE.InstancedMesh;

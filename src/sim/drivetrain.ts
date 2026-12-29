@@ -1,10 +1,27 @@
 import type { ClutchSpec, DiffSpec, GearboxSpec } from '../vehicles/types';
-import { clamp, invSmoothstep, smoothstep } from './math';
+import { clamp, interp, invSmoothstep, smoothstep, type Table } from './math';
+
+/** Frottement relatif de la garniture d'embrayage selon sa température (°C) : stable jusqu'à ~250 °C, puis elle glace et patine. */
+export const CLUTCH_MU_TEMP: Table = [
+  [20, 1],
+  [250, 1],
+  [350, 0.8],
+  [450, 0.55],
+  [600, 0.35],
+];
+const AMBIENT = 20;
 
 export class Clutch {
   readonly spec: ClutchSpec;
   /** Course de pédale : 0 = relâchée (embrayé), 1 = enfoncée à fond (débrayé). */
   pedal = 0;
+  /** Température de la garniture (°C) et du volant + plateau (°C). */
+  liningC = AMBIENT;
+  massC = AMBIENT;
+  /** Épaisseur de garniture restante (1 = neuve, 0 = usée jusqu'aux rivets). */
+  lining = 1;
+  /** Puissance dissipée par le patinage (W). */
+  slipPower = 0;
 
   constructor(spec: ClutchSpec) {
     this.spec = spec;
@@ -15,8 +32,29 @@ export class Clutch {
     return 1 - smoothstep(this.spec.biteStart, this.spec.biteEnd, pedal);
   }
 
+  /** Couple transmissible : serrage × frottement (température) × usure. */
   capacity(): number {
-    return this.engagement() * this.spec.maxTorque;
+    return this.engagement() * this.spec.maxTorque * interp(CLUTCH_MU_TEMP, this.liningC) * (0.4 + 0.6 * smoothstep(0, 0.15, this.lining));
+  }
+
+  /**
+   * Échauffement : le patinage dissipe couple × écart de vitesse (rad/s) dans la garniture (petite masse, réagit vite) qui le cède
+   * au volant et au plateau (≈ 8 kg de fonte) ; refroidissement par l'air de la cloche.
+   */
+  heat(dt: number, torque: number, slip: number): void {
+    this.slipPower = Math.abs(torque * slip);
+    const cond = 60 * (this.liningC - this.massC);
+    this.liningC = clamp(this.liningC + ((this.slipPower - cond) * dt) / 420, AMBIENT, 900);
+    this.massC = clamp(this.massC + ((cond - 14 * (this.massC - AMBIENT)) * dt) / 3900, AMBIENT, 700);
+    // usure : ~1 % pour 100 kJ, bien plus au-delà de 300 °C
+    this.lining = Math.max(0, this.lining - this.slipPower * dt * 1e-7 * (1 + 12 * smoothstep(300, 500, this.liningC)));
+  }
+
+  reset(): void {
+    this.pedal = 0;
+    this.liningC = this.massC = AMBIENT;
+    this.lining = 1;
+    this.slipPower = 0;
   }
 
   /** Course de pédale qui donne l'engagement e (utilisé par l'embrayage automatique). */
@@ -38,7 +76,15 @@ export class Gearbox {
   gear = 0; // -1 = marche arrière, 0 = point mort, 1..n
   private pending: number | null = null;
   private timer = 0;
+  private duration = 1;
   grindTimer = 0;
+  /** Santé des synchros (1 = neuf, 0 = rapport inutilisable) : indices 0..n-1 = marche avant, n = marche arrière. */
+  readonly synchro: number[];
+  /** Affichage du refus d'un rapport détruit (s). */
+  brokenTimer = 0;
+  forcedTimer = 0;
+  private forceCount = 0;
+  private forceWindow = 0;
 
   constructor(spec: GearboxSpec) {
     this.spec = spec;
@@ -46,6 +92,7 @@ export class Gearbox {
     this.forward = spec.forwardPairs.map(([i, o]) => first * (o / i));
     this.reverseRatio = -(spec.reverse[2] / spec.reverse[0]);
     this.finalRatio = spec.finalDrive[1] / spec.finalDrive[0];
+    this.synchro = new Array(this.forward.length + 1).fill(1);
   }
 
   get gearCount(): number {
@@ -54,6 +101,15 @@ export class Gearbox {
 
   get isShifting(): boolean {
     return this.pending !== null;
+  }
+
+  /** Avancement du passage en cours (0..1), 1 quand le rapport est verrouillé. */
+  get shiftProgress(): number {
+    return this.pending === null ? 1 : clamp(1 - this.timer / this.duration, 0, 1);
+  }
+
+  synchroIndex(gear: number): number {
+    return gear > 0 ? gear - 1 : this.forward.length;
   }
 
   /** Rapport de boîte effectivement engagé (0 au point mort ou pendant la synchronisation). */
@@ -73,10 +129,13 @@ export class Gearbox {
   }
 
   /**
-   * Demande de changement de rapport. En boîte manuelle, les synchros ne tolèrent pas l'embrayage collé : "craquement", rapport refusé.
+   * Demande de changement de rapport. La bague de synchro égalise les vitesses par frottement : durée = inertie × écart / couple de synchro.
+   * En boîte manuelle, elle ne tolère pas l'embrayage collé : « craquement », rapport refusé et synchro abîmé. Insister trois fois en deux
+   * secondes fait entrer le rapport en force (gros dégât). Un synchro à 0 % rend le rapport inutilisable.
+   * @param deltaOmega écart de vitesse à absorber sur l'arbre primaire (rad/s).
    * @returns true si le passage est lancé.
    */
-  request(target: number, clutchEngagement: number, assisted: boolean): boolean {
+  request(target: number, clutchEngagement: number, assisted: boolean, deltaOmega = 0): boolean {
     const t = clamp(Math.round(target), -1, this.gearCount);
     const current = this.pending ?? this.gear;
     if (t === current) return false;
@@ -85,18 +144,49 @@ export class Gearbox {
       this.pending = null;
       return true;
     }
-    if (!assisted && clutchEngagement > 0.3) {
-      this.grindTimer = 0.35;
+    const k = this.synchroIndex(t);
+    if (this.synchro[k] <= 0) {
+      this.brokenTimer = 1.5;
       return false;
     }
-    this.gear = 0;
-    this.pending = t;
-    this.timer = this.spec.shiftTime;
+    const dw = Math.abs(deltaOmega);
+    if (!assisted && clutchEngagement > 0.3) {
+      this.grindTimer = 0.35;
+      this.synchro[k] = Math.max(0, this.synchro[k] - 0.03 - 0.0002 * dw);
+      this.forceCount = this.forceWindow > 0 ? this.forceCount + 1 : 1;
+      this.forceWindow = 2;
+      if (this.forceCount < 3 || this.synchro[k] <= 0) return false;
+      this.synchro[k] = Math.max(0, this.synchro[k] - 0.15);
+      this.forceCount = 0;
+      this.forcedTimer = 1.5;
+      this.start(t, 0.1);
+      return true;
+    }
+    // course mécanique du levier + synchronisation (couple de synchro 55 N·m, moins bon quand il est usé)
+    this.start(t, dw > 0 ? 0.5 * this.spec.shiftTime + (this.spec.inputInertia * dw) / (55 * (0.35 + 0.65 * this.synchro[k])) : this.spec.shiftTime);
     return true;
+  }
+
+  private start(target: number, duration: number): void {
+    this.gear = 0;
+    this.pending = target;
+    this.duration = this.timer = clamp(duration, 0.08, 0.7);
+  }
+
+  reset(): void {
+    this.gear = 0;
+    this.pending = null;
+    this.timer = 0;
+    this.synchro.fill(1);
+    this.grindTimer = this.brokenTimer = this.forcedTimer = 0;
+    this.forceCount = this.forceWindow = 0;
   }
 
   update(dt: number): void {
     if (this.grindTimer > 0) this.grindTimer = Math.max(0, this.grindTimer - dt);
+    this.brokenTimer = Math.max(0, this.brokenTimer - dt);
+    this.forcedTimer = Math.max(0, this.forcedTimer - dt);
+    this.forceWindow = Math.max(0, this.forceWindow - dt);
     if (this.pending !== null) {
       this.timer -= dt;
       if (this.timer <= 0) {
