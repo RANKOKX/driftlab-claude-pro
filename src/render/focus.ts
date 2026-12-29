@@ -2,8 +2,8 @@ import * as THREE from 'three';
 
 /** Systèmes que la vue technique sait isoler. */
 export type Tag = System | 'only';
-export type System = 'ensemble' | 'chaine' | 'moteur' | 'carburant' | 'electricite' | 'freins' | 'transmission' | 'chassis';
-export const SYSTEMS: System[] = ['ensemble', 'chaine', 'moteur', 'carburant', 'electricite', 'freins', 'transmission', 'chassis'];
+export type System = 'ensemble' | 'chaine' | 'moteur' | 'carburant' | 'electricite' | 'refroidissement' | 'freins' | 'transmission' | 'chassis' | 'carrosserie';
+export const SYSTEMS: System[] = ['ensemble', 'chaine', 'moteur', 'carburant', 'electricite', 'refroidissement', 'freins', 'transmission', 'chassis', 'carrosserie'];
 
 /**
  * Mise en évidence d'un système : ses pièces gardent leur matière, toutes les autres deviennent une radiographie très discrète

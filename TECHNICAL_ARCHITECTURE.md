@@ -78,7 +78,7 @@ Moteur → embrayage → boîte à 3 arbres (primaire/secondaire alignés, contr
 - **Pneu** (`tire.ts`) : glissement longitudinal borné `κ = (Rω−vx)/max(|vx|,|Rω|,0.5)`, dérive `tanα`, filtrage par longueur de relaxation (0,35 m), glissement combiné normalisé : la force résultante est portée par le vecteur de glissement, courbe `sin(C·atan(Bσ))` (pic en σ=1, chute à 81 %), sensibilité à la charge. L'ellipse de friction est respectée par construction.
 - **Roue** : inertie propre, intégration implicite avec la raideur du pneu (stable à l'arrêt), frein à frottement sec régularisé, thermique de disque (fading, rougeoiement visuel).
 
-## 7. Évolution vers la déformation (non implémentée)
+## 7. Évolution vers la déformation (réalisée à l'étape 7, voir §18 ; notes d'origine)
 
 Prévu, non fait : remplacer le châssis rigide par un maillage de nœuds/poutres (ressorts amortis à rupture plastique) intégré dans le même pas de 240 Hz, avec une transition « rigide pour les roues, poutres pour la carrosserie » ; les points de suspension deviendraient des nœuds. Les `Corner` n'ont besoin que d'un état de châssis (position, vitesse de points) : l'interface `ChassisState` est déjà isolée.
 
@@ -190,3 +190,16 @@ Température des pneus : sera ajoutée avec le modèle thermique des pneus (éta
 - Synchro : durée = 0,08 s + J·Δω / 55 N·m (davantage s'il est usé). Sans embrayer : −3 % et plus par craquement, passage en force au 3e essai en 2 s (−15 %), rapport perdu à 0 %.
 - Pneu : 50 % de la puissance de glissement dans 1 mm de gomme, convection ≈ 10 + 3·v W/(m²·K), conduction vers la carcasse et la route ; P·V = nRT ; μ maximal entre 70 et 105 °C ; usure 0,4 mm par MJ/m².
 - Traces (`render/skidMarks.ts`) : noirceur = puissance de glissement / surface balayée (kJ/m²).
+
+## 18. Carrosserie déformable et portières (`src/sim/body.ts`, `materials.ts`, `panels.ts`)
+- **Points et structure** : `CrashBody` place ~280 points sur la silhouette de la caisse. Chaque pièce (`Member`) est un tube : poussé en bout, il s'écrase en accordéon avec l'effort moyen de Wierzbicki et Abramowicz `P = 13,06·σ₀·t^(5/3)·b^(1/3)` et un pli tous les `2H = 1,97·(b²·t)^(1/3)` ; poussé au milieu, il plie à `F = 8·Mp/L`.
+- **Un pas** : 8 sous-pas (1 920 Hz) sur une copie locale des vitesses. Pour chaque point qui pénètre un obstacle : effort `k·δ` tant qu'il est sous la résistance, sinon le point recule (déformation définitive) et l'effort plafonne. Il entraîne ses voisins (0,95 m en long, 0,5 m en travers). Les impulsions sont ensuite appliquées aux corps Rapier. Les boîtes Rapier du châssis ne sont plus que le noyau rigide.
+- **Poteaux** : plus étroits que l'écart entre deux points, ils s'appuient sur la largeur de tôle de chaque point (`poleDepth`).
+- **Conséquences** (`Vehicle.consequences`) : déplacement de la tôle à l'endroit de chaque pièce → optique cassée, câble pincé, radiateur percé, batterie, moteur, vitres, réservoir (percé seulement si la tôle l'atteint).
+- **Panneaux** : `HingedPanel` intègre l'angle d'ouverture (inertie, pesanteur apparente, vent, crans, butée, main). Arraché, il devient un corps Rapier (`addDebris`).
+- **Rendu** : `bodyPanels.ts` découpe le GLB en pièces mobiles, `deform.ts` applique la tôle aux sommets et ajoute les plis (`A = λ·√ε/π` : la tôle comprimée ne raccourcit pas, elle ondule). Recalculé seulement quand `crash.version` change.
+
+## 19. Faisceau, éclairage, refroidissement, arbres (`src/sim/harness.ts`, `cooling.ts`, `ElasticDriveline`)
+- **Circuits** : `I = U / (R_appareil + R_câble)`, `R_câble = ρ·L/S`. Fusible : chaleur `(I / 1,35·calibre)²`, constante de temps 0,6 s. Filament : `R ∝ T^1,2`, rayonnement `T⁴`, flux `∝ T^8,8` (soit environ `U^3,4`).
+- **Refroidissement** : trois masses (bloc 46 kJ/K, eau, huile) ; radiateur `UA ∝ débit d'air^0,62`. Viscosité d'huile par la loi de Vogel : elle module les frottements du moteur.
+- **Demi-arbres** : `τ = k·θ + c·θ̇`, `k = G·π·d⁴/(32·L)`. Couronne, planétaires, roues et embrayage résolus ensemble en implicite (stable avec la raideur des pneus).

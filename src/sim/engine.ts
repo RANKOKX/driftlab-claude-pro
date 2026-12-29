@@ -233,6 +233,9 @@ export class Engine {
   /** Durée réelle de la dernière combustion (° de vilebrequin entre 10 % et 90 % de masse brûlée). */
   burnDeg = 0;
   readonly traces: CycleTrace[];
+  /** Température des parois de cylindre (K) et frottement visqueux relatif de l'huile (1 à 90 °C) : fournis par le refroidissement. */
+  wallK = 0;
+  oilDrag = 1;
   readonly power: PowerBalance = { chemical: 0, wall: 0, exhaust: 0, gasWork: 0, friction: 0, accessories: 0 };
   /** Mêmes grandeurs intégrées depuis le démarrage (J) : bilans exacts pour les tests. */
   readonly work: PowerBalance = { chemical: 0, wall: 0, exhaust: 0, gasWork: 0, friction: 0, accessories: 0 };
@@ -528,7 +531,7 @@ export class Engine {
     let w = Math.max((4.56 * this.spec.stroke * rpm) / 60, 0.3);
     if (cy.bP > 0 && Ae === 0) w += Math.max(0, 0.00324 * ((this.kin.vSwept * cy.tr) / (cy.pr * cy.vr)) * (cy.p - cy.pr * Math.pow(cy.vr / V1, 1.32)));
     const hCoef = 3.26 * this.boreTerm * Math.exp(0.8 * Math.log((Math.max(cy.p, 1e4) / 1000) * w) - 0.55 * Math.log(cy.T)) * cb.heatTransfer;
-    const Qw = hCoef * A * (cy.T - cb.wallTemp) * h;
+    const Qw = hCoef * A * (cy.T - (this.wallK || cb.wallTemp)) * h;
 
     // ---- 1re loi : l'énergie interne change de la chaleur dégagée, des pertes, du travail et des gaz échangés
     const p0 = cy.p;
@@ -670,7 +673,7 @@ export class Engine {
       let exInT = 0;
       let T = this.starterTorque - this.alternatorTorque - this.load0;
       let J = s.inertia;
-      let fr = this.frictionTorque(rpm);
+      let fr = this.frictionTorque(rpm) * (0.45 + 0.55 * this.oilDrag);
       let gas = 0;
       let inj = 0;
       for (let c = 0; c < n; c++) {
@@ -691,7 +694,7 @@ export class Engine {
         const Fg = (cy.pAvg - 1e5) * kin.area; // carter à 1 bar
         cy.gasForce = Fg;
         const v = x1 * w;
-        const Fr = pf.ring + pf.side * Math.abs(cy.side) + pf.viscous * Math.abs(v);
+        const Fr = pf.ring + pf.side * Math.abs(cy.side) + pf.viscous * this.oilDrag * Math.abs(v);
         T += Fg * x1 - mRec * x1 * x2 * w * w;
         J += mRec * x1 * x1;
         fr += Fr * Math.abs(x1);

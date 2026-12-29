@@ -4,7 +4,8 @@ import { CarView, type BodyMode } from './render/carView';
 import { CameraRig } from './render/cameras';
 import { createMaterials } from './render/materials';
 import { exportAdjustments, loadCarModel, type FitTarget } from './render/carModel';
-import { GameScene } from './render/scene';
+import { CRASH_SITE, GameScene } from './render/scene';
+import { Shards } from './render/shards';
 import { ContactShadow } from './render/contactShadow';
 import { DriveFx } from './render/driveFx';
 import { FuelFx } from './render/fuelFx';
@@ -13,6 +14,7 @@ import { SYSTEMS, type System } from './render/focus';
 import { LivePip } from './render/livePip';
 import { PHYSICS_DT, PhysicsWorld } from './sim/world';
 import { Vehicle, type DriveInputs } from './sim/vehicle';
+import { DriveBar } from './ui/driveBar';
 import { Hud } from './ui/hud';
 import { RATES, SHOTS, TechUi } from './ui/techUi';
 import { sportCoupe } from './vehicles/sportCoupe';
@@ -38,6 +40,9 @@ async function boot(): Promise<void> {
     gs.scene.add(fx.group);
     const driveFx = new DriveFx(() => gs.renderer.domElement.height);
     gs.scene.add(driveFx.group);
+    const shards = new Shards();
+    gs.scene.add(shards.mesh);
+    gs.addBeams(view.root);
     const skids = new SkidMarks();
     gs.scene.add(skids.mesh);
 
@@ -121,7 +126,40 @@ async function boot(): Promise<void> {
       rateIdx = (rateIdx + 1) % RATES.length;
       ui3d.setRate(rateIdx);
     };
-    const ui3d = new TechUi(view.mech, { setTech, cycleRate, ignition: () => controls.tap('i'), zoom: (s) => rig.technical(s) }, canvas);
+    const night = (): void => gs.setNight(!gs.night);
+    /** Essai de choc : la voiture est tractée comme au laboratoire puis lâchée ; ralenti automatique au contact. */
+    let trial: { t: number; hit: boolean } | null = null;
+    const crash = (kind: 'wall' | 'pole' | 'parking'): void => {
+      const { wall, pole } = CRASH_SITE;
+      const lead = 0.45; // s avant le contact
+      if (kind === 'pole') {
+        const s = 32 / 3.6;
+        vehicle.launch(pole.x + 0.12, pole.z - 0.127 - 1.0 - s * lead * 0.6, 0, 0, s);
+      } else {
+        const s = (kind === 'wall' ? 56 : 8) / 3.6;
+        vehicle.launch(wall.x - 1.2 - 2.24 - s * lead, wall.z, 0, s);
+      }
+      readBody(curP, curQ);
+      prevP.copy(curP);
+      prevQ.copy(curQ);
+      acc = 0;
+      shards.reset();
+      trial = { t: 0, hit: false };
+      rateIdx = 0;
+      ui3d.setRate(0);
+      rig.technical(kind === 'pole' ? { target: [0, 0.05, 0.2], az: 116, el: 30, dist: 5.6 } : { target: [1.0, 0.0, 0], az: 74, el: 16, dist: 4.9 }, true);
+    };
+    const repair = (): void => {
+      vehicle.repair();
+      shards.reset();
+      trial = null;
+      if (!tech) rig.chase();
+      readBody(curP, curQ);
+      prevP.copy(curP);
+      prevQ.copy(curQ);
+    };
+    const ui3d = new TechUi(view.mech, { setTech, cycleRate, ignition: () => controls.tap('i'), zoom: (s) => rig.technical(s), night, isNight: () => gs.night, crash, repair }, canvas);
+    const bar = new DriveBar(vehicle, { night, isNight: () => gs.night, crash, repair }, canvas);
     setTech('ensemble'); // on arrive sur la mécanique : « Conduire » (Entrée) pour prendre le volant
 
     const frame = (now: number): void => {
@@ -133,15 +171,19 @@ async function boot(): Promise<void> {
         fx.reset();
         driveFx.reset();
         skids.reset();
+        shards.reset();
+        trial = null;
         hud.reset();
       }
       if (ui.camera) {
         if (tech) setTech(null);
+        else if (rig.mode === 4) rig.chase();
         else rig.next();
       }
       if (ui.toggleTech) setTech(tech ? null : 'ensemble');
       if (ui.techStep) setTech(tech ? SYSTEMS[(SYSTEMS.indexOf(tech) + ui.techStep + SYSTEMS.length) % SYSTEMS.length] : 'ensemble');
       if (ui.cycleRate) cycleRate();
+      if (ui.toggleNight) night();
       if (ui.bodyMode && !tech) {
         bodyMode = ((bodyMode + 1) % 4) as BodyMode;
         view.setBodyMode(bodyMode);
@@ -154,6 +196,22 @@ async function boot(): Promise<void> {
       if (ui.toggleAbs) vehicle.brakes.absEnabled = !vehicle.brakes.absEnabled;
       if (ui.biasDelta) vehicle.brakes.adjustBias(ui.biasDelta);
 
+      // essai de choc : ralenti ×1/20 pendant que la tôle s'écrase, puis retour au temps réel
+      if (trial) {
+        if (!trial.hit && vehicle.crash.total > 0) {
+          trial.hit = true;
+          trial.t = 0;
+          rateIdx = 2;
+          ui3d.setRate(2);
+        } else if (trial.hit) {
+          trial.t += dt * RATES[rateIdx];
+          if (trial.t > 0.17) {
+            trial = null;
+            rateIdx = 0;
+            ui3d.setRate(0);
+          }
+        }
+      }
       const rate = RATES[rateIdx];
       const simDt = dt * rate;
       acc += simDt;
@@ -166,7 +224,7 @@ async function boot(): Promise<void> {
         physics.step();
         readBody(curP, curQ);
         // les actions ponctuelles (changement de rapport, contact) ne sont appliquées qu'une fois
-        input = { ...input, shiftUp: false, shiftDown: false, gearTarget: null, toggleIgnition: false, puncture: false, ignite: false, explode: false, push: false, batteryDrain: false, batteryCharge: false, toggleHeadlights: false };
+        input = { ...input, shiftUp: false, shiftDown: false, gearTarget: null, toggleIgnition: false, puncture: false, ignite: false, explode: false, push: false, batteryDrain: false, batteryCharge: false, toggleHeadlights: false, turnLeft: false, turnRight: false, hazard: false, doors: false };
         acc -= PHYSICS_DT;
         steps++;
       }
@@ -188,6 +246,9 @@ async function boot(): Promise<void> {
       fx.update(simDt, vehicle, gs.camera);
       driveFx.update(simDt, vehicle, gs.camera);
       skids.update(simDt, vehicle);
+      shards.update(simDt, vehicle);
+      gs.updateBeams(vehicle);
+      bar.update(dt);
       rig.shake = fx.shake;
       rig.shift = window.innerWidth > 900 ? 172 / window.innerWidth : 0; // recentre la voiture à gauche du panneau
       rig.update(dt, pos, quat, vehicle.ch.vel, eye);
@@ -205,6 +266,9 @@ async function boot(): Promise<void> {
       rig,
       setTech,
       skids,
+      gs,
+      crash,
+      setRate: (i: number) => (rateIdx = i),
       driveFx,
       model: modelRes,
       /** Après avoir déplacé model.pivot à la main (ex. driftlab.model.pivot.position.x += 0.02), affiche les valeurs à reporter dans manifest.json. */

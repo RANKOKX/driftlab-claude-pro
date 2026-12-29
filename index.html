@@ -45,7 +45,7 @@
   button { font:inherit; color:inherit; }
   #techbar { position:fixed; left:16px; top:14px; display:none; gap:4px; padding:4px; border-radius:12px; background:rgba(12,15,20,.78); border:1px solid var(--line); z-index:4; }
   body.tech #techbar { display:flex; }
-  #techbar .tab { border:0; background:transparent; padding:8px 12px; border-radius:9px; cursor:pointer; font-size:14px; white-space:nowrap; }
+  #techbar .tab { border:0; background:transparent; padding:8px 9px; border-radius:9px; cursor:pointer; font-size:13.5px; white-space:nowrap; }
   #techbar .tab:hover { background:rgba(255,255,255,.1); }
   #techbar .tab[aria-pressed="true"] { background:var(--accent); color:#14181f; font-weight:650; }
   #techright { position:fixed; right:16px; top:14px; display:flex; gap:8px; z-index:4; }
@@ -67,6 +67,15 @@
   #techpanel .switches button::before { content:'● '; color:#2fd07f; }
   #techpanel .switches button[aria-pressed="false"] { border-color:#ffb020; background:rgba(255,176,32,.12); color:#ffd48a; text-decoration:line-through; }
   #techpanel .switches button[aria-pressed="false"]::before { content:'○ '; color:#ffb020; }
+  #techpanel .switches button.toggle, #drivebar button { border:1px solid var(--line); background:rgba(255,255,255,.07); text-decoration:none; color:var(--ink,#eef2f7); }
+  #techpanel .switches button.toggle::before { content:none; }
+  #techpanel .switches button.toggle[aria-pressed="true"], #drivebar button[aria-pressed="true"] { border-color:#ffb020; background:#ffb020; color:#14181f; font-weight:650; }
+  #techpanel .switches button.go { border-color:#e0563a; background:rgba(224,86,58,.2); }
+  #techpanel .switches button.go::before { content:none; }
+  #drivebar { position:fixed; left:16px; top:58px; display:flex; flex-wrap:wrap; gap:6px; max-width:min(720px, calc(100vw - 32px)); z-index:3; }
+  #drivebar button { border-radius:9px; padding:7px 11px; font-size:13px; cursor:pointer; background:rgba(12,15,20,.62); }
+  #drivebar button.go { border-color:#e0563a; }
+  body.tech #drivebar { display:none; }
   #techpanel canvas { width:100%; margin-bottom:12px; }
   #techpanel dl { display:grid; grid-template-columns:1fr auto; margin:0; font-size:13px; }
   #techpanel dt { color:var(--dim); padding:5px 10px 5px 0; border-top:1px solid rgba(255,255,255,.08); }
@@ -85,7 +94,7 @@
   #pip { position:fixed; right:16px; bottom:16px; width:380px; height:236px; padding:0; border:2px solid rgba(12,15,20,.85); border-radius:0; background:transparent; cursor:pointer; display:none; z-index:2; }
   #pip.on { display:block; }
   #pip span { position:absolute; left:0; right:0; bottom:0; padding:6px 10px; font-size:12px; text-align:left; background:rgba(12,15,20,.8); font-variant-numeric:tabular-nums; }
-  @media (max-width:1180px) { #techbar { flex-wrap:wrap; right:16px; top:66px; } #techpanel { top:158px; max-height:calc(100vh - 178px); width:290px; } #technote { top:116px; } body.tech #msg { top:152px; } #pip { width:280px; height:176px; } }
+  @media (max-width:1480px) { #techbar { flex-wrap:wrap; right:16px; top:66px; } #techpanel { top:158px; max-height:calc(100vh - 178px); width:290px; } #technote { top:116px; } body.tech #msg { top:152px; } #pip { width:280px; height:176px; } }
   @media (prefers-reduced-transparency: reduce) { .panel, #techbar, .tag { background:#0c0f14; } }
   #loading { position:fixed; inset:0; display:grid; place-items:center; background:#10141a; z-index:10; text-align:center; transition:opacity .4s; }
   #loading.done { opacity:0; pointer-events:none; }
@@ -121,6 +130,9 @@
   <kbd>L</kbd> percer le réservoir · <kbd>O</kbd> étincelle · <kbd>⌫</kbd> explosion forcée · <kbd>R</kbd> tout réinitialiser<br>
   <b>Moteur et électricité</b><br>
   <kbd>I</kbd> contact + démarreur · <kbd>Maj</kbd>+<kbd>I</kbd> contact seul · <kbd>J</kbd> phares<br>
+  <kbd>,</kbd> <kbd>;</kbd> clignotants gauche / droit · <kbd>:</kbd> détresse · <kbd>0</kbd> nuit / jour<br>
+  <b>Carrosserie</b><br>
+  touche à droite du <kbd>0</kbd> : portières · <kbd>M</kbd> capot · <kbd>R</kbd> tout réparer et revenir au départ<br>
   <kbd>U</kbd> essai : décharger la batterie (60 → 35 → 20 → 8 → 0 %) · <kbd>Y</kbd> batterie neuve<br>
   <b>Démarrage à l'élan</b> : <kbd>T</kbd> (manuel), <kbd>Maj</kbd>+<kbd>I</kbd>, <kbd>Tab</kbd> pousse (+9 km/h), <kbd>Maj</kbd> + <kbd>2</kbd>, puis relâcher <kbd>Maj</kbd><br>
   <b>Alertes (G)</b> <span style="color:#ffb020">orange</span> proche de la limite · <span style="color:#ff4b3e">rouge</span> critique ou brutal<br>

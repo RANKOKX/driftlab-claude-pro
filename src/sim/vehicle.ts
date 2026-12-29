@@ -2,13 +2,17 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Quaternion, Vector3 } from 'three';
 import type { CarSpec } from '../vehicles/types';
 import { AutoTransmission } from './autoTransmission';
+import { CrashBody, type PanelId, type WheelContact } from './body';
 import { BrakeSystem } from './brakes';
+import { Cooling } from './cooling';
 import { DamageState } from './damage';
 import { ElectricalSystem } from './electrical';
 import { FuelSystem, type FuelEvent } from './fuel';
 import { Corner, type Accumulator, type ChassisState } from './corner';
-import { Clutch, Gearbox, solveDriveline } from './drivetrain';
+import { Clutch, ElasticDriveline, Gearbox } from './drivetrain';
 import { Engine } from './engine';
+import { Harness } from './harness';
+import { HingedPanel, PANELS } from './panels';
 import { GRAVITY, RAD_TO_RPM, RPM_TO_RAD, TAU, clamp, lerp, wrap } from './math';
 import { TireState } from './tireState';
 import type { PhysicsWorld } from './world';
@@ -32,6 +36,10 @@ export interface DriveInputs {
   batteryDrain?: boolean; // essai : décharge la batterie d'un palier
   batteryCharge?: boolean; // essai : batterie neuve / rechargée
   toggleHeadlights?: boolean;
+  turnLeft?: boolean;
+  turnRight?: boolean;
+  hazard?: boolean;
+  doors?: boolean; // ouvre / ferme les deux portières
 }
 
 /** Braquage des roues avant avec géométrie d'Ackermann partielle. delta > 0 = virage à gauche. Retourne [gauche, droite]. */
@@ -57,6 +65,21 @@ export class Vehicle {
   readonly fuel: FuelSystem;
   readonly electrical: ElectricalSystem;
   readonly damage = new DamageState();
+  /** Tôle et structure déformables, portières, faisceau électrique, refroidissement, arbres élastiques. */
+  readonly crash = new CrashBody();
+  readonly panels = PANELS.map((p) => new HingedPanel(p));
+  readonly harness = new Harness();
+  readonly cooling = new Cooling();
+  readonly shafts = new ElasticDriveline();
+  /** Pièces arrachées, devenues des corps libres. */
+  readonly loose: { id: PanelId; body: RAPIER.RigidBody }[] = [];
+  /** Vitres : 0 = fermées, 1 = ouvertes (consigne de l'interrupteur). */
+  windowTarget = 0;
+  windshieldOk = true;
+  private crashVersion = 0;
+  private readonly wheelBox: WheelContact[];
+  private readonly at = new Vector3();
+  private readonly disp = new Vector3();
   /** Température, pression et usure de chaque pneu (AVG, AVD, ARG, ARD). */
   readonly tires: TireState[];
   readonly sprungMass: number;
@@ -151,6 +174,7 @@ export class Vehicle {
     this.brakes = new BrakeSystem(spec.brakeSystem, spec.front.brake, spec.rear.brake);
     this.fuel = new FuelSystem(spec.fuel);
     this.electrical = new ElectricalSystem(spec.electrical);
+    this.wheelBox = this.corners.map((c) => ({ hub: c.hub, axle: new Vector3(), fwd: new Vector3(), radius: c.axle.tire.radius, width: c.axle.tire.width }));
 
     // châssis : masse et inertie imposées, colliders sans densité ; l'origine du corps est le centre de gravité
     const hw = spec.hull.halfWidth;
@@ -174,9 +198,11 @@ export class Vehicle {
       physics.registerChassisCollider(c);
       return c;
     };
-    const hl = (spec.hull.front + spec.hull.rear) / 2;
-    hull(hl, 0.27, hw, (spec.hull.front - spec.hull.rear) / 2, -0.11, 0); // caisse basse (tout le gabarit du modèle)
-    hull(0.95, 0.3, hw - 0.2, -0.45, 0.46, 0); // habitacle
+    // noyau rigide : moteur, cellule de survie, réservoir. Autour, tout est tôle déformable (CrashBody) et s'écrase avant de l'atteindre
+    const x0 = spec.hull.front - 0.72;
+    const x1 = -spec.hull.rear + 0.62;
+    hull((x0 - x1) / 2, 0.2, hw - 0.42, (x0 + x1) / 2, -0.06, 0);
+    hull(0.6, 0.2, hw - 0.5, -0.42, 0.36, 0);
     this.body.recomputeMassPropertiesFromColliders(); // Rapier ne l'actualise sinon qu'au premier pas du monde
     this.readChassis();
   }
@@ -245,8 +271,133 @@ export class Vehicle {
     this.diffTempC = 20;
     this.driveL = this.driveR = 0;
     this.auto.reset();
+    this.crash.reset();
+    this.crashVersion = this.crash.version;
+    this.panels.forEach((p) => p.reset());
+    this.harness.reset();
+    this.cooling.reset();
+    this.shafts.reset();
+    this.windowTarget = 0;
+    this.windshieldOk = true;
+    this.loose.length = 0;
+    this.physics.clearDebris();
     this.steerAngle = 0;
     this.readChassis();
+  }
+
+  /** Redresse la tôle et remplace les pièces cassées, sans bouger la voiture. */
+  repair(): void {
+    const p = this.body.translation();
+    const { ch, crash: k } = this;
+    // la caisse retrouve sa longueur : on l'écarte d'abord de ce qu'elle touche
+    const room = (a: number, b: number): number => (a > 0.02 ? -(a + 0.6) : 0) + (b > 0.02 ? b + 0.6 : 0);
+    const along = room(k.regionCrush('avant'), k.regionCrush('arrière'));
+    const side = along ? 0 : room(k.regionCrush('droite'), k.regionCrush('gauche'));
+    const yaw = Math.atan2(-ch.fwd.z, ch.fwd.x);
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    this.reset(p.x + c * along + s * side, p.z - s * along + c * side, yaw);
+  }
+
+  /** Essai de choc comme au laboratoire : voiture tractée, moteur coupé, au point mort, lâchée à `speed` (m/s, repère châssis). */
+  launch(x: number, z: number, yaw: number, forward: number, side = 0): void {
+    if (this.engine.ignition) this.engine.ignition = this.engine.starter = false;
+    this.engine.reset();
+    this.reset(x, z, yaw);
+    this.body.setTranslation({ x, y: this.spec.cgHeight, z }, true);
+    this.readChassis();
+    const v = this.ch.fwd.clone().multiplyScalar(forward).addScaledVector(this.ch.right, side);
+    this.body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    for (const c of this.corners) c.omega = forward / c.reff;
+    this.shafts.carrier = 0.5 * (this.corners[2].omega + this.corners[3].omega);
+    this.prevSpeed = forward;
+    this.readChassis();
+    this.prevVel.copy(this.ch.vel);
+    this.accFilt.set(0, 0, 0);
+    this.lastMass = this.sprungMass;
+  }
+
+  panel(id: PanelId): HingedPanel {
+    return this.panels.find((p) => p.spec.id === id)!;
+  }
+
+  private readonly gone = (id: PanelId): boolean => {
+    const p = this.panel(id);
+    return p.detached || p.angle > (p.spec.strut ? 0.25 : 0.06);
+  };
+
+  private readonly react = (F: Vector3, at: Vector3): void => {
+    const h = this.physics.world.timestep;
+    this.body.applyImpulse({ x: F.x * h, y: F.y * h, z: F.z * h }, true);
+    const t = this.disp.crossVectors(at, F).multiplyScalar(h);
+    this.body.applyTorqueImpulse({ x: t.x, y: t.y, z: t.z }, true);
+  };
+
+  /** Choc de la tôle et des roues contre les obstacles, portières, puis conséquences sur les pièces. */
+  private stepBody(dt: number): void {
+    const { ch, crash } = this;
+    this.corners.forEach((c, i) => {
+      const w = this.wheelBox[i];
+      w.axle.copy(c.axleDir);
+      w.fwd.crossVectors(ch.up, w.axle).negate();
+    });
+    const out = crash.step(dt, ch, this.lastMass || this.sprungMass, this.spec.inertia, this.physics.props, this.wheelBox, this.gone);
+    if (out) {
+      this.body.applyImpulse({ x: out.J.x, y: out.J.y, z: out.J.z }, true);
+      this.body.applyTorqueImpulse({ x: out.L.x, y: out.L.y, z: out.L.z }, true);
+      // biellette de direction ou bras : il plie quand le moment autour du pivot dépasse ce que le tube supporte
+      this.corners.forEach((c, i) => {
+        const limit = c.axle.steered ? 3000 : 5000;
+        const M = crash.wheelMoment[i];
+        // jante écrasée contre un obstacle : le pneu se déchire et se vide
+        if (crash.wheelForce[i] > 52000) this.tires[i].burst = true;
+        if (Math.abs(M) > limit) c.bent = clamp(c.bent + Math.sign(M) * Math.min((Math.abs(M) - limit) / limit, 2) * 3 * dt, -0.5, 0.5);
+      });
+    }
+    for (const p of this.panels) {
+      const power = this.harness.get('vitres').V > 7;
+      if (p.spec.id !== 'capot' && p.spec.id !== 'coffre' && power) p.glass = clamp(p.glass + Math.sign(this.windowTarget - p.glass) * Math.min(0.35 * dt, Math.abs(this.windowTarget - p.glass)), 0, 1);
+      if (!p.step(dt, ch, crash, this.physics, this.react)) continue;
+      // charnière arrachée : le panneau devient un corps libre, avec la vitesse qu'il avait
+      const q = new Quaternion().setFromAxisAngle(p.axis, p.angle).premultiply(ch.quat);
+      const pos = p.hinge.clone().applyQuaternion(ch.quat).add(ch.pos);
+      const spin = p.axis.clone().applyQuaternion(ch.quat).multiplyScalar(p.rate).add(ch.angVel);
+      const vel = ch.vel.clone().add(this.disp.crossVectors(ch.angVel, this.at.copy(pos).sub(ch.pos)));
+      this.loose.push({ id: p.spec.id, body: this.physics.addDebris(pos, q, p.spec.half, new Vector3(...p.spec.center), p.spec.mass, vel, spin) });
+    }
+    if (crash.version !== this.crashVersion) {
+      this.crashVersion = crash.version;
+      this.consequences();
+    }
+  }
+
+  private shift(x: number, y: number, z: number): number {
+    return this.crash.dispAt(this.at.set(x, y, z), this.disp).length();
+  }
+
+  /** Ce que la tôle enfoncée abîme derrière elle : phares, câbles, radiateur, batterie, vitres, moteur. */
+  private consequences(): void {
+    const h = this.harness;
+    for (const [side, z] of [['G', -0.7], ['D', 0.7]] as const) {
+      const d = this.shift(1.84, 0.2, z);
+      const beam = side === 'G' ? h.beamL : h.beamR;
+      const turn = side === 'G' ? h.turnL : h.turnR;
+      if (d > 0.07) beam.ok = turn[0].ok = false; // l'optique éclate
+      const c = h.get(side === 'G' ? 'phareG' : 'phareD');
+      if (d > 0.22) c.short = true; // le câble est pincé contre la tôle
+      if (this.shift(-2.2, 0.29, z * 1.15) > 0.07) turn[1].ok = false;
+    }
+    if (this.shift(-2.3, 0.29, 0) > 0.14) h.get('arriere').cut = h.get('stop').cut = true;
+    if (this.shift(2.05, 0.1, 0.6) > 0.2) h.get('jour').cut = true;
+    const rad = Math.max(this.shift(1.95, -0.05, -0.2), this.shift(1.95, -0.05, 0.2));
+    if (rad > 0.1) this.cooling.leak = Math.max(this.cooling.leak, 0.5 * (rad - 0.1));
+    if (rad > 0.24) h.get('ventilateur').cut = true;
+    const bat = this.shift(1.66, 0.0, 0.34);
+    if (bat > 0.12) this.damage.battery = Math.min(this.damage.battery, clamp(1.3 - 2.6 * bat, 0, 1));
+    // au-delà d'environ 55 cm, le choc atteint le moteur lui-même
+    const block = this.crash.regionCrush('avant');
+    if (block > 0.55) this.damage.engine = Math.min(this.damage.engine, clamp(1 - 4 * (block - 0.55), 0, 1));
+    if (Math.max(this.shift(0.35, 0.63, 0), this.shift(-0.05, 0.79, 0.5), this.shift(-0.05, 0.79, -0.5), this.shift(0.7, 0.44, 0)) > 0.025 || block > 0.45) this.windshieldOk = false; // la secousse d'un gros choc frontal suffit à le fendre
   }
 
   /** Souffle d'explosion sur la voiture elle-même : impulsion vers le haut et à l'opposé du réservoir, avec un moment. */
@@ -300,6 +451,11 @@ export class Vehicle {
       this.damage.battery = 1;
     }
     if (inp.toggleHeadlights) this.electrical.headlights = !this.electrical.headlights;
+    const hs = this.harness;
+    if (inp.turnLeft) [hs.leftOn, hs.rightOn] = [!hs.leftOn, false];
+    if (inp.turnRight) [hs.rightOn, hs.leftOn] = [!hs.rightOn, false];
+    if (inp.hazard) hs.hazard = !hs.hazard;
+    if (inp.doors) for (const id of ['porteG', 'porteD'] as const) this.panel(id).toggle();
     if (inp.push) {
       const m = this.lastMass || this.sprungMass;
       const J = ch.fwd.clone().multiplyScalar(m * 2.5);
@@ -316,8 +472,12 @@ export class Vehicle {
     this.accFilt.lerp(this.accWorld, 1 - Math.exp(-dt / 0.03));
     this.invQuat.copy(ch.quat).invert();
     this.gApp.set(0, -GRAVITY, 0).sub(this.accFilt).applyQuaternion(this.invQuat); // gravité apparente dans le repère châssis
-    this.impactImpulse = this.impactImpulse * Math.exp(-dt / 0.15) + this.physics.impactForce * dt;
+    this.stepBody(dt);
+    this.impactImpulse = this.impactImpulse * Math.exp(-dt / 0.15) + (this.physics.impactForce + this.crash.total) * dt;
     this.impactDeltaV = this.impactImpulse / this.lastMass;
+    // le réservoir ne se perce que si la tôle arrive jusqu'à lui (ou si la voiture est frappée de plein fouet par-dessous)
+    const t0 = spec.fuel.tank;
+    const tankHit = this.impactDeltaV > 6 && this.shift(t0.cx - t0.lx / 2, t0.cy, 0) > 0.22 ? this.impactDeltaV : Math.min(this.impactDeltaV, 5);
     this.exhaustTemp = e.exhaustTempC; // température réelle du collecteur d'échappement (modèle moteur)
     const fctx = {
       dt,
@@ -328,7 +488,7 @@ export class Vehicle {
       vel: { x: ch.vel.x, y: ch.vel.y, z: ch.vel.z },
       exhaustTemp: this.exhaustTemp,
       maxDiscTemp: Math.max(...this.brakes.discT),
-      impactDeltaV: this.impactDeltaV,
+      impactDeltaV: tankHit,
       refuel: !!inp.refuel,
       stationary: ch.vel.length() < 1.5,
     };
@@ -346,12 +506,17 @@ export class Vehicle {
     } else if (this.impactDeltaV < 3) this.hardImpactLatched = false;
     this.damage.update(dt, this.fuel.carFire);
     // la pompe tourne avec la tension de bord et n'aspire que s'il y a du liquide à la crépine : la suite est affaire de pression
-    e.rail.volts = e.ignition && this.pumpPlugged ? this.electrical.voltage : 0;
+    e.rail.volts = this.harness.get('pompe').V;
     e.rail.wet = !this.fuel.dry;
     e.health = this.damage.engine;
     e.dead = this.damage.engineDead;
     this.brakes.failFront = this.damage.frontLineFailed;
     this.brakes.failRear = this.damage.rearLineFailed;
+    const cool = this.cooling;
+    cool.step(dt, { wallHeat: Math.max(e.power.wall, 0), frictionHeat: e.power.friction, rpm: e.rpm, speed: this.speed, fanOmega: this.harness.fanOmega });
+    e.wallK = cool.wallK;
+    e.oilDrag = cool.drag;
+    if (e.running) this.damage.engine = Math.max(0, this.damage.engine - cool.wear * dt);
     if (e.rpm > 8300) this.damage.onOverrev(dt, e.rpm);
     this.corners.forEach((c, i) => (c.gripScale = this.damage.gripScale(i) * this.tires[i].grip()));
 
@@ -427,8 +592,25 @@ export class Vehicle {
     this.acc.force.addScaledVector(ch.up, -0.5 * spec.aero.rho * spec.aero.clA * v2 * v2);
 
     // ---- circuit électrique : démarreur, alternateur, consommateurs, calculateur ----
-    this.electrical.step(dt, { ignition: e.ignition, starterCmd: e.starter, engineOmega: e.omega, running: e.running, braking: brake > 0.1, health: this.damage.battery });
-    e.ecuPowered = this.electrical.ecuPowered;
+    const el = this.electrical;
+    const moving = this.panels.filter((p) => (p.spec.id === 'porteG' || p.spec.id === 'porteD') && !p.detached && Math.abs(p.glass - this.windowTarget) > 0.002).length;
+    const amps = this.harness.step(dt, {
+      volts: el.voltage,
+      ignition: e.ignition,
+      running: e.running,
+      ecuOn: el.ecuPowered,
+      lights: el.headlights,
+      braking: brake > 0.05,
+      left: this.harness.leftOn,
+      right: this.harness.rightOn,
+      pump: this.pumpPlugged,
+      fan: this.cooling.fan && e.ignition,
+      abs: this.brakes.absActive.some(Boolean),
+      windows: moving,
+    });
+    el.step(dt, { harness: amps, ignition: e.ignition, starterCmd: e.starter, engineOmega: e.omega, running: e.running, braking: brake > 0.1, health: this.damage.battery });
+    const ecu = this.harness.get('calculateur');
+    e.ecuPowered = el.ecuPowered && !ecu.blown && !ecu.cut;
     e.starterTorque = this.electrical.starterTorque;
     e.alternatorTorque = this.electrical.alternatorTorque;
 
@@ -436,7 +618,7 @@ export class Vehicle {
     const Te = e.computeNetTorque(dt);
     const gb = spec.gearbox;
     const G = this.gearbox.total;
-    const out = solveDriveline({
+    const out = this.shafts.step({
       dt,
       engineOmega: e.omega,
       engineInertia: spec.engine.inertia,
@@ -496,8 +678,8 @@ export class Vehicle {
     this.acc.torque.add(tq);
 
     // ---- angles d'arbres pour le rendu ----
-    const wC = 0.5 * (rl.omega + rr.omega);
-    const wIn = G !== 0 ? out.inputOmega : e.omega * this.clutch.engagement();
+    const wC = this.shafts.carrier;
+    const wIn = G !== 0 ? G * this.shafts.carrier : e.omega * this.clutch.engagement();
     this.inputOmega = wIn;
     this.inputAngle = wrap(this.inputAngle + wIn * dt, TAU);
     this.carrierAngle = wrap(this.carrierAngle + wC * dt, TAU);
@@ -508,7 +690,7 @@ export class Vehicle {
     }
 
     // ---- carburant : masse variable et couple dû au déport du carburant (réservoir derrière l'essieu, ballottement) ----
-    const mTot = this.sprungMass + this.fuel.massDelta;
+    const mTot = this.sprungMass + this.fuel.massDelta - this.panels.reduce((m, p) => m + (p.detached ? p.spec.mass : 0), 0);
     if (Math.abs(mTot - this.lastMass) > 0.4) {
       this.body.setAdditionalMassProperties(mTot, { x: 0, y: 0, z: 0 }, { x: spec.inertia.roll, y: spec.inertia.yaw, z: spec.inertia.pitch }, { x: 0, y: 0, z: 0, w: 1 }, true);
       this.lastMass = mTot;

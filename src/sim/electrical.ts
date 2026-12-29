@@ -9,6 +9,8 @@ export interface ElectricalInputs {
   braking: boolean;
   /** Santé de la batterie (0..1) : le feu, l'explosion ou un choc la dégradent. */
   health: number;
+  /** Courant total du faisceau (A) s'il est calculé circuit par circuit ; sinon les valeurs forfaitaires de la fiche. */
+  harness?: number;
 }
 
 /**
@@ -73,6 +75,7 @@ export class ElectricalSystem {
     if (inp.ignition) il += sp.loads.ignitionA + sp.loads.pumpA + (inp.running ? sp.loads.runningA : 0);
     if (this.headlights) il += sp.loads.headlightsA;
     if (inp.braking) il += sp.loads.brakeLightsA;
+    if (inp.harness !== undefined) il = inp.harness;
     if (inp.starterCmd) il += 3; // relais du démarreur
     this.loadCurrent = il;
 

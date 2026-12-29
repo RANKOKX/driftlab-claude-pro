@@ -12,7 +12,24 @@ _Dernière mise à jour : 29 décembre 2026 — session 4._
 | 4 bis | Mécanique visible : vue technique, moteur écorché, circuits, traces de gomme, fumée | ✅ fait |
 | 4 ter | Moteur entièrement physique : liquide, pompe, injection, flamme, pistons, vilebrequin ; chaîne visible jusqu'aux roues | ✅ fait |
 | 5 | Transmission : embrayage thermique, synchros, forçage avec dégâts, différentiel visible et échauffement du pont | ✅ fait |
-| 6 | Pneus (température, usure, pression), transfert de charge visible | ✅ fait ; collisions de roue ⏳ |
+| 6 | Pneus (température, usure, pression), transfert de charge visible | ✅ fait |
+| 7 | Carrosserie déformable, portières, faisceau électrique complet, phares réels, refroidissement et huile, arbres élastiques, roues contre obstacles | ✅ fait ; son ⏳ |
+
+### Étape 7 — faite : la caisse est faite de matière
+| Avant | Maintenant |
+|---|---|
+| Caisse = une boîte rigide | 280 points de tôle reliés à 27 pièces de structure (longerons, absorbeurs, pieds, barres de portières…) ; l'effort vient du pliage de chaque tube, calculé avec sa section, son épaisseur et sa nuance d'acier |
+| Choc = rebond du moteur physique | La tôle s'enfonce, garde ses plis et absorbe l'énergie ; le noyau rigide (moteur, habitacle) n'intervient qu'ensuite |
+| Portières, capot, coffre dessinés | Quatre panneaux avec masse, charnière, crans, serrure, vitre ; ils s'ouvrent, claquent, se coincent ou s'arrachent |
+| Consommation électrique forfaitaire | 13 circuits : fusible, section et longueur de câble, chute de tension, filament des ampoules, court-circuit, fil coupé |
+| Phares décoratifs | Lumière proportionnelle au flux de chaque ampoule ; mode nuit |
+| Parois du moteur à température fixe | Bloc, eau et huile échangent leur chaleur ; radiateur, thermostat, ventilateur ; radiateur percé → surchauffe → casse |
+| Transmission infiniment rigide | Demi-arbres qui se tordent (raideur d'un arbre plein de 27 mm) |
+| Roues qui traversent les murs | Contact de roue latéral, biellette qui plie (roue faussée), pneu qui éclate |
+
+- **Comparaison au réel** : mur rigide à 56 km/h → 57 cm d'écrasement ; les rapports de crash-tests NCAP de la NHTSA consultés donnent 42 à 64 cm selon les modèles. Serrures : résistance au-dessus du minimum légal FMVSS 206 (11 000 N en long, 8 900 N en travers).
+- **Vérifié** : 172 tests, énergie absorbée par la tôle entre 75 et 105 % de l'énergie du choc, 0-100 km/h 8,0 s, coût de calcul inchangé.
+- **Pas simulé** : tôle qui se déchire, pare-chocs qui se détache, fluage du plastique, occupants, son.
 
 ### Étape 4 ter — faite : plus aucun raccourci entre l'essence et les roues
 | Avant | Maintenant |
@@ -28,7 +45,7 @@ _Dernière mise à jour : 29 décembre 2026 — session 4._
 - **Essais** : boutons Bougie 1–4 et Pompe dans la vue technique. Le cliquetis, l'avance optimale, le ralenti irrégulier avec trop de croisement de soupapes sortent du calcul.
 - **Vérifié** : 1er principe fermé à mieux que 1 % (0,01 % sur un 0-150 km/h), flamme adiabatique dans la plage publiée (≈ 2 270 K), couple à ±12 % de la fiche de 1 500 à 6 500 tr/min, ralenti 851 tr/min, 0-100 km/h 8,1 s (8,2 s avant), même coût de calcul.
 - **Corrélations empiriques conservées** (publiées, comme dans les logiciels de motoristes) : vitesse laminaire (Metghalchi et Keck), échange aux parois (Woschni), délai d'auto-inflammation (Douaud et Eyzat), frottements. Un seul réglage de combustion : turbulence = 0,5 × vitesse du piston. La respiration (soupapes, silencieux) est calée sur la courbe de couple.
-- **Pas simulé** : mouvement 3D des gaz (CFD), température du bloc et refroidissement (parois à 430 K), huile, torsion des arbres.
+- **Pas simulé** : mouvement 3D des gaz (CFD). (Refroidissement, huile et torsion des arbres : ajoutés à l'étape 7.)
 
 ### Étapes 4 bis, 5 et 6 — faites (retours de Monsieur Pezzoli : « on ne voit ni moteur, ni carburant, ni éléments techniques »)
 **Pourquoi on ne voyait rien** : pistons et bielles étaient dessinés 1,05 m trop en avant et 24 cm trop bas (position du moteur ajoutée deux fois) ; l'arbre intermédiaire de la boîte tournait autour du mauvais axe ; les nervures du réservoir étaient posées au milieu de l'habitacle ; tout le reste était gris translucide, caché derrière la touche `X`. Corrigé.

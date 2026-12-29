@@ -302,3 +302,87 @@ export function solveDriveline(p: DrivelineInput): DrivelineOutput {
     inputOmega,
   };
 }
+
+/** Demi-arbre en acier plein : raideur en torsion k = G·π·d⁴ / (32·L). */
+export const shaftStiffness = (d: number, L: number): number => (80e9 * Math.PI * Math.pow(d, 4)) / (32 * L);
+
+/**
+ * Transmission avec des arbres qui se tordent, au lieu d'arbres infiniment rigides. État : vitesse de la couronne du pont, écart des deux
+ * planétaires, angle de torsion de chaque demi-arbre. Le couple n'arrive à la roue que parce que l'arbre est tordu : τ = k·θ + c·θ̇.
+ * Résolu en implicite avec la raideur de glissement des pneus (stable quelle que soit la raideur des arbres).
+ */
+export class ElasticDriveline {
+  carrier = 0;
+  half = 0; // demi-écart de vitesse des planétaires
+  twistL = 0;
+  twistR = 0;
+  readonly k: number;
+  readonly c: number;
+  private lastTc = 0;
+
+  constructor(d = 0.027, L = 0.5) {
+    this.k = shaftStiffness(d, L);
+    this.c = 14;
+  }
+
+  reset(): void {
+    this.carrier = this.half = this.twistL = this.twistR = this.lastTc = 0;
+  }
+
+  step(p: DrivelineInput): DrivelineOutput {
+    const { dt, ratio: G, finalRatio: f } = p;
+    const Id = p.propInertia * f * f + (G !== 0 ? p.inputInertia * G * G : 0) + 0.02;
+    const J2 = 0.024 / dt; // deux planétaires et leurs joints
+    const K = this.k * dt + this.c;
+    const mL = p.wheelInertia / dt + p.kL;
+    const mR = p.wheelInertia / dt + p.kR;
+    const eL = 1 - K / (mL + K);
+    const eR = 1 - K / (mR + K);
+    const AL = this.k * this.twistL * eL - (K / (mL + K)) * (mL * p.wL - p.resistL);
+    const AR = this.k * this.twistR * eR - (K / (mR + K)) * (mR * p.wR - p.resistR);
+    const BL = K * eL;
+    const BR = K * eR;
+    let D = this.carrier;
+    let S = this.half;
+    let Tcl = 0;
+    let Tc = this.lastTc;
+    const inputOmega = G * this.carrier;
+    for (let it = 0; it < 3; it++) {
+      let kd = 0;
+      let sat = 0;
+      if (p.diff.type === 'lsd') {
+        const lock = p.diff.preload + (Tc >= 0 ? p.diff.powerRamp : p.diff.coastRamp) * Math.abs(Tc);
+        if (Math.abs(2 * S) < 1) kd = lock / 2;
+        else sat = (-Math.sign(S) * lock) / 2;
+      }
+      const a = Id / dt + BL + BR;
+      const b = BL - BR;
+      const d = J2 + BL + BR + 4 * kd;
+      const r1 = (Id / dt) * this.carrier - AL - AR;
+      const r2 = J2 * this.half - AL + AR + 2 * sat;
+      const det = a * d - b * b;
+      const D0 = (r1 * d - b * r2) / det; // sans couple d'embrayage
+      const D1 = d / det; // effet d'un N·m sur la couronne
+      if (G !== 0 && p.clutchCapacity > 0) {
+        const free = p.engineOmega + (dt * p.engineTorque) / p.engineInertia - G * D0;
+        const eta = free >= 0 ? p.efficiency : 1 / p.efficiency;
+        Tcl = clamp(free / (dt / p.engineInertia + eta * G * G * D1), -p.clutchCapacity, p.clutchCapacity);
+        Tc = eta * G * Tcl;
+      } else Tcl = Tc = 0;
+      D = D0 + Tc * D1;
+      S = (r2 - b * D) / d;
+    }
+    this.lastTc = Tc;
+    const sL = D + S;
+    const sR = D - S;
+    const wL = (mL * p.wL - p.resistL + this.k * this.twistL + K * sL) / (mL + K);
+    const wR = (mR * p.wR - p.resistR + this.k * this.twistR + K * sR) / (mR + K);
+    const driveL = this.k * this.twistL + K * (sL - wL);
+    const driveR = this.k * this.twistR + K * (sR - wR);
+    this.twistL += dt * (sL - wL);
+    this.twistR += dt * (sR - wR);
+    this.carrier = D;
+    this.half = S;
+    return { clutchTorque: Tcl, dWL: wL - p.wL, dWR: wR - p.wR, driveL, driveR, carrierTorque: Tc, inputOmega };
+  }
+}

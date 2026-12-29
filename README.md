@@ -23,6 +23,12 @@ Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte
 - Boutons **Bougie 1 à 4** et **Pompe** : débrancher un maillon pour voir la chaîne s'arrêter.
 - En conduite, une fenêtre montre le moteur en direct (clic pour l'ouvrir en grand).
 
+### Carrosserie, électricité, chocs
+- Onglet **Carrosserie** : structure colorée par nuance d'acier, boutons de crash-test (mur 56 km/h, poteau 32 km/h, parking 8 km/h), portières, capot, coffre, réparation. Le choc passe tout seul au ralenti.
+- Onglet **Électricité** : 13 circuits ; un clic sur une ligne retire ou remet son fusible.
+- Onglet **Eau et huile** : températures, radiateur, ventilateur, pression d'huile.
+- En conduite, la barre en haut à gauche commande phares, clignotants, nuit, portières, capot, coffre, vitres et crash-tests. Clavier : `,` `;` clignotants, `:` détresse, `0` nuit, touche à droite du `0` portières, `M` capot.
+
 ## Contrôles
 
 | Action | Touches |

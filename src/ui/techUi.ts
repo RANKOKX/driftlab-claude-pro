@@ -3,7 +3,7 @@ import type { Mechanics } from '../render/mechanics';
 import { SYSTEMS, type System } from '../render/focus';
 import type { TechShot } from '../render/cameras';
 import type { Vehicle } from '../sim/vehicle';
-import { SYSTEM_TITLES, TechPanel } from './techPanel';
+import { SYSTEM_TITLES, TechPanel, type PanelActions } from './techPanel';
 
 /** Cadrages : la moitié droite des carters est retirée, on regarde donc la mécanique depuis la droite. */
 export const SHOTS: Record<System, TechShot> = {
@@ -11,7 +11,9 @@ export const SHOTS: Record<System, TechShot> = {
   chaine: { target: [-0.12, -0.2, 0], az: 82, el: 20, dist: 6 },
   moteur: { target: [1.03, -0.12, 0], az: 72, el: 7, dist: 1.4 },
   carburant: { target: [-0.35, -0.2, 0], az: 128, el: 34, dist: 4.9 },
-  electricite: { target: [1.33, -0.12, 0.05], az: 52, el: 30, dist: 2.3 },
+  electricite: { target: [-0.05, -0.05, 0], az: 50, el: 36, dist: 5.9 },
+  refroidissement: { target: [1.52, -0.1, 0], az: 62, el: 24, dist: 2.7 },
+  carrosserie: { target: [0, 0.02, 0], az: 52, el: 27, dist: 6.4 },
   freins: { target: [0.75, -0.12, 0.1], az: 38, el: 34, dist: 3.9 },
   transmission: { target: [0.42, -0.24, 0], az: 98, el: 24, dist: 1.9 },
   chassis: { target: [0, -0.2, 0], az: 40, el: 32, dist: 6.4 },
@@ -20,7 +22,7 @@ export const SHOTS: Record<System, TechShot> = {
 export const RATES = [1, 0.25, 0.05];
 const RATE_TEXT = ['Temps réel', 'Ralenti ×1/4', 'Ralenti ×1/20'];
 
-export interface TechActions {
+export interface TechActions extends PanelActions {
   setTech: (sys: System | null) => void;
   cycleRate: () => void;
   ignition: () => void;
@@ -85,6 +87,7 @@ export class TechUi {
     btn(this.rate, RATE_TEXT[0], () => act.cycleRate());
     this.start.id = 'startbtn';
     btn(this.start, 'Démarrer le moteur', () => act.ignition());
+    this.panel.actions = act;
     const right = document.createElement('div');
     right.id = 'techright';
     right.append(this.start, this.rate, this.toggle);

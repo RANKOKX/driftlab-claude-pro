@@ -29,7 +29,9 @@ interface Page {
   text: string;
   height: number;
   /** Interrupteurs d'essai affichés sous le schéma. */
-  switches?: ('plugs' | 'pump')[];
+  switches?: SwitchId[];
+  /** Clic dans le schéma (coordonnées en px). */
+  click?: (y: number, v: Vehicle) => void;
   draw: (c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: Mechanics) => void;
   rows: (v: Vehicle) => Row[];
 }
@@ -52,6 +54,16 @@ function bar(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: nu
   c.beginPath();
   c.roundRect(x, y, Math.max(w * clamp(f, 0, 1), 3), h, 3);
   c.fill();
+}
+
+type SwitchId = 'plugs' | 'pump' | 'lights' | 'left' | 'right' | 'hazard' | 'windows' | 'night' | 'doorL' | 'doorR' | 'hood' | 'trunk' | 'wall' | 'pole' | 'parking' | 'repair';
+
+/** Actions qui dépassent la voiture (lumière du décor, essais de choc) : fournies par la boucle du jeu. */
+export interface PanelActions {
+  night: () => void;
+  isNight: () => boolean;
+  crash: (kind: 'wall' | 'pole' | 'parking') => void;
+  repair: () => void;
 }
 
 const history: number[] = [];
@@ -295,12 +307,27 @@ function drawElectric(c: CanvasRenderingContext2D, w: number, h: number, v: Vehi
   node(cw + 40, 0, cw, 'Alternateur', `${fr(e.alternatorCurrent)} A`, e.alternatorActive);
   node(0, 62, cw, 'Batterie', `${fr(e.soc * 100)} %`, Math.abs(e.batteryCurrent) > 0.5);
   node(cw + 40, 62, cw, 'Consommateurs', `${fr(e.loadCurrent)} A`, e.loadCurrent > 0.5);
+  // un circuit par ligne : fusible, tension à l'appareil, courant (barre : part du calibre du fusible)
+  label(c, 'Fusible', 0, 116, DIM, 10.5);
+  label(c, 'V · A', w, 116, DIM, 10.5, 'right');
+  v.harness.circuits.forEach((q, i) => {
+    const y = FUSE_Y + i * FUSE_H;
+    const dead = q.blown || q.cut;
+    c.fillStyle = q.blown ? RED : q.I > 0.03 ? AMBER : 'rgba(255,255,255,.22)';
+    c.beginPath();
+    c.roundRect(0, y - 6, 26, 12, 3);
+    c.fill();
+    label(c, `${fr(q.fuse, q.fuse % 1 ? 1 : 0)}`, 13, y + 0.5, q.I > 0.03 && !q.blown ? '#14181f' : INK, 9.5, 'center', 700);
+    label(c, q.label, 34, y, dead ? '#ff9a90' : q.I > 0.03 ? INK : DIM, 11.5);
+    label(c, q.blown ? 'fondu' : q.cut ? 'câble coupé' : q.I > 0.03 ? `${fr(q.V, 1)} · ${fr(q.I, 1)}` : '—', w, y, dead ? '#ff9a90' : INK, 11, 'right', 600);
+    if (q.I > 0.03) bar(c, 34, y + 7, w - 34, 2, q.I / q.fuse, q.I > q.fuse ? RED : AMBER);
+  });
   // tension des 12 dernières secondes
-  const y0 = 128;
+  const y0 = FUSE_Y + v.harness.circuits.length * FUSE_H + 18;
   const ph = h - y0 - 6;
   const x0 = 24;
   const pw = w - x0 - 40;
-  label(c, 'Tension aux bornes, 12 dernières secondes (V)', 0, y0 - 13, DIM, 11);
+  label(c, 'Tension de la batterie, 12 dernières secondes (V)', 0, y0 - 13, DIM, 11);
   const Y = (u: number): number => y0 + ph * (1 - clamp((u - 6) / 10, 0, 1));
   c.lineWidth = 1;
   for (const g of [6, 11, 16]) {
@@ -321,6 +348,121 @@ function drawElectric(c: CanvasRenderingContext2D, w: number, h: number, v: Vehi
   });
   c.stroke();
   label(c, fr(e.voltage, 1), x0 + pw + 6, Y(e.voltage), INK, 12, 'left', 600);
+}
+const FUSE_Y = 132;
+const FUSE_H = 19;
+
+/** Caisse vue de dessus (contour d'origine en pointillé, tôle actuelle en plein), puis l'effort relevé pendant le choc. */
+function drawBody(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle): void {
+  const k = v.crash;
+  const sc = (w - 8) / 4.75;
+  const cx = w / 2 + 0.08 * sc;
+  const cy = 72;
+  const ring = k.nodes
+    .map((n, i) => ({ n, i }))
+    .filter(({ n }) => (n.region === 'avant' && n.p.y === -0.04) || (n.region === 'arrière' && n.p.y === 0) || ((n.region === 'gauche' || n.region === 'droite') && n.p.y === -0.05))
+    .sort((a, b) => Math.atan2(a.n.p.z, a.n.p.x * 0.45) - Math.atan2(b.n.p.z, b.n.p.x * 0.45));
+  const X = (x: number): number => cx + x * sc;
+  const Y = (z: number): number => cy + z * sc;
+  const path = (moved: boolean): void => {
+    c.beginPath();
+    ring.forEach(({ n, i }, q) => c[q ? 'lineTo' : 'moveTo'](X(n.p.x + (moved ? k.u[3 * i] : 0)), Y(n.p.z + (moved ? k.u[3 * i + 2] : 0))));
+    c.closePath();
+  };
+  path(true);
+  c.fillStyle = 'rgba(57,135,229,.16)';
+  c.fill();
+  c.strokeStyle = INK;
+  c.lineWidth = 1.8;
+  c.stroke();
+  c.setLineDash([4, 4]);
+  path(false);
+  c.strokeStyle = 'rgba(255,255,255,.35)';
+  c.lineWidth = 1;
+  c.stroke();
+  c.setLineDash([]);
+  k.nodes.forEach((n, i) => {
+    const d = k.crush[i];
+    if (d < 0.01) return;
+    c.fillStyle = d > 0.25 ? RED : d > 0.08 ? ORANGE : AMBER;
+    c.globalAlpha = 0.75;
+    c.beginPath();
+    c.arc(X(n.p.x + k.u[3 * i]), Y(n.p.z + k.u[3 * i + 2]), 2 + Math.min(d * 9, 4), 0, TAU);
+    c.fill();
+    c.globalAlpha = 1;
+  });
+  // portières ouvertes
+  c.strokeStyle = '#ffb020';
+  c.lineWidth = 3;
+  for (const p of v.panels) {
+    if (p.detached || p.angle < 0.03 || p.spec.strut) continue;
+    const s = Math.sign(p.hinge.z);
+    c.beginPath();
+    c.moveTo(X(p.hinge.x), Y(p.hinge.z));
+    c.lineTo(X(p.hinge.x - 1.4 * Math.cos(p.angle)), Y(p.hinge.z + s * 1.4 * Math.sin(p.angle)));
+    c.stroke();
+  }
+  label(c, 'avant', X(1.72), Y(0), DIM, 10.5, 'center');
+  label(c, 'arrière', X(-1.75), Y(0), DIM, 10.5, 'center');
+  // effort / enfoncement
+  const y0 = 176;
+  const ph = h - y0 - 20;
+  const x0 = 30;
+  const pw = w - x0 - 6;
+  label(c, 'Effort pendant le dernier choc (kN)', 0, y0 - 14, INK, 12, 'left', 600);
+  const fmax = Math.max(100, Math.ceil(k.peak / 1e5) * 100);
+  const xmax = Math.max(0.2, k.record.length ? k.record[k.record.length - 1].x : 0);
+  c.lineWidth = 1;
+  for (const g of [0, 0.5, 1]) {
+    c.strokeStyle = GRID;
+    c.beginPath();
+    c.moveTo(x0, y0 + ph * (1 - g) + 0.5);
+    c.lineTo(x0 + pw, y0 + ph * (1 - g) + 0.5);
+    c.stroke();
+    label(c, fr(fmax * g), x0 - 5, y0 + ph * (1 - g), DIM, 10, 'right');
+  }
+  if (!k.record.length) {
+    label(c, 'Lance un crash-test pour voir la courbe', x0 + pw / 2, y0 + ph / 2, DIM, 11.5, 'center');
+    return;
+  }
+  c.beginPath();
+  c.moveTo(x0, y0 + ph);
+  for (const q of k.record) c.lineTo(x0 + (pw * q.x) / xmax, y0 + ph * (1 - q.f / 1000 / fmax));
+  c.strokeStyle = ORANGE;
+  c.lineWidth = 2;
+  c.stroke();
+  c.lineTo(x0 + pw, y0 + ph);
+  c.closePath();
+  c.fillStyle = 'rgba(217,89,38,.2)';
+  c.fill();
+  label(c, '0', x0, y0 + ph + 11, DIM, 10);
+  label(c, `${fr(xmax * 100)} cm parcourus`, x0 + pw, y0 + ph + 11, DIM, 10, 'right');
+}
+
+/** Températures du bloc, de l'eau et de l'huile, avec la zone normale. */
+function drawCooling(c: CanvasRenderingContext2D, w: number, _h: number, v: Vehicle): void {
+  const k = v.cooling;
+  const list: [string, number, number, number][] = [
+    ['Bloc moteur', k.block, 80, 115],
+    ['Eau', k.water, 78, 108],
+    ['Huile', k.oil, 75, 125],
+  ];
+  list.forEach(([name, t, lo, hi], i) => {
+    const y = 8 + i * 38;
+    const X = (q: number): number => (w * clamp(q, 0, 160)) / 160;
+    label(c, name, 0, y, DIM, 11.5);
+    label(c, `${fr(t)} °C`, w, y, t > hi ? '#ff9a90' : INK, 12, 'right', 600);
+    bar(c, 0, y + 11, w, 8, t / 160, t > hi ? RED : t < lo ? BLUE : GREEN);
+    c.strokeStyle = 'rgba(255,255,255,.55)';
+    c.lineWidth = 1.5;
+    for (const q of [lo, hi]) {
+      c.beginPath();
+      c.moveTo(X(q), y + 8);
+      c.lineTo(X(q), y + 22);
+      c.stroke();
+    }
+  });
+  label(c, 'Entre les deux traits : température normale', 0, 122, DIM, 10.5);
 }
 
 const WHEELS = ['Avant gauche', 'Avant droit', 'Arrière gauche', 'Arrière droit'];
@@ -466,9 +608,14 @@ const PAGES: Record<System, Page> = {
   },
   electricite: {
     title: 'Électricité 12 V',
-    text: 'Les billes jaunes montrent le sens du courant et son intensité. Au démarrage, le pignon du démarreur avance et entraîne le volant moteur.',
-    height: 214,
+    text: 'Chaque appareil a son câble et son fusible. Clique sur une ligne du tableau pour retirer ou remettre un fusible : sans celui de la pompe ou du calculateur, le moteur s’arrête.',
+    height: 480,
+    switches: ['lights', 'left', 'right', 'hazard', 'windows', 'night'],
     draw: drawElectric,
+    click: (y, v) => {
+      const q = v.harness.circuits[Math.round((y - FUSE_Y) / FUSE_H)];
+      if (q) v.harness.replaceFuse(q.id);
+    },
     rows: (v) => {
       const e = v.electrical;
       return [
@@ -476,7 +623,53 @@ const PAGES: Record<System, Page> = {
         ['Charge', `${fr(e.soc * 100)} %`, low(e.soc * 100, 50, 25)],
         ['Témoin de charge', e.chargeWarning ? 'allumé' : 'éteint', e.chargeWarning ? 'warn' : 'ok'],
         ['Couple pris par l’alternateur', `${fr(e.alternatorTorque, 1)} N·m`],
-        ['Phares', e.headlights ? 'allumés' : 'éteints'],
+        ['Phares', e.headlights ? `${fr(v.harness.beamL.flux + v.harness.beamR.flux)} lumens` : 'éteints'],
+        ['Filament de phare', `${fr(v.harness.beamL.T - 273)} °C`],
+      ];
+    },
+  },
+  refroidissement: {
+    title: 'Eau et huile',
+    text: 'La combustion chauffe le bloc ; l’eau emporte cette chaleur jusqu’au radiateur, refroidi par le vent et le ventilateur. Radiateur percé dans un choc : le moteur surchauffe et finit par casser.',
+    height: 130,
+    draw: drawCooling,
+    rows: (v) => {
+      const k = v.cooling;
+      return [
+        ['Chaleur reçue par les parois', `${fr(Math.max(v.engine.power.wall, 0) / 1000, 1)} kW`],
+        ['Chaleur rendue à l’air', `${fr(k.rejected / 1000, 1)} kW`],
+        ['Thermostat', `ouvert à ${fr(k.thermostat * 100)} %`],
+        ['Ventilateur', v.harness.fanOmega > 5 ? `${fr(v.harness.fanOmega * RAD_TO_RPM)} tr/min` : 'arrêté'],
+        ['Eau dans le circuit', `${fr(k.volume, 1)} L`, low(k.volume, 5, 2.5)],
+        ['Pression d’huile', `${fr(k.oilBar, 1)} bar`, v.engine.running ? low(k.oilBar, 0.6, 0.3) : 'ok'],
+        ['Frottements dus à l’huile', `×${fr(k.drag, 2)}`],
+        ['État du moteur', `${fr(v.damage.engine * 100)} %`, low(v.damage.engine * 100, 60, 20)],
+      ];
+    },
+  },
+  carrosserie: {
+    title: 'Carrosserie et chocs',
+    text: 'Rouge : acier très dur, jaune : dur, bleu : acier doux qui s’écrase. Pendant un choc, c’est la résistance de ces pièces qui arrête la voiture ; la tôle garde ses plis.',
+    height: 296,
+    switches: ['wall', 'pole', 'parking', 'doorL', 'doorR', 'hood', 'trunk', 'repair'],
+    draw: drawBody,
+    rows: (v) => {
+      const k = v.crash;
+      const door = (id: 'porteG' | 'porteD'): Row => {
+        const p = v.panel(id);
+        return [p.spec.label, p.detached ? 'arrachée' : p.jammed && p.latched ? 'coincée' : p.latched ? 'fermée' : `ouverte de ${fr((p.angle * 180) / Math.PI)}°`, p.detached ? 'bad' : p.jammed ? 'warn' : 'ok'];
+      };
+      const bent = Math.max(...v.corners.map((c) => Math.abs(c.bent)));
+      return [
+        ['Vitesse au moment du choc', k.record.length ? `${fr(k.impactSpeed * 3.6)} km/h` : '—'],
+        ['Énergie absorbée par la tôle', `${fr(k.absorbed / 1000, 1)} kJ`],
+        ['Écrasement à l’avant', `${fr(k.regionCrush('avant') * 100)} cm`],
+        ['Écrasement à l’arrière', `${fr(k.regionCrush('arrière') * 100)} cm`],
+        ['Écrasement sur les côtés', `${fr(Math.max(k.regionCrush('gauche'), k.regionCrush('droite')) * 100)} cm`],
+        door('porteG'),
+        door('porteD'),
+        ['Pare-brise', v.windshieldOk ? 'intact' : 'fendu', v.windshieldOk ? 'ok' : 'bad'],
+        ['Roue faussée', bent > 0.004 ? `${fr((bent * 180) / Math.PI, 1)}°` : 'non', bent > 0.004 ? 'warn' : 'ok'],
       ];
     },
   },
@@ -513,6 +706,7 @@ const PAGES: Record<System, Page> = {
         ['Garniture d’embrayage', `${fr(v.clutch.lining * 100)} %`, low(v.clutch.lining * 100, 40, 15)],
         [i >= 0 ? 'Synchro du rapport' : 'Synchro le plus usé', `${fr((i >= 0 ? g.synchro[i] : worst) * 100)} %`, low((i >= 0 ? g.synchro[i] : worst) * 100, 60, 25)],
         ['Couple gauche / droite', `${fr(v.driveL)} / ${fr(v.driveR)} N·m`],
+        ['Torsion des demi-arbres', `${fr((v.shafts.twistL * 180) / Math.PI, 1)}° / ${fr((v.shafts.twistR * 180) / Math.PI, 1)}°`],
         ['Huile du pont', `${fr(v.diffTempC)} °C`, high(v.diffTempC, 120, 150)],
       ];
     },
@@ -540,7 +734,7 @@ const PAGES: Record<System, Page> = {
   },
 };
 
-export const SYSTEM_TITLES: Record<System, string> = { ensemble: 'Ensemble', chaine: 'Essence → roues', moteur: 'Moteur', carburant: 'Carburant', electricite: 'Électricité', freins: 'Freins', transmission: 'Transmission', chassis: 'Pneus et châssis' };
+export const SYSTEM_TITLES: Record<System, string> = { ensemble: 'Ensemble', chaine: 'Essence → roues', moteur: 'Moteur', carburant: 'Carburant', electricite: 'Électricité', freins: 'Freins', transmission: 'Transmission', chassis: 'Pneus et châssis', refroidissement: 'Eau et huile', carrosserie: 'Carrosserie' };
 
 /** Panneau de droite : explication courte, schéma vivant, valeurs réelles. */
 export class TechPanel {
@@ -550,7 +744,9 @@ export class TechPanel {
   private readonly canvas = document.createElement('canvas');
   private readonly table = document.createElement('dl');
   private readonly box = document.createElement('div');
-  private switches: { el: HTMLButtonElement; kind: 'plugs' | 'pump'; idx: number }[] = [];
+  private switches: { el: HTMLButtonElement; kind: SwitchId; idx: number; text: string; on: (() => boolean) | null }[] = [];
+  actions: PanelActions | null = null;
+  private car: Vehicle | null = null;
   private readonly cells: { dt: HTMLElement; dd: HTMLElement }[] = [];
   private page: Page = PAGES.ensemble;
   private acc = 0;
@@ -561,6 +757,10 @@ export class TechPanel {
     this.el.className = 'panel';
     this.canvas.setAttribute('role', 'img');
     this.box.className = 'switches';
+    this.canvas.addEventListener('click', (e) => {
+      if (this.car) this.page.click?.(e.offsetY, this.car);
+      document.getElementById('c')?.focus();
+    });
     this.el.append(this.title, this.text, this.box, this.canvas, this.table);
   }
 
@@ -570,36 +770,53 @@ export class TechPanel {
     this.text.textContent = this.page.text;
     this.canvas.style.display = this.page.height ? 'block' : 'none';
     this.canvas.style.height = `${this.page.height}px`;
+    this.canvas.style.cursor = this.page.click ? 'pointer' : '';
     this.canvas.setAttribute('aria-label', `Schéma animé : ${this.page.title}. Les valeurs sont reprises dans le tableau dessous.`);
     this.box.style.display = this.page.switches ? '' : 'none';
     this.acc = 1;
   }
 
-  /** Interrupteurs d'essai : bougies et pompe. Le clavier reste à la conduite après un clic. */
+  /** Interrupteurs et essais. Le clavier reste à la conduite après un clic. */
   private buildSwitches(v: Vehicle): void {
-    const mk = (kind: 'plugs' | 'pump', idx: number, on: () => void): void => {
+    const mk = (kind: SwitchId, text: string, act: () => void, on: (() => boolean) | null = null, idx = 0): void => {
       const el = document.createElement('button');
       el.type = 'button';
+      el.textContent = text;
+      if (kind !== 'plugs' && kind !== 'pump') el.className = on ? 'toggle' : 'go';
       el.addEventListener('click', () => {
-        on();
+        act();
         document.getElementById('c')?.focus();
       });
       this.box.append(el);
-      this.switches.push({ el, kind, idx });
+      this.switches.push({ el, kind, idx, text, on });
     };
-    v.engine.plugs.forEach((_, i) => mk('plugs', i, () => (v.engine.plugs[i] = !v.engine.plugs[i])));
-    mk('pump', 0, () => (v.pumpPlugged = !v.pumpPlugged));
+    const h = v.harness;
+    const a = this.actions;
+    v.engine.plugs.forEach((_, i) => mk('plugs', `Bougie ${i + 1}`, () => (v.engine.plugs[i] = !v.engine.plugs[i]), () => v.engine.plugs[i], i));
+    mk('pump', 'Pompe', () => (v.pumpPlugged = !v.pumpPlugged), () => v.pumpPlugged);
+    mk('lights', 'Phares', () => (v.electrical.headlights = !v.electrical.headlights), () => v.electrical.headlights);
+    mk('left', 'Clignotant gauche', () => ([h.leftOn, h.rightOn] = [!h.leftOn, false]), () => h.leftOn);
+    mk('right', 'Clignotant droit', () => ([h.rightOn, h.leftOn] = [!h.rightOn, false]), () => h.rightOn);
+    mk('hazard', 'Détresse', () => (h.hazard = !h.hazard), () => h.hazard);
+    mk('windows', 'Vitres baissées', () => (v.windowTarget = v.windowTarget ? 0 : 1), () => v.windowTarget > 0);
+    if (a) {
+      mk('night', 'Nuit', a.night, a.isNight);
+      mk('wall', 'Crash-test : mur à 56 km/h', () => a.crash('wall'));
+      mk('pole', 'Poteau de côté à 32 km/h', () => a.crash('pole'));
+      mk('parking', 'Choc de parking à 8 km/h', () => a.crash('parking'));
+    }
+    for (const [k, id] of [['doorL', 'porteG'], ['doorR', 'porteD'], ['hood', 'capot'], ['trunk', 'coffre']] as const) mk(k, v.panel(id).spec.label, () => v.panel(id).toggle(), () => v.panel(id).isOpen);
+    if (a) mk('repair', 'Réparer', a.repair);
   }
 
   private updateSwitches(v: Vehicle): void {
     if (!this.switches.length) this.buildSwitches(v);
     for (const s of this.switches) {
       s.el.style.display = this.page.switches?.includes(s.kind) ? '' : 'none';
-      const on = s.kind === 'plugs' ? v.engine.plugs[s.idx] : v.pumpPlugged;
+      if (!s.on) continue;
+      const on = s.on();
       s.el.setAttribute('aria-pressed', String(on));
-      const text = s.kind === 'plugs' ? `Bougie ${s.idx + 1}` : 'Pompe';
-      if (s.el.textContent !== text) s.el.textContent = text;
-      s.el.title = on ? 'Branchée : cliquer pour débrancher' : 'Débranchée : cliquer pour rebrancher';
+      if (s.kind === 'plugs' || s.kind === 'pump') s.el.title = on ? 'Branchée : cliquer pour débrancher' : 'Débranchée : cliquer pour rebrancher';
     }
   }
 
@@ -610,6 +827,7 @@ export class TechPanel {
       history.push(v.electrical.voltage);
       if (history.length > 240) history.shift();
     }
+    this.car = v;
     const p = this.page;
     if (this.el.offsetParent === null && getComputedStyle(this.el).display === 'none') return;
     if (p.height) {

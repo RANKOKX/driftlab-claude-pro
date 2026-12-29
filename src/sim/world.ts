@@ -1,5 +1,5 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { Vector3 } from 'three';
+import { Vector3, type Quaternion } from 'three';
 import type { RayHit } from './corner';
 
 export const PHYSICS_DT = 1 / 240;
@@ -8,12 +8,15 @@ export interface Prop {
   body: RAPIER.RigidBody;
   half: [number, number, number];
   dynamic: boolean;
+  /** Poteau : cylindre vertical de ce rayon (sinon boîte). */
+  radius?: number;
 }
 
 /** Enveloppe de Rapier : gravité, sol plat immense, obstacles, requêtes de rayon pour les suspensions. */
 export class PhysicsWorld {
   readonly world: RAPIER.World;
   readonly props: Prop[] = [];
+  readonly debris: RAPIER.RigidBody[] = [];
   private readonly ray: RAPIER.Ray;
   private readonly hit: RayHit = { distance: 0, normal: new Vector3(0, 1, 0) };
   private excluded: RAPIER.RigidBody | undefined;
@@ -89,6 +92,32 @@ export class PhysicsWorld {
     const prop: Prop = { body, half, dynamic: true };
     this.props.push(prop);
     return prop;
+  }
+
+  /** Poteau fixe (cylindre vertical), pied au sol. */
+  addStaticPole(x: number, z: number, radius: number, height: number): Prop {
+    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x, height / 2, z));
+    this.world.createCollider(RAPIER.ColliderDesc.cylinder(height / 2, radius).setFriction(0.6), body);
+    const prop: Prop = { body, half: [radius, height / 2, radius], dynamic: false, radius };
+    this.props.push(prop);
+    return prop;
+  }
+
+  /** Pièce arrachée à la voiture : elle devient un corps libre, avec sa masse et la vitesse qu'elle avait. */
+  addDebris(pos: Vector3, quat: Quaternion, half: [number, number, number], offset: Vector3, mass: number, vel: Vector3, spin: Vector3): RAPIER.RigidBody {
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, pos.y, pos.z).setRotation(quat).setLinvel(vel.x, vel.y, vel.z).setAngvel(spin).setCcdEnabled(true),
+    );
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(...half).setTranslation(offset.x, offset.y, offset.z).setDensity(mass / (8 * half[0] * half[1] * half[2])).setFriction(0.5).setRestitution(0.12),
+      body,
+    );
+    this.debris.push(body);
+    return body;
+  }
+
+  clearDebris(): void {
+    for (const b of this.debris.splice(0)) this.world.removeRigidBody(b);
   }
 
   castRay(origin: Vector3, dir: Vector3, maxLen: number): RayHit | null {

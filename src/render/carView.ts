@@ -5,6 +5,9 @@ import type { Vehicle } from '../sim/vehicle';
 import { Cluster } from '../ui/cluster';
 import type { Materials } from './materials';
 import type { ModelResult } from './carModel';
+import { BodyPanels } from './bodyPanels';
+import { BodyTech } from './bodyTech';
+import { Deformer } from './deform';
 import {
   BODY,
   EYE,
@@ -117,6 +120,9 @@ export class CarView {
   readonly tech: TechMaterials;
   readonly focus: Focus;
   readonly mech: Mechanics;
+  readonly deform: Deformer;
+  readonly bodyTech: BodyTech;
+  panels: BodyPanels | null = null;
   private readonly baseColors = new Map<THREE.Material, THREE.Color>();
   private lastChar = -1;
   private holeMarker: THREE.Mesh | null = null;
@@ -153,6 +159,8 @@ export class CarView {
     this.tech = createTechMaterials(materials);
     this.focus = new Focus(this.tech.dim);
     this.mech = new Mechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup);
+    this.deform = new Deformer(vehicle.crash);
+    this.bodyTech = new BodyTech(vehicle, this.tech, this.focus, this.drivelineGroup, this.root, this.deform, this.mech);
     this.buildFuelTank();
     this.buildCorners();
     this.cluster = new Cluster();
@@ -249,6 +257,12 @@ export class CarView {
 
   /** Ouvre (découpe) la zone capot de la carrosserie pour voir le moteur en vue normale. */
   setHood(open: boolean): void {
+    if (this.panels) {
+      // capot articulé du modèle : il s'ouvre pour de vrai
+      const p = this.v.panel('capot');
+      if (open !== p.isOpen) p.toggle();
+      return;
+    }
     this.hoodOpen = open;
     const mats = new Set<THREE.Material>([this.m.paint, this.m.innerShell, this.m.glass, this.m.trim, this.m.carbon, this.m.chrome]);
     this.bodyGroup.traverse((o) => {
@@ -524,7 +538,7 @@ export class CarView {
     cv.upperArm.rotation.x = -(thU - cv.upperAngle0);
     cv.upright.position.set(0, p.lowerBall[1], p.lowerBall[0]);
     cv.upright.rotation.x = -(p.uprightAngle - g.uprightAngle0);
-    cv.steerPivot.quaternion.setFromAxisAngle(cv.kpAxis, c.steer * c.side);
+    cv.steerPivot.quaternion.setFromAxisAngle(cv.kpAxis, (c.steer + c.bent) * c.side);
     cv.spin.rotation.z = -(c.spin - c.omega * lag); // interpolation entre deux pas physiques
     // rougeoiement : rouge sombre dès ~250 °C (lisibilité), orange vif vers 800 °C
     const heat = smoothstep(230, 800, c.temp);
@@ -628,12 +642,28 @@ export class CarView {
     this.root.position.copy(pos);
     this.root.quaternion.copy(quat);
     this.mech.update(dt, rate, this.mode !== 0 || this.hoodOpen || this.slowParts);
+    this.updateBody(dt);
 
     this.updateCornersAll(lag);
     this.updateFuelTank();
     this.updateChar();
     const braking = v.brakeEff > 0.05 && v.electrical.voltage > 6;
-    for (const mat of this.brakeLamps) mat.emissiveIntensity = braking ? 4.5 : v.electrical.headlights ? 1.4 : 0.7;
+    const hs = v.harness;
+    const tail = clamp(hs.get('arriere').V / 13, 0, 1.2);
+    const stop = clamp(hs.get('stop').V / 13, 0, 1.2);
+    for (const mat of this.brakeLamps) mat.emissiveIntensity = 0.15 + 1.5 * tail + 4.5 * stop;
+    const lm = this.panels?.lamps;
+    if (lm)
+      for (const i of [0, 1] as const) {
+        const beam = i ? hs.beamR : hs.beamL;
+        const turn = (i ? hs.turnR : hs.turnL)[0].flux / 280;
+        lm.jour[i]?.emissive.setRGB(0.95, 0.97, 1);
+        if (lm.jour[i]) lm.jour[i].emissiveIntensity = beam.ok ? 2.6 * clamp(hs.get('jour').V / 13, 0, 1.1) : 0;
+        lm.phare[i]?.emissive.setRGB(1, 0.93, 0.78);
+        if (lm.phare[i]) lm.phare[i].emissiveIntensity = (6 * beam.flux) / 1500;
+        lm.cligno[i]?.emissive.setRGB(1, 0.42, 0.02);
+        if (lm.cligno[i]) lm.cligno[i].emissiveIntensity = 5 * turn;
+      }
     this.m.lampRear.emissiveIntensity = braking ? 3 : 0.55;
     this.m.lampFront.emissiveIntensity = v.electrical.headlights && v.electrical.voltage > 9 ? 2.4 : 0.25;
     if (this.hoodOpen) {
@@ -653,6 +683,25 @@ export class CarView {
     const row = gear === 0 ? 0 : gear === -1 ? -1 : gear % 2 === 1 ? 1 : -1;
     this.lever.rotation.set(0.11 * col, 0, -0.14 * row);
     if ((this.frame++ & 3) === 0) this.cluster.draw(v);
+  }
+
+  /** Tôle, portières, faisceau et lampes ; la mécanique apparaît dès qu'un panneau s'ouvre. */
+  private updateBody(dt: number): void {
+    const { v } = this;
+    this.panels?.update();
+    if (!this.panels) this.deform.update();
+    this.bodyTech.update(dt, this.mode === 0 ? null : this.focus.current);
+    if (!this.modelRes) return;
+    const peek = v.panels.some((p) => p.detached || p.angle > 0.04) || v.crash.absorbed > 4000;
+    this.drivelineGroup.visible = this.mode >= 1 || this.hoodOpen || peek;
+    for (const s of this.modelSkin) if (s.mesh.userData.gone !== undefined) s.mesh.visible = !!s.mesh.userData.base && !s.mesh.userData.gone;
+    const w = this.panels!.windshield;
+    const g = this.panels!.windshieldMaterial;
+    const skin = this.modelSkin.find((s) => s.mesh === w);
+    if (w && skin && skin.mat !== g) {
+      skin.mat = g;
+      if (this.mode !== 1) w.material = g;
+    }
   }
 
   private updateCornersAll(lag: number): void {
@@ -698,8 +747,9 @@ export class CarView {
       pivot.attach(res.steering.node);
       this.modelSteer = { pivot, axis: res.steering.axis.clone() };
     }
-    for (const o of res.exterior) {
-      const mm = o as THREE.Mesh;
+    // la caisse du modèle est découpée en panneaux mobiles et déformables
+    this.panels = new BodyPanels(res, this.v, this.deform, this.m.glass, this.root, new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.8, side: THREE.BackSide }));
+    for (const mm of this.panels.exterior) {
       const names = (Array.isArray(mm.material) ? mm.material : [mm.material]).map((x) => x.name).join('/');
       this.modelSkin.push({ mesh: mm, mat: mm.material, skin: /paint|glass|mirror_case|lens/i.test(names) || mm.material === this.m.glass || mm.material === this.m.carbon });
     }
@@ -733,7 +783,7 @@ export class CarView {
       model.root.visible = mode === 0 || mode === 1 || mode === 2;
       for (const s of this.modelSkin) {
         s.mesh.material = ghost ? this.tech.bodyXray : s.mat;
-        s.mesh.visible = ghost ? s.skin : mode === 0;
+        s.mesh.visible = s.mesh.userData.base = ghost ? s.skin : mode === 0;
         s.mesh.castShadow = mode === 0;
         s.mesh.renderOrder = ghost ? 6 : 0;
       }

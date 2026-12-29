@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import type { PhysicsWorld, Prop } from '../sim/world';
+import type { Vehicle } from '../sim/vehicle';
 import { groundTexture } from './materials';
 
 const SHADOW_HALF = 11;
 export const SUN_DIR = new THREE.Vector3(Math.cos(0.66) * Math.cos(2.4), Math.sin(0.66), Math.cos(0.66) * Math.sin(2.4)).normalize();
+
+/** Aire d'essai de choc : bloc de béton et poteau d'acier (positions au sol, m). */
+export const CRASH_SITE = { wall: { x: 62, z: -42 }, pole: { x: 62, z: -62 } };
 
 /** Scène du monde : ciel, lumière, éclairage d'environnement, sol quadrillé immense, obstacles. */
 export class GameScene {
@@ -16,6 +20,12 @@ export class GameScene {
   private readonly lamp = new THREE.DirectionalLight(0xfff6ea, 0);
   private readonly sky: Sky;
   private readonly ground: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
+  private readonly hemi = new THREE.HemisphereLight(0xcfe3ff, 0x6b6e72, 0.35);
+  private readonly beams: THREE.SpotLight[] = [];
+  private studio = false;
+  /** Mur et poteau d'essai : translucides dans la vue technique, pour voir la structure s'écraser contre eux. */
+  private readonly site: THREE.MeshStandardMaterial[] = [];
+  night = false;
   private readonly dynamicProps: { prop: Prop; mesh: THREE.Mesh }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
@@ -84,7 +94,7 @@ export class GameScene {
     this.sun.shadow.normalBias = 0.012;
     this.sun.shadow.radius = 2.5;
     this.scene.add(this.sun, this.sun.target, this.lamp, this.lamp.target);
-    this.scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x6b6e72, 0.35));
+    this.scene.add(this.hemi);
 
     // sol : béton gris clair, quadrillage de 1 m, joints de 10 m
     const gt = groundTexture();
@@ -100,6 +110,7 @@ export class GameScene {
 
     // repères visuels pour le sens de la vitesse : mâts tous les 150 m (sans collision)
     const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.12, 8, 10), new THREE.MeshStandardMaterial({ color: 0xe0562a, roughness: 0.6 }), 15 * 15);
+    this.poles = pole;
     const m = new THREE.Matrix4();
     let k = 0;
     for (let i = -7; i <= 7; i++)
@@ -117,15 +128,69 @@ export class GameScene {
     });
   }
 
+  private poles!: THREE.InstancedMesh;
+
   /** Vue technique : sol assombri façon atelier, pour que les pièces ressortent. */
   setStudio(on: boolean): void {
+    this.studio = on;
+    this.light();
+  }
+
+  setNight(on: boolean): void {
+    this.night = on;
+    this.light();
+  }
+
+  /** Règle ciel, soleil et ambiance selon la vue (atelier ou extérieur) et l'heure. */
+  private light(): void {
+    const on = this.studio;
+    const dark = this.night && !on;
     this.ground.material.color.setHex(on ? 0x5b6470 : 0xffffff);
     this.lamp.intensity = on ? 1.5 : 0;
-    this.sky.visible = !on;
-    this.scene.background = on ? new THREE.Color(0x232a34) : null;
-    (this.scene.fog as THREE.FogExp2).color.setHex(on ? 0x232a34 : 0xb7c8dc);
-    (this.scene.fog as THREE.FogExp2).density = on ? 0.012 : 0.00042;
+    this.sky.visible = !on && !dark;
+    for (const m of this.site) {
+      m.transparent = on;
+      m.opacity = on ? 0.2 : 1;
+      m.depthWrite = !on;
+      m.needsUpdate = true;
+    }
+    const back = on ? 0x232a34 : 0x04060b;
+    this.scene.background = on || dark ? new THREE.Color(back) : null;
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.color.setHex(on || dark ? back : 0xb7c8dc);
+    fog.density = on ? 0.012 : dark ? 0.006 : 0.00042;
+    this.sun.intensity = dark ? 0.1 : 3.1;
+    this.sun.color.setHex(dark ? 0x9db8ff : 0xfff1dd);
+    this.hemi.intensity = dark ? 0.05 : 0.35;
+    this.scene.environmentIntensity = dark ? 0.05 : 1;
+    this.renderer.toneMappingExposure = dark ? 1.15 : 0.72;
   }
+
+  /** Faisceaux des deux phares, portés par la voiture : leur lumière est le flux calculé de chaque ampoule. */
+  addBeams(root: THREE.Object3D): void {
+    for (const z of [-0.7, 0.7]) {
+      const s = new THREE.SpotLight(0xffe9c6, 0, 90, 0.52, 1, 1.7);
+      s.position.set(2.05, 0.2, z);
+      s.target.position.set(20, -0.55, z * 1.6);
+      root.add(s, s.target);
+      this.beams.push(s);
+    }
+  }
+
+  updateBeams(v: Vehicle): void {
+    this.beams.forEach((s, i) => {
+      const b = i ? v.harness.beamR : v.harness.beamL;
+      s.intensity = (150 * b.flux) / 1500;
+      // la lampe reste toujours déclarée : l'ajouter à l'allumage obligerait la carte graphique à recompiler tous les matériaux (saccade)
+      if (s.intensity < 0.2) return;
+      const z = i ? 0.7 : -0.7;
+      const u = v.crash.dispAt(this.t1.set(1.85, 0.2, z), this.t2); // optique enfoncée : le faisceau part de travers
+      s.position.set(2.05 + u.x, 0.2 + u.y, z + u.z);
+      s.target.position.set(20, -0.55 + 14 * u.y - 6 * u.x, z * 1.6 + 30 * u.z);
+    });
+  }
+  private readonly t1 = new THREE.Vector3();
+  private readonly t2 = new THREE.Vector3();
 
   /** Place la lampe d'atelier juste au-dessus de la caméra. */
   followLamp(target: THREE.Vector3): void {
@@ -159,6 +224,52 @@ export class GameScene {
     }
     // dos d'âne
     for (let i = 0; i < 5; i++) addStatic([-30 - i * 6, 0.0, 0], [0.5, 0.06, 4], 0.0, new THREE.MeshStandardMaterial({ color: 0xe9c53a, roughness: 0.7 }));
+    // aire de choc : bloc de béton de 2 m de haut (bandes jaunes et noires) et poteau d'acier de 25 cm
+    const stripes = document.createElement('canvas');
+    stripes.width = stripes.height = 256;
+    const g = stripes.getContext('2d')!;
+    g.fillStyle = '#b9bcbf';
+    g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 900; i++) {
+      g.fillStyle = `rgba(${i % 2 ? '60,62,66' : '225,226,228'},.12)`;
+      g.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 5, 1 + Math.random() * 3);
+    }
+    g.save();
+    g.beginPath();
+    g.rect(0, 196, 256, 36);
+    g.clip();
+    for (let i = -2; i < 12; i++) {
+      g.fillStyle = i % 2 ? '#1d1f22' : '#f0b81e';
+      g.beginPath();
+      g.moveTo(i * 32, 232);
+      g.lineTo(i * 32 + 32, 232);
+      g.lineTo(i * 32 + 68, 196);
+      g.lineTo(i * 32 + 36, 196);
+      g.fill();
+    }
+    g.restore();
+    const st = new THREE.CanvasTexture(stripes);
+    st.colorSpace = THREE.SRGBColorSpace;
+    st.wrapS = THREE.RepeatWrapping;
+    st.repeat.set(2, 1);
+    const { wall, pole } = CRASH_SITE;
+    const wallMat = new THREE.MeshStandardMaterial({ map: st, roughness: 0.92 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0xe8b21c, roughness: 0.5, metalness: 0.3 });
+    this.site.push(wallMat, poleMat);
+    addStatic([wall.x, 1, wall.z], [1.2, 1, 1.7], 0, wallMat);
+    const addPole = (x: number, z: number, r: number, height: number, mat: THREE.Material): void => {
+      physics.addStaticPole(x, z, r, height);
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(r, r, height, 28), mat);
+      p.position.set(x, height / 2, z);
+      p.castShadow = p.receiveShadow = true;
+      this.scene.add(p);
+    };
+    addPole(pole.x, pole.z, 0.127, 3.2, poleMat);
+    // bordure de trottoir et bornes
+    addStatic([20, 0.07, -26], [14, 0.07, 1.4], 0, new THREE.MeshStandardMaterial({ color: 0xc4c7ca, roughness: 0.9 }));
+    for (let i = 0; i < 4; i++) addPole(10 + i * 6, -25.4, 0.08, 1, new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.4 }));
+    // les mâts orange sont de vrais obstacles
+    for (let i = -7; i <= 7; i++) for (let j = -7; j <= 7; j++) if (i || j) physics.addStaticPole(i * 150, j * 150, 0.12, 8);
     // mur de caisses
     for (let row = 0; row < 4; row++)
       for (let col = 0; col < 6 - row; col++) {

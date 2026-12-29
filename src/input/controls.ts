@@ -13,6 +13,7 @@ export interface UiEvents {
   toggleAbs: boolean;
   /** Vue technique : bascule, système précédent/suivant, ralenti. */
   toggleTech: boolean;
+  toggleNight: boolean;
   techStep: number;
   cycleRate: boolean;
   /** Variation de la répartition de freinage avant (palonnier) : + vers l'avant, - vers l'arrière. */
@@ -109,6 +110,10 @@ export class Controls {
         batteryDrain: drive && this.edge('u'),
         batteryCharge: drive && this.edge('y'),
         toggleHeadlights: drive && this.edge('j'),
+        turnLeft: this.edge(','),
+        turnRight: this.edge(';'),
+        hazard: this.edge(':', '.'),
+        doors: this.edge('Minus'),
         refuel: drive && this.any('p'),
         puncture: drive && this.edge('l'),
         ignite: drive && this.edge('o'),
@@ -125,6 +130,7 @@ export class Controls {
         toggleHood: this.edge('m'),
         toggleAbs: this.edge('b'),
         toggleTech: this.edge('enter'),
+        toggleNight: this.edge('Digit0', 'Numpad0'),
         techStep: (this.edge('Digit8', 'Numpad8') ? 1 : 0) - (this.edge('Digit7', 'Numpad7') ? 1 : 0),
         cycleRate: this.edge('Digit9', 'Numpad9'),
         biasDelta: (this.edge('BracketRight', 'NumpadAdd') ? 0.01 : 0) - (this.edge('BracketLeft', 'NumpadSubtract') ? 0.01 : 0),

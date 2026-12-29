@@ -16,6 +16,8 @@ export class DriveFx {
   private bitAcc = 0;
   private exhAcc = 0;
   private clutchAcc = 0;
+  private steamAcc = 0;
+  private grindAcc = 0;
   private readonly t = new THREE.Vector3();
 
   constructor(private readonly viewportHeight: () => number) {
@@ -26,6 +28,29 @@ export class DriveFx {
     const scale = this.viewportHeight() / (2 * Math.tan((camera.fov * Math.PI) / 360));
     for (const s of [this.smoke, this.bits, this.sparks]) s.material.uniforms.scale.value = scale;
     const speed = Math.abs(v.speed);
+    // radiateur percé ou eau qui bout : vapeur blanche à l'avant, gouttes au sol
+    const cool = v.cooling;
+    if ((cool.leak > 0.004 || cool.boiling) && cool.volume > 0.05 && cool.water > 60) {
+      this.steamAcc = Math.min(this.steamAcc + dt * (8 + 60 * Math.min(cool.leak, 0.3)), 5);
+      while (this.steamAcc >= 1) {
+        this.steamAcc -= 1;
+        this.t.set(1.7 + rnd(-0.12, 0.12), 0.2, rnd(-0.32, 0.32)).applyQuaternion(v.ch.quat).add(v.ch.pos);
+        this.smoke.emit({ x: this.t.x, y: this.t.y, z: this.t.z, vx: v.ch.vel.x * 0.5 + rnd(-0.3, 0.3), vy: rnd(0.8, 1.7), vz: v.ch.vel.z * 0.5 + rnd(-0.3, 0.3), life: rnd(1.2, 2.6), s0: rnd(0.1, 0.18), s1: rnd(0.9, 1.7), c0: [0.95, 0.96, 0.98], c1: [0.9, 0.92, 0.95], a0: 0.34, drag: 1, gravity: -0.6 });
+      }
+    }
+    // tôle qui racle : étincelles au point le plus appuyé
+    if (v.crash.total > 3000 && v.ch.vel.length() > 3) {
+      this.grindAcc = Math.min(this.grindAcc + dt * Math.min(v.crash.total / 250, 500), 24);
+      const F = v.crash.force;
+      let m = 0;
+      for (let i = 1; i < F.length; i++) if (F[i] > F[m]) m = i;
+      const p = v.crash.nodes[m].p;
+      while (this.grindAcc >= 1) {
+        this.grindAcc -= 1;
+        this.t.set(p.x + v.crash.u[3 * m] + rnd(-0.1, 0.1), p.y + v.crash.u[3 * m + 1] + rnd(-0.12, 0.12), p.z + v.crash.u[3 * m + 2] + rnd(-0.12, 0.12)).applyQuaternion(v.ch.quat).add(v.ch.pos);
+        this.sparks.emit({ x: this.t.x, y: Math.max(this.t.y, 0.03), z: this.t.z, vx: v.ch.vel.x * 0.7 + rnd(-2.5, 2.5), vy: rnd(0.2, 3), vz: v.ch.vel.z * 0.7 + rnd(-2.5, 2.5), life: rnd(0.2, 0.6), s0: 0.03, s1: 0.008, c0: [1, 0.88, 0.5], c1: [1, 0.35, 0.05], a0: 1, gravity: 9.81, drag: 0.4 });
+      }
+    }
     const vel = v.ch.vel;
     v.corners.forEach((c, i) => {
       const tire = v.tires[i];

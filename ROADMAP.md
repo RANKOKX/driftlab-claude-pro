@@ -33,7 +33,8 @@ ZQSD/WASD, Espace, R, C, I, T, H, X, G, K, embrayage/boîte manuels et assistés
 - [x] Étape 5 : transmission (synchros, embrayage thermique, forçage avec dégâts, différentiel) — conserver le démarrage à l'élan et le frein moteur par le solveur bidirectionnel ; alertes de température d'embrayage
 - [x] Étape 4 bis : mécanique visible (vue technique, écorché, circuits, traces de gomme)
 - [x] Étape 6 : pneus (température, usure, pression + alertes), transfert de charge visible
-- [ ] Étape 7 : collisions de roue (trottoirs, murs), refroidissement et huile moteur, son
+- [x] Étape 7 : carrosserie déformable, portières, électricité complète, refroidissement et huile, arbres élastiques, collisions de roue
+- [ ] Étape 8 : son (moteur, pneus, tôle), pièces détachables (pare-chocs, aileron, roue), décor
 
 ## Visuel (retour de session 2)
 - [x] Pipeline d'intégration GLB + cahier des charges (docs/MODELS.md)
@@ -44,8 +45,8 @@ ZQSD/WASD, Espace, R, C, I, T, H, X, G, K, embrayage/boîte manuels et assistés
 ## Après les essais (priorités proposées)
 1. **Étalonnage** d'après les retours (raideurs, adhérence, embrayage, assistances).
 2. **Son moteur** (synthèse Web Audio pilotée par régime, charge, cylindres).
-3. **Collisions de roue** (balayage de forme au lieu d'un rayon) : trottoirs, murs, roues arrachables.
-4. **Déformation façon BeamNG** : nœuds/poutres pour la carrosserie, rupture plastique, pièces détachables (voir TECHNICAL_ARCHITECTURE.md §7).
+3. ~~Collisions de roue~~ fait (étape 7) ; reste : roues arrachables.
+4. ~~Déformation de la carrosserie~~ faite (étape 7, voir TECHNICAL_ARCHITECTURE.md §18) ; reste : déchirure de la tôle.
 5. **Modèles Blender/GLB** à la place des pièces paramétriques (carrosserie en premier), pipeline de remplacement pièce par pièce.
 6. Pneus avancés : carrossage, température, usure, surfaces (herbe, terre, mouillé).
 7. Différentiel central / transmission intégrale, autres moteurs (V6, turbo), boîte robotisée.

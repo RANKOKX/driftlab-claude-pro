@@ -79,6 +79,8 @@ export class Corner {
   omega = 0;
   spin = 0;
   steer = 0;
+  /** Biellette tordue par un choc : la roue reste de travers (rad, + = vers la gauche). */
+  bent = 0;
   kf = 0;
   sf = 0;
   /** Facteur d'adhérence (pneu brûlé < 1). */
@@ -176,7 +178,7 @@ export class Corner {
     const vcu = vC.dot(ch.up);
     vHub.copy(vC).addScaledVector(ch.up, this.vu - vcu);
 
-    const delta = this.steer + ax.toeIn * this.side;
+    const delta = this.steer + this.bent + ax.toeIn * this.side;
     head.copy(ch.fwd).applyAxisAngle(ch.up, delta);
     rightW.copy(ch.right).applyAxisAngle(ch.up, delta);
     this.axleDir.copy(rightW).negate();
@@ -289,6 +291,7 @@ export class Corner {
     this.vu = 0;
     this.omega = 0;
     this.steer = 0;
+    this.bent = 0;
     this.kf = 0;
     this.sf = 0;
     this.temp = 20;

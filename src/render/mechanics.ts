@@ -68,7 +68,7 @@ export class VisualClock {
     const gb = v.gearbox;
     const wL = v.corners[2].omega;
     const wR = v.corners[3].omega;
-    const wC = 0.5 * (wL + wR);
+    const wC = v.shafts.carrier;
     const wP = gb.finalRatio * wC;
     const ref = Math.max(Math.abs(e.omega), Math.abs(v.inputOmega), Math.abs(wP) * 0.8) * rate;
     const target = slow ? Math.min(1, (4 + 4 * clamp(e.rpm / 7500, 0, 1)) / Math.max(ref, 1e-3)) : 1;
@@ -200,6 +200,9 @@ export class Mechanics {
   readonly clock = new VisualClock();
   readonly engine = new THREE.Group();
   readonly labels: Label[] = [];
+  /** Pièces fixées à l'avant de la caisse : elles reculent avec la tôle. Géométries dans le repère châssis, et groupes à décaler. */
+  readonly onBody: THREE.BufferGeometry[] = [];
+  readonly carried: { g: THREE.Object3D; p: THREE.Vector3 }[] = [];
   private readonly crank = new THREE.Group();
   private readonly pistons: THREE.Mesh[] = [];
   private readonly rods: THREE.Mesh[] = [];
@@ -381,6 +384,7 @@ export class Mechanics {
     const bg = new THREE.Group();
     bg.position.copy(bat);
     parent.add(bg);
+    this.carried.push({ g: bg, p: bat.clone() });
     const bp = buildBattery();
     const bs = focus.tag(add(bp.shell, t.battery, bg), EL, true);
     bs.renderOrder = 4;
@@ -397,6 +401,7 @@ export class Mechanics {
     const ecu = v3(1.72, -0.17, -0.33);
     const ecuG = merge([roundedBox(0.17, 0.035, 0.12, 0.006), ...Array.from({ length: 7 }, (_, i) => box(0.004, 0.01, 0.11, (i - 3) * 0.022, 0.022, 0)), box(0.1, 0.02, 0.025, 0, 0, 0.07)]).translate(ecu.x, ecu.y, ecu.z);
     focus.tag(add(setUV(ecuG, 6), t.plastic, parent), EL);
+    this.onBody.push(ecuG);
 
     const at = (p: THREE.Vector3): [number, number, number] => [ENGINE_POS.x + p.x, ENGINE_POS.y + p.y, ENGINE_POS.z + p.z];
     const plus: [number, number, number] = [bat.x + 0.095, bat.y + 0.115, bat.z + 0.055];
@@ -404,7 +409,9 @@ export class Mechanics {
     const sTerm = at(v3(starterPos.x + 0.135, starterPos.y + 0.066, starterPos.z + 0.008));
     const aTerm = at(v3(beltX - 0.115, alt.y + 0.03, alt.z));
     const wire = (c: THREE.CatmullRomCurve3, r: number, mat: M, amps: (v: Vehicle) => number, sys: System[] = EL): void => {
-      focus.tag(add(tubeOf(c, r, 70), mat, parent), sys);
+      const tube = tubeOf(c, r, 70);
+      this.onBody.push(tube);
+      focus.tag(add(tube, mat, parent), sys);
       const f = new FlowLine(c, 0.055, r * 1.75, t.current);
       parent.add(focus.tag(f.mesh, sys, true));
       this.wires.push({ flow: f, amps });
@@ -412,12 +419,10 @@ export class Mechanics {
     // courant conventionnel : du + vers les récepteurs, retour par la masse
     wire(curveOf(plus, [plus[0] - 0.02, plus[1] + 0.05, plus[2] + 0.02], [1.5, -0.03, 0.34], [1.24, -0.2, 0.27], sTerm), 0.0065, t.cablePlus, (x) => x.electrical.starterCurrent);
     wire(curveOf(aTerm, [aTerm[0] - 0.01, aTerm[1] + 0.05, aTerm[2] - 0.06], [1.42, -0.02, -0.26], [1.58, 0.02, -0.02], [1.76, 0.02, 0.26], plus), 0.0055, t.cablePlus, (x) => x.electrical.alternatorCurrent);
-    wire(curveOf(plus, [1.8, 0.0, 0.1], [1.78, -0.03, -0.2], [ecu.x, ecu.y + 0.02, ecu.z + 0.08]), 0.0045, t.cablePlus, (x) => x.electrical.loadCurrent);
     wire(curveOf([1.26, -0.24, 0.06], [1.42, -0.3, 0.2], [1.56, -0.2, 0.36], minus), 0.0065, t.cableMinus, (x) => x.electrical.batteryCurrent);
     wire(curveOf([ecu.x, ecu.y + 0.02, ecu.z + 0.08], [1.5, 0.02, -0.2], [1.3, 0.12, -0.06], [1.19, 0.095, 0], [0.91, 0.095, 0]), 0.0035, t.cableSig, (x) => (x.engine.ignition && x.engine.ecuPowered ? 8 : 0));
     const tk = spec.fuel.tank;
     const pump = v3(tk.cx + spec.fuel.pickup.x, tk.cy + tk.ly / 2, tk.cz + spec.fuel.pickup.z);
-    wire(curveOf([ecu.x, ecu.y, ecu.z + 0.08], [1.5, -0.32, -0.3], [0.4, -0.36, -0.27], [-0.9, -0.36, -0.27], [-1.45, -0.2, -0.12], [pump.x, pump.y + 0.045, pump.z]), 0.0035, t.cableSig, (x) => (x.engine.ignition ? x.electrical.spec.loads.pumpA : 0), ['electricite', 'carburant']);
 
     // ---------------------------------------------------------------- carburant : pompe → conduite → rampe → injecteurs
     const FU: System[] = ['carburant'];
@@ -928,7 +933,7 @@ export class Mechanics {
       { title: 'Alternateur', tabs: ['electricite'], zoom: [18, 20, 0.8], at: p.alt, value: (v) => (v.electrical.alternatorActive ? `${f(v.electrical.alternatorCurrent)} A` : 'ne charge pas') },
       { title: 'Calculateur', tabs: ['electricite'], at: p.ecu, value: (v) => (v.engine.ignition ? (v.engine.ecuPowered ? 'alimenté' : 'sans tension') : 'contact coupé') },
       { title: 'Bougies', tabs: ['electricite'], at: e(cylX(1, n), DECK + 0.1, 0), value: (v) => `avance ${f(v.engine.sparkAdv)}°` },
-      { title: 'Pompe à essence', tabs: ['electricite'], at: p.pump, value: (v) => (v.engine.ignition ? `${v.electrical.spec.loads.pumpA} A` : '0 A') },
+      { title: 'Pompe à essence', tabs: ['electricite'], at: p.pump, value: (v) => `${f(v.harness.get('pompe').V, 1)} V · ${f(v.harness.get('pompe').I, 1)} A` },
     );
     // freins
     const disc = (i: number) => (v: Vehicle): string => `${f(v.brakes.wheelP[i] / 1e5)} bar · ${f(v.brakes.discT[i])} °C${v.brakes.absActive[i] ? ' · ABS' : ''}`;
