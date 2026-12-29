@@ -1,0 +1,20 @@
+name: Extract modifs
+on:
+  push:
+    branches: [main]
+    paths: ['*.zip']
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and commit
+        run: |
+          for z in *.zip; do unzip -o "$z"; rm "$z"; done
+          git config user.name "RANKOKX"
+          git config user.email "gabrielpezzoli03@gmail.com"
+          git add -A
+          git commit -m "Moteur visible + chaîne physique essence→roues"
+          git push
