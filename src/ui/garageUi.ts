@@ -5,7 +5,7 @@ import { TrackTest, topSpeed, type Trial } from '../garage/bench';
 import { CVT_MAX, ORIGINAL, familyOf, isMid, isOriginal, legal, mechanics, newId, starter, type CarConfig, type Drive, type Energy } from '../garage/config';
 import { MOTIFS, motifOf } from '../garage/motifs';
 import { AEROS, AIDS, AUX_BATTERIES, BRAKES, CALIPER_COLORS, DIFFS, FINISHES, GEARBOXES, GRILLES, HV_BATTERIES, LEATHERS, LEDS, MOTORS, PAINTS, REGENS, RIMS, RIM_COLORS, STEERINGS, SUSPENSIONS, TANKS, TIRES, byId } from '../garage/parts';
-import type { GoogleDrive } from '../save/google';
+import type { Cloud } from '../save/cloud';
 import { MAX_CARS, type Store } from '../save/store';
 import { ENGINES, engineSpec } from '../vehicles/parts/engines';
 import { sportCoupe } from '../vehicles/sportCoupe';
@@ -124,7 +124,7 @@ export class GarageUi {
   private place: MotorPlace = 'arriere';
   open = false;
 
-  constructor(private readonly a: GarageActions, private readonly store: Store, drive: GoogleDrive, private readonly canvas: HTMLCanvasElement, private readonly base: string) {
+  constructor(private readonly a: GarageActions, private readonly store: Store, drive: Cloud, private readonly canvas: HTMLCanvasElement, private readonly base: string) {
     this.root.id = 'garage';
     this.root.setAttribute('aria-label', 'Garage');
     this.cloud = new CloudBox(drive);

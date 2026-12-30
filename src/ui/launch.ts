@@ -1,5 +1,5 @@
 import './launch.css';
-import type { GoogleDrive } from '../save/google';
+import type { Cloud } from '../save/cloud';
 import type { Store } from '../save/store';
 import { CloudBox } from './cloudBox';
 import { EDITIONS, askedEdition, keepEdition, lastEdition, type Edition } from './edition';
@@ -34,7 +34,7 @@ export class Launch {
   private done: (e: Edition) => void = () => undefined;
 
   /** @param wheel ouvre le réglage du volant par-dessus le menu. */
-  constructor(private readonly drive: GoogleDrive, private readonly store: Store, private readonly wheel: () => void) {
+  constructor(private readonly drive: Cloud, private readonly store: Store, private readonly wheel: () => void) {
     this.root.id = 'launch';
     this.cloud = new CloudBox(drive);
     const title = el('header', 'l-title', el('h1', '', 'DriftLab'), el('p', '', 'Simulateur automobile'));

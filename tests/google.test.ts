@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { starter } from '../src/garage/config';
-import { GoogleDrive, validId } from '../src/save/google';
+import { Cloud } from '../src/save/cloud';
+import { validId } from '../src/save/google';
 import { Store } from '../src/save/store';
 
 /**
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.stubGlobal('window', { setTimeout, clearTimeout, google: { accounts: { oauth2: { revoke: () => undefined, initTokenClient: (o: { client_id: string; scope: string; callback: (t: unknown) => void }) => ({ requestAccessToken: () => (expect(o.client_id).toBe(ID), expect(o.scope).toBe(SCOPE), o.callback(answer)) }) } } } });
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     const u = new URL(url, 'https://jeu.test/');
+    if (u.pathname === '/firebase-config.js') return new Response('const firebaseConfig = { apiKey: "" };');
     if (u.pathname === '/google.json') return json({ clientId: ID });
     if (drive.refuse) return json({}, drive.refuse);
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer jeton');
@@ -47,9 +49,9 @@ beforeEach(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-const player = async (): Promise<{ store: Store; g: GoogleDrive }> => {
+const player = async (): Promise<{ store: Store; g: Cloud }> => {
   const store = new Store();
-  const g = new GoogleDrive(store, 'google.json');
+  const g = new Cloud(store, '');
   await g.init();
   return { store, g };
 };

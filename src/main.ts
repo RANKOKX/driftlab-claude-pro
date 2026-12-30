@@ -39,7 +39,7 @@ import { GarageRoom, ROOM } from './garage/room';
 import { GARAGE_PLACE, GarageSite } from './garage/site';
 import { GarageVisit, HOME } from './garage/visit';
 import { Ride, type Workshop } from './ride';
-import { GoogleDrive } from './save/google';
+import { Cloud } from './save/cloud';
 import { Store } from './save/store';
 import { AuditPanel } from './ui/auditPanel';
 import { CloudBox } from './ui/cloudBox';
@@ -72,8 +72,10 @@ async function boot(): Promise<void> {
   try {
     // menu de lancement d'abord : rien de lourd ne tourne, et la version choisie décide de ce qui sera fabriqué
     const store = new Store();
-    const cloud = new GoogleDrive(store, `${import.meta.env.BASE_URL}google.json`);
+    const cloud = new Cloud(store, import.meta.env.BASE_URL);
     void cloud.init();
+    window.setInterval(() => cloud.tick(), 60_000);
+    document.addEventListener('visibilitychange', () => document.hidden && cloud.tick());
     const controls = new Controls();
     const force = new Force(controls.wheel);
     const wheelPage = new WheelSetup(controls.wheel, force, () => canvas.focus());

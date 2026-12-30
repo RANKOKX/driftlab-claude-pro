@@ -129,7 +129,8 @@ body.au-garage #garage { display:block; }
 .cloud .row { display:flex; flex-wrap:wrap; gap:8px; min-height:0 !important; }
 .cloud summary { cursor:pointer; color:var(--accent); font-weight:600; }
 .cloud ol { margin:10px 0; padding-left:20px; color:#c3cbd6; } .cloud li { margin:4px 0; }
-.cloud input { width:100%; margin-bottom:8px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#0b0e12; color:var(--ink); font:13px system-ui, sans-serif; }
+.cloud textarea { display:block; resize:vertical; margin-top:10px; }
+.cloud input, .cloud textarea { width:100%; margin-bottom:8px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#0b0e12; color:var(--ink); font:13px system-ui, sans-serif; }
 .cloud details .g-tip { margin:10px 0 0; }
 
 @media (max-width:1000px) {

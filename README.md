@@ -38,20 +38,19 @@ Une entrée au bord du boulevard, 60 m après le départ (ou bouton **Garage**) 
 
 Hybrides : bouton « Hybride : auto » en conduite (électrique, sport, recharge).
 
-## Sauvegarde et Google Drive
+## Connexion Google et sauvegarde (Firebase)
 
-Voitures créées, voiture en cours et dernier endroit sont gardés sur l'appareil. Pour les retrouver partout, il faut un identifiant Google du jeu, gratuit, à créer une fois :
+Voitures créées, voiture en cours et dernier endroit sont gardés sur l'appareil. Avec la connexion Google, ils suivent le joueur partout. À relier une seule fois, gratuitement :
 
-1. [console.cloud.google.com](https://console.cloud.google.com) : créer un projet, activer **Google Drive API**.
-2. Écran de consentement : type « Externe », puis publier l'application.
-3. Identifiants → ID client OAuth → « Application Web », origine JavaScript autorisée : l'adresse du site (par exemple `https://rankokx.github.io`).
-4. Mettre l'identifiant (il finit par `.apps.googleusercontent.com`) dans `public/google.json` :
+1. [console.firebase.google.com](https://console.firebase.google.com) : créer un projet.
+2. **Authentication → Mode de connexion** : activer **Google**.
+3. **Authentication → Paramètres → Domaines autorisés** : ajouter l'adresse du site, sans `https://` ni chemin (ex. `rankokx.github.io`).
+4. **Firestore** : créer la base (édition Standard, mode production), coller `firestore.rules` dans l'onglet **Règles**, publier.
+5. Enregistrer une application Web et coller le bloc `firebaseConfig` dans `public/firebase-config.js`.
 
-```json
-{ "clientId": "…apps.googleusercontent.com" }
-```
+Ces valeurs ne sont pas secrètes : ce sont les règles qui protègent les données. En changeant de version du jeu, garder son `public/firebase-config.js` rempli.
 
-Le jeu demande seulement le prénom et un dossier à lui (`drive.appdata`) : il ne voit aucun autre fichier du Drive.
+La copie sur Google Drive (bouton dans les réglages) est facultative : activer **Google Drive API** dans le projet Google Cloud du même nom. Sans Firebase, un identifiant client dans `public/google.json` permet aussi d'enregistrer directement sur le Drive.
 
 ## Volant, pédales et boîte
 
