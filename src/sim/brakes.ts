@@ -47,6 +47,8 @@ export class BrakeSystem {
   readonly spec: BrakeSystemSpec;
   readonly axle: [BrakeSpec, BrakeSpec];
   absEnabled: boolean;
+  /** Le bloc ABS est alimenté (fusible, câble) : sinon les freins restent, sans antiblocage. */
+  absPowered = true;
   biasFront: number;
   /** Durite brûlée ou arrachée : le circuit ne tient plus de pression. */
   failFront = false;
@@ -88,6 +90,13 @@ export class BrakeSystem {
     return Math.PI * (this.spec.masterBore / 2) ** 2;
   }
 
+  /** Course de la pédale au patin (m) : rattrapage du jeu, puis souplesse des flexibles et des étriers. Circuit percé : elle descend. */
+  get pedalTravel(): number {
+    const p = this.mcPressure;
+    const lost = (this.failFront ? 0.5 : 0) + (this.failRear ? 0.35 : 0);
+    return this.spec.pedalRatio * (0.0022 * clamp(p / 2.5e5, 0, 1) + (p * 3.4e-13) / this.masterArea + lost * 0.022 * clamp(p / 1e6, 0, 1));
+  }
+
   /** Pression maître-cylindre pour un effort donné et un état de vide. */
   masterPressure(pedalForce: number, vacuum: number): number {
     return (pedalForce * this.spec.pedalRatio * (1 + this.spec.boosterGain * vacuum)) / this.masterArea;
@@ -127,9 +136,11 @@ export class BrakeSystem {
 
     // vitesse de référence ABS : roue la plus rapide, qui ne peut baisser que de la décélération réellement mesurée
     // (sans accéléromètre : plafonnée à 1,2 g, ce qui sous-estime la vitesse réelle quand toutes les roues glissent)
-    let fastest = 0;
-    for (const w of wheels) fastest = Math.max(fastest, Math.abs(w.omega * w.radius));
-    const decay = inp.longDecel !== undefined ? clamp(inp.longDecel, 0, 15) : 12;
+    // Les roues avant ne sont pas motrices : elles seules peuvent relever la référence (les roues arrière peuvent patiner sous le moteur).
+    const fastest = Math.max(Math.abs(wheels[0].omega * wheels[0].radius), Math.abs(wheels[1].omega * wheels[1].radius));
+    // freins relâchés, les roues tournent à la vitesse de la voiture : la référence doit les rejoindre, sinon l'ABS resterait ouvert
+    const freeing = Math.max(this.wheelP[0], this.wheelP[1]) < 6e5;
+    const decay = (inp.longDecel !== undefined ? clamp(inp.longDecel, 0, 15) : 12) + (freeing ? 14 : 0);
     this.vRef = Math.max(fastest, this.vRef - decay * dt);
 
     for (let i = 0; i < 4; i++) {
@@ -139,13 +150,14 @@ export class BrakeSystem {
       const decel = (w.omega - this.prevOmega[i]) / dt;
       this.prevOmega[i] = w.omega;
       let p = this.wheelP[i];
-      if (this.absEnabled && this.vRef > 2.5 && line > 3e5) {
+      if (this.absEnabled && this.absPowered && this.vRef > 1.6 && line > 3e5) {
         const slip = (this.vRef - vw) / this.vRef;
         const decelLimit = -22 / Math.max(w.radius, 0.2); // rad/s² : décélération de roue impossible pour un pneu qui adhère
-        if (slip > s.absSlipRelease || decel < decelLimit) {
+        const plunging = decel < decelLimit; // la roue s'effondre : on relâche avant qu'elle se bloque, ou on maintient si elle glisse encore peu
+        if (slip > s.absSlipRelease || (plunging && slip > s.absSlipApply)) {
           p -= s.absReleaseRate * dt; // relâchement (électrovanne d'échappement)
           this.absTimer[i] = 0.18;
-        } else if (slip < s.absSlipApply) {
+        } else if (slip < s.absSlipApply && !plunging) {
           p += s.absApplyRate * dt; // ré-application progressive (électrovanne d'admission)
         }
         p = Math.min(p, line);

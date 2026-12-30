@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { valveLift } from '../sim/engine';
 import { DEG, TAU, clamp, smoothstep, wrap } from '../sim/math';
 import type { Vehicle } from '../sim/vehicle';
-import { Focus, FlowLine, curveOf, tubeOf, type System, type Tag } from './focus';
+import { ARROWS, Focus, FlowLine, curveOf, tubeOf, type System, type Tag } from './focus';
 import { box, cyl, merge, roundedBox, setUV, v3 } from './geo';
+import { PEDAL } from './cockpit';
 import type { Materials } from './materials';
 import {
   DECK,
@@ -25,6 +26,7 @@ import {
 } from './parts/cutawayParts';
 import { COLLECTOR_LOCAL, CYL_PITCH, buildConrod, buildCrankshaft, buildDifferential, buildExhaust, buildGearbox, buildPiston, buildPropshaft, cylX } from './parts/powertrainParts';
 import { buildCamshaft, buildValve, buildValveSpring } from './parts/valveParts';
+import { SHIFT_TRAVEL, shiftGate } from './shiftGate';
 import type { TechMaterials } from './techMaterials';
 
 export const ENGINE_POS = new THREE.Vector3(1.05, -0.24, 0);
@@ -124,7 +126,7 @@ class Arrow {
 
   /** Pointe en (x, y, z) si la flèche appuie (dy < 0), départ en (x, y, z) sinon ; `len` = 0 : cachée. */
   set(x: number, y: number, z: number, dx: number, dy: number, dz: number, len: number): void {
-    const on = len > 0.004 && !this.shaft.userData.off;
+    const on = ARROWS.on && len > 0.004 && !this.shaft.userData.off;
     this.shaft.visible = this.tip.visible = on;
     if (!on) return;
     this.group.quaternion.setFromUnitVectors(Arrow.Y, this.d.set(dx, dy, dz));
@@ -167,7 +169,7 @@ class TorqueArc {
   }
 
   set(f: number): void {
-    const on = Math.abs(f) > 0.015 && !this.tube.userData.off;
+    const on = ARROWS.on && Math.abs(f) > 0.015 && !this.tube.userData.off;
     this.tube.visible = this.tip.visible = on;
     if (!on) return;
     const u = clamp(Math.abs(f), 0.05, 0.98);
@@ -219,6 +221,10 @@ export class Mechanics {
   private readonly valves: { mesh: THREE.Mesh; spring: THREE.Mesh; cyl: number; intake: boolean }[] = [];
   private readonly cams: THREE.Group[] = [];
   private readonly throttle = new THREE.Group();
+  /** Axe du papillon : le câble d'accélérateur s'enroule sur sa came. */
+  readonly throttleGroup = this.throttle;
+  /** Levier et tringles de boîte : colonne (−1 = 1-2, 0 = 3-4, 1 = 5-6, −1,6 = marche arrière) et rangée (−1..1), partagées par le levier et les baladeurs. */
+  readonly shift = { col: 0, row: 0 };
   private readonly belts: { path: { z: number; y: number; a: number }[]; ribs: THREE.InstancedMesh; x: number; r: number; s: number; every: number }[] = [];
   private readonly manifoldMat: THREE.MeshStandardMaterial;
   // électricité
@@ -555,8 +561,8 @@ export class Mechanics {
 
     // ---------------------------------------------------------------- freinage hydraulique
     const FR: System[] = ['freins'];
-    const bz = -0.4;
-    const by = 0.03;
+    const bz = PEDAL.brakeZ;
+    const by = PEDAL.rod;
     const boosterG = merge([new THREE.CylinderGeometry(0.105, 0.105, 0.075, 40, 1, true).rotateZ(Math.PI / 2), new THREE.SphereGeometry(0.105, 32, 8, 0, TAU, 0, Math.PI / 2).scale(1, 0.28, 1).rotateZ(-Math.PI / 2).translate(0.037, 0, 0), new THREE.SphereGeometry(0.105, 32, 8, 0, TAU, 0, Math.PI / 2).scale(1, 0.28, 1).rotateZ(Math.PI / 2).translate(-0.037, 0, 0)]).translate(0.56, by, bz);
     focus.tag(add(boosterG, t.caseGlass, parent), FR, true).renderOrder = 4;
     this.diaphragm = focus.tag(add(cyl(0.098, 0.005, 'x', 36), t.belt, parent), FR);
@@ -822,9 +828,7 @@ export class Mechanics {
     this.counterG.rotation.x = k.counter;
     this.mainG.rotation.x = -k.prop;
     const gb = v.gearbox;
-    const target = gb.targetGear;
-    const prog = target === 0 ? 0 : smoothstep(0.1, 1, gb.shiftProgress);
-    const grind = gb.grindTimer > 0 ? Math.sin(this.time * 140) * 0.0022 : 0;
+    this.moveShift(dt / Math.max(rate, 1e-3));
     this.free.forEach((g, i) => {
       g.rotation.x = -(k.gears[i] ?? 0);
       const lit = gb.gear === i + 1;
@@ -834,14 +838,13 @@ export class Mechanics {
     });
     this.focus.setMaterial(this.stage[0], gb.gear !== 0 ? t.gearLit : t.gearFree);
     this.focus.setMaterial(this.stage[1], gb.gear !== 0 ? t.gearLit : t.gearIn);
+    const { col, row } = this.shift;
     this.sleeves.forEach((s, i) => {
-      const on = target > 0 && Math.floor((target - 1) / 2) === i;
-      const dir = target % 2 === 1 ? 1 : -1;
-      s.position.x = this.sleeveX[i] + (on ? dir * 0.0125 * prog + grind : 0);
+      s.position.x = this.sleeveX[i] + (Math.abs(col - (i - 1)) < 0.5 ? SHIFT_TRAVEL * row : 0);
       s.children[0].rotation.x = -k.prop;
     });
     const [nc, ni, no] = gb.spec.reverse;
-    const rev = target === -1 ? prog : 0;
+    const rev = col < -1.4 ? row : 0;
     this.idler.position.x = this.revX - 0.021 * (1 - rev);
     this.idler.rotation.x = (-k.counter * nc) / ni;
     this.revMain.rotation.x = gb.gear === -1 ? -k.prop : (k.counter * nc) / no;
@@ -858,8 +861,8 @@ export class Mechanics {
 
     // ---- freins : poussoir, membrane du servo, pistons de maître-cylindre, pression dans les conduites
     const bk = v.brakes;
-    const travel = 0.045 * clamp(bk.mcPressure / 9e6, 0, 1) + 0.012 * v.brakeEff;
-    this.pushrod.position.x = 0.52 + travel;
+    const travel = bk.pedalTravel / bk.spec.pedalRatio; // bras de levier de la pédale : la tige avance quatre fois moins que le pied
+    this.pushrod.position.x = PEDAL.x + 0.08 + travel;
     this.diaphragm.position.x = 0.55 + travel * 0.7;
     this.mc[0].position.x = 0.63 + travel;
     this.mc[1].position.x = 0.7 + travel * 0.75;
@@ -869,6 +872,28 @@ export class Mechanics {
     }
     this.lineMats[4].emissiveIntensity = Math.sqrt(clamp(bk.mcPressure / 8e6, 0, 1)) * 1.1;
     this.absLed.color.setHex(bk.absActive.some(Boolean) ? (Math.sin(this.time * 60) > 0 ? 0xffc020 : 0x553a00) : 0x20242b);
+  }
+
+  /** Levier et tringles : retour au point mort, changement de colonne, puis enclenchement à la vitesse du synchro. */
+  private moveShift(dt: number): void {
+    const gb = this.v.gearbox;
+    const s = this.shift;
+    const [col, dir] = shiftGate(gb.targetGear);
+    const k = 1 - Math.exp(-dt / 0.035);
+    if (dir === 0 || Math.abs(s.col - col) > 0.05) {
+      s.row += (0 - s.row) * k; // quitte le rapport avant de traverser la grille
+      if (dir !== 0 && Math.abs(s.row) < 0.2) s.col += clamp(col - s.col, -14 * dt, 14 * dt);
+      else if (dir === 0) s.col += (0 - s.col) * k * 0.4;
+    } else {
+      s.col = col;
+      s.row += (dir * smoothstep(0.1, 1, gb.shiftProgress) - s.row) * k;
+    }
+    if (gb.grindTimer > 0) s.row = 0.18 * Math.sin(this.time * 140);
+  }
+
+  /** Abscisse d'un baladeur au repos (repère châssis). */
+  sleeveWorldX(i: number): number {
+    return GEARBOX_X + this.sleeveX[i];
   }
 
   private buildLabels(p: Record<'bat' | 'alt' | 'starter' | 'ecu' | 'abs' | 'pump' | 'railB', THREE.Vector3> & { bx: number }): void {
@@ -938,8 +963,8 @@ export class Mechanics {
     // freins
     const disc = (i: number) => (v: Vehicle): string => `${f(v.brakes.wheelP[i] / 1e5)} bar · ${f(v.brakes.discT[i])} °C${v.brakes.absActive[i] ? ' · ABS' : ''}`;
     L.push(
-      { title: 'Servofrein', tabs: ['freins'], zoom: [-120, 24, 1.1], at: v3(0.56, 0.12, -0.4), value: (v) => `vide ${f(v.brakes.vacuum * 100)} %` },
-      { title: 'Maître-cylindre', tabs: ['freins'], zoom: [-100, 26, 0.8], at: v3(0.7, 0.05, -0.4), value: (v) => `${f(v.brakes.mcPressure / 1e5)} bar` },
+      { title: 'Servofrein', tabs: ['freins'], zoom: [-120, 24, 1.1], at: v3(0.56, 0.2, PEDAL.brakeZ), value: (v) => `vide ${f(v.brakes.vacuum * 100)} %` },
+      { title: 'Maître-cylindre', tabs: ['freins'], zoom: [-100, 26, 0.8], at: v3(0.7, 0.12, PEDAL.brakeZ), value: (v) => `${f(v.brakes.mcPressure / 1e5)} bar` },
       { title: 'Bloc ABS', tabs: ['freins'], zoom: [-60, 34, 1], at: p.abs, value: (v) => (v.brakes.absEnabled ? (v.brakes.absActive.some(Boolean) ? 'en action' : 'prêt') : 'coupé') },
       { title: 'Disque avant gauche', tabs: ['freins'], zoom: [-150, 24, 1.15], at: cor(0, 0.1), value: disc(0) },
       { title: 'Disque avant droit', tabs: ['freins'], zoom: [150, 24, 1.15], at: cor(1, 0.1), value: disc(1) },
@@ -958,6 +983,6 @@ export class Mechanics {
     );
     // pneus et châssis
     const names = ['Avant gauche', 'Avant droit', 'Arrière gauche', 'Arrière droit'];
-    names.forEach((title, i) => L.push({ title, tabs: ['chassis'], at: cor(i, 0.34), value: (v) => (v.tires[i].burst ? 'ÉCLATÉ' : `${f(v.corners[i].fn / 9.81)} kg · ${f(v.tires[i].surfC)} °C · ${f(v.tires[i].pressureBar, 1)} bar`) }));
+    names.forEach((title, i) => L.push({ title, tabs: ['chassis'], at: cor(i, 0.34), value: (v) => (v.corners[i].lost ? '⚠ roue arrachée' : v.tires[i].hole > 0 || v.tires[i].carcass < 1 ? `⚠ ${v.tires[i].condition} · ${f(v.tires[i].pressureBar, 1)} bar` : `${f(v.corners[i].fn / 9.81)} kg · ${f(v.tires[i].surfC)} °C · ${f(v.tires[i].pressureBar, 1)} bar`) }));
   }
 }

@@ -36,18 +36,20 @@ export function peakFriction(spec: TireSpec, fz: number, surface = 1): number {
 /**
  * Forces de pneu à partir des glissements (déjà filtrés par la longueur de relaxation).
  * kappa = glissement longitudinal ; slipTan = tan(dérive), positif quand le pneu doit pousser vers la droite.
+ * `soft` > 1 : pneu sous-gonflé, il doit glisser davantage pour donner la même force.
  * La force résultante est portée par le vecteur de glissement : l'ellipse de friction est respectée par construction.
  */
-export function tireForces(spec: TireSpec, fz: number, kappa: number, slipTan: number, surface = 1): TireForces {
+export function tireForces(spec: TireSpec, fz: number, kappa: number, slipTan: number, surface = 1, soft = 1): TireForces {
   if (fz <= 0) return { fx: 0, fy: 0, sigma: 0, slopeX: 0 };
-  const sx = kappa / spec.kappaPeak;
-  const sy = slipTan / Math.tan(spec.alphaPeak);
+  const kp = spec.kappaPeak * soft;
+  const sx = kappa / kp;
+  const sy = slipTan / (Math.tan(spec.alphaPeak) * soft);
   const sigma = Math.hypot(sx, sy);
   const mu = peakFriction(spec, fz, surface);
-  if (sigma < 1e-6) return { fx: 0, fy: 0, sigma: 0, slopeX: (mu * fz * TIRE_B * TIRE_C) / spec.kappaPeak };
+  if (sigma < 1e-6) return { fx: 0, fy: 0, sigma: 0, slopeX: (mu * fz * TIRE_B * TIRE_C) / kp };
   const f = mu * fz * adhesionCurve(sigma);
   const cx = sx / sigma;
-  const slope = Math.max(0, mu * fz * adhesionSlope(sigma)) / spec.kappaPeak;
+  const slope = Math.max(0, mu * fz * adhesionSlope(sigma)) / kp;
   return { fx: f * cx, fy: (f * sy) / sigma, sigma, slopeX: slope * cx * cx };
 }
 

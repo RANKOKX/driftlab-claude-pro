@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import type { PhysicsWorld, Prop } from '../sim/world';
+import type { MovingProp, PhysicsWorld } from '../sim/world';
 import type { Vehicle } from '../sim/vehicle';
+import { PAD } from '../city/layout';
+import { daylight } from '../city/materials';
 import { groundTexture } from './materials';
 
 const SHADOW_HALF = 11;
 export const SUN_DIR = new THREE.Vector3(Math.cos(0.66) * Math.cos(2.4), Math.sin(0.66), Math.cos(0.66) * Math.sin(2.4)).normalize();
+
+const clampFog = (d: number): number => Math.min(0.0024, Math.max(0.00028, 0.62 / d - 0.00004));
 
 /** Aire d'essai de choc : bloc de béton et poteau d'acier (positions au sol, m). */
 export const CRASH_SITE = { wall: { x: 62, z: -42 }, pole: { x: 62, z: -62 } };
@@ -21,12 +25,15 @@ export class GameScene {
   private readonly sky: Sky;
   private readonly ground: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
   private readonly hemi = new THREE.HemisphereLight(0xcfe3ff, 0x6b6e72, 0.35);
+  private readonly nightSky: THREE.Mesh;
+  /** Le lampadaire le plus proche éclaire la voiture. */
+  readonly street = new THREE.PointLight(0xffb765, 0, 24, 1.6);
   private readonly beams: THREE.SpotLight[] = [];
   private studio = false;
   /** Mur et poteau d'essai : translucides dans la vue technique, pour voir la structure s'écraser contre eux. */
   private readonly site: THREE.MeshStandardMaterial[] = [];
   night = false;
-  private readonly dynamicProps: { prop: Prop; mesh: THREE.Mesh }[] = [];
+  private readonly dynamicProps: { prop: MovingProp; mesh: THREE.Mesh }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     const r = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -51,6 +58,27 @@ export class GameScene {
     u['sunPosition'].value.copy(SUN_DIR);
     this.scene.add(sky);
     this.sky = sky;
+    // nuit : ciel profond, étoiles, et la lueur de la ville sur l'horizon
+    this.nightSky = new THREE.Mesh(
+      new THREE.SphereGeometry(7000, 32, 20),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); vec4 p = projectionMatrix * mat4(mat3(modelViewMatrix)) * vec4(position, 1.0); gl_Position = p.xyww; }',
+        fragmentShader: `varying vec3 vP;
+          float h(vec3 p){ p = fract(p * 0.3183 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+          void main(){ vec3 d = normalize(vP); float y = max(d.y, 0.0);
+            vec3 c = mix(vec3(0.055, 0.045, 0.062), vec3(0.006, 0.010, 0.026), pow(y, 0.38));
+            c += vec3(0.075, 0.042, 0.018) * exp(-y * 9.0);
+            vec3 q = floor(d * 210.0); float s = h(q); c += step(0.9972, s) * smoothstep(0.05, 0.35, y) * vec3(0.55, 0.6, 0.7) * fract(s * 811.0);
+            gl_FragColor = vec4(c, 1.0); }`,
+      }),
+    );
+    this.nightSky.frustumCulled = false;
+    this.nightSky.renderOrder = -10;
+    this.nightSky.visible = false;
+    this.scene.add(this.nightSky, this.street);
     this.scene.fog = new THREE.FogExp2(0xb7c8dc, 0.00042);
 
     // éclairage d'environnement : dôme dégradé (ciel / horizon / sol) + disque solaire, filtré pour les reflets PBR
@@ -96,30 +124,20 @@ export class GameScene {
     this.scene.add(this.sun, this.sun.target, this.lamp, this.lamp.target);
     this.scene.add(this.hemi);
 
-    // sol : béton gris clair, quadrillage de 1 m, joints de 10 m
+    // sol de l'aire d'essai : béton gris clair, quadrillage de 1 m, joints de 10 m
     const gt = groundTexture();
-    const size = 12000;
-    gt.map.repeat.set(size / 10, size / 10);
-    gt.normalMap.repeat.set(size / 10, size / 10);
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshStandardMaterial({ map: gt.map, normalMap: gt.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.93, metalness: 0 }));
+    const [w, d] = [PAD.x1 - PAD.x0, PAD.z1 - PAD.z0];
+    gt.map.repeat.set(w / 10, d / 10);
+    gt.normalMap.repeat.set(w / 10, d / 10);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ map: gt.map, normalMap: gt.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.93, metalness: 0 }));
+    ground.material.onBeforeCompile = (sh) => daylight(sh, '0.52');
+    ground.material.customProgramCacheKey = () => 'aire';
     ground.rotation.x = -Math.PI / 2;
+    ground.position.set((PAD.x0 + PAD.x1) / 2, 0, (PAD.z0 + PAD.z1) / 2);
     ground.receiveShadow = true;
     this.scene.add(ground);
     this.ground = ground;
     gt.map.anisotropy = gt.normalMap.anisotropy = r.capabilities.getMaxAnisotropy();
-
-    // repères visuels pour le sens de la vitesse : mâts tous les 150 m (sans collision)
-    const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.12, 8, 10), new THREE.MeshStandardMaterial({ color: 0xe0562a, roughness: 0.6 }), 15 * 15);
-    this.poles = pole;
-    const m = new THREE.Matrix4();
-    let k = 0;
-    for (let i = -7; i <= 7; i++)
-      for (let j = -7; j <= 7; j++) {
-        if (i === 0 && j === 0) m.setPosition(0, -100, 0);
-        else m.setPosition(i * 150, 4, j * 150);
-        pole.setMatrixAt(k++, m);
-      }
-    this.scene.add(pole);
 
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
@@ -128,12 +146,33 @@ export class GameScene {
     });
   }
 
-  private poles!: THREE.InstancedMesh;
-
   /** Vue technique : sol assombri façon atelier, pour que les pièces ressortent. */
   setStudio(on: boolean): void {
     this.studio = on;
     this.light();
+  }
+
+  /** Brume : d'autant plus dense que la distance d'affichage est courte, pour que rien n'apparaisse d'un coup. */
+  haze(distance: number): void {
+    this.far = distance;
+    this.light();
+  }
+  private far = 1400;
+
+  /** Netteté de l'image : part de la définition de l'écran. */
+  setSharpness(k: number): void {
+    const r = Math.min(window.devicePixelRatio || 1, 2) * k;
+    if (Math.abs(r - this.renderer.getPixelRatio()) > 0.01) this.renderer.setPixelRatio(r);
+  }
+
+  /** Ombres : 0 sans, 1 simples, 2 nettes, 3 très nettes. */
+  setShadows(level: 0 | 1 | 2 | 3): void {
+    this.sun.castShadow = level > 0;
+    const n = [1024, 1536, 3072, 4096][level];
+    if (this.sun.shadow.mapSize.x === n) return;
+    this.sun.shadow.mapSize.set(n, n);
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
   }
 
   setNight(on: boolean): void {
@@ -148,21 +187,23 @@ export class GameScene {
     this.ground.material.color.setHex(on ? 0x5b6470 : 0xffffff);
     this.lamp.intensity = on ? 1.5 : 0;
     this.sky.visible = !on && !dark;
+    this.nightSky.visible = dark;
     for (const m of this.site) {
+      if (m.transparent === on) continue; // changer ce réglage oblige à recompiler la matière
       m.transparent = on;
       m.opacity = on ? 0.2 : 1;
       m.depthWrite = !on;
       m.needsUpdate = true;
     }
-    const back = on ? 0x232a34 : 0x04060b;
+    const back = on ? 0x232a34 : 0x171520;
     this.scene.background = on || dark ? new THREE.Color(back) : null;
     const fog = this.scene.fog as THREE.FogExp2;
     fog.color.setHex(on || dark ? back : 0xb7c8dc);
-    fog.density = on ? 0.012 : dark ? 0.006 : 0.00042;
-    this.sun.intensity = dark ? 0.1 : 3.1;
+    fog.density = on ? 0.012 : dark ? Math.max(0.0008, 1.1 / this.far) : clampFog(this.far);
+    this.sun.intensity = dark ? 0.16 : 3.1;
     this.sun.color.setHex(dark ? 0x9db8ff : 0xfff1dd);
-    this.hemi.intensity = dark ? 0.05 : 0.35;
-    this.scene.environmentIntensity = dark ? 0.05 : 1;
+    this.hemi.intensity = dark ? 0.12 : 0.35;
+    this.scene.environmentIntensity = dark ? 0.1 : 1;
     this.renderer.toneMappingExposure = dark ? 1.15 : 0.72;
   }
 
@@ -265,11 +306,26 @@ export class GameScene {
       this.scene.add(p);
     };
     addPole(pole.x, pole.z, 0.127, 3.2, poleMat);
+    // herse de police : pointes creuses qui percent les pneus (section d'une pointe : 7 mm²)
+    const herse = { x: 0, z: 40, hx: 0.22, hz: 3.2 };
+    physics.spikes.push({ ...herse, y: 0.05, mm2: 7 });
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(herse.hx * 2, 0.02, herse.hz * 2), new THREE.MeshStandardMaterial({ color: 0x1d2024, roughness: 0.8 }));
+    strip.position.set(herse.x, 0.01, herse.z);
+    strip.receiveShadow = true;
+    const n = 3 * 32;
+    const nails = new THREE.InstancedMesh(new THREE.ConeGeometry(0.006, 0.055, 7).translate(0, 0.045, 0), new THREE.MeshStandardMaterial({ color: 0xd6dade, roughness: 0.25, metalness: 0.7 }), n);
+    const nm = new THREE.Matrix4();
+    for (let i = 0; i < n; i++) nails.setMatrixAt(i, nm.setPosition(herse.x - 0.13 + (i % 3) * 0.13, 0, herse.z - herse.hz + 0.1 + Math.floor(i / 3) * 0.2));
+    nails.castShadow = true;
+    for (const z of [-1, 1]) {
+      const end = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.16), new THREE.MeshStandardMaterial({ color: 0xe0b030, roughness: 0.6 }));
+      end.position.set(herse.x, 0.06, herse.z + z * (herse.hz + 0.09));
+      this.scene.add(end);
+    }
+    this.scene.add(strip, nails);
     // bordure de trottoir et bornes
     addStatic([20, 0.07, -26], [14, 0.07, 1.4], 0, new THREE.MeshStandardMaterial({ color: 0xc4c7ca, roughness: 0.9 }));
     for (let i = 0; i < 4; i++) addPole(10 + i * 6, -25.4, 0.08, 1, new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.4 }));
-    // les mâts orange sont de vrais obstacles
-    for (let i = -7; i <= 7; i++) for (let j = -7; j <= 7; j++) if (i || j) physics.addStaticPole(i * 150, j * 150, 0.12, 8);
     // mur de caisses
     for (let row = 0; row < 4; row++)
       for (let col = 0; col < 6 - row; col++) {

@@ -27,6 +27,7 @@ export class CameraRig {
   shake = 0;
   private readonly orbit: OrbitControls;
   private yaw = 0;
+  private near = 1;
   private readonly pos = new THREE.Vector3();
   private readonly look = new THREE.Vector3();
   private headYaw = 0;
@@ -45,6 +46,10 @@ export class CameraRig {
   private readonly t1 = new THREE.Vector3();
   private readonly t2 = new THREE.Vector3();
   private readonly fix = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+
+  /** Hauteur du sol, et longueur libre dans une direction : la caméra ne passe ni sous terre ni dans un immeuble. */
+  floor: (x: number, z: number) => number = () => 0;
+  room: (from: THREE.Vector3, dir: THREE.Vector3, max: number) => number = (_f, _d, max) => max;
 
   constructor(private readonly camera: THREE.PerspectiveCamera, dom: HTMLElement, private readonly controls: Controls) {
     this.orbit = new OrbitControls(camera, dom);
@@ -147,13 +152,21 @@ export class CameraRig {
       if (!this.initialised) this.yaw = target;
       this.yaw += angleDiff(target, this.yaw) * (1 - Math.exp(-3.4 * dt));
       const dist = 5.9 + speed * 0.025;
-      const desired = this.t2.set(carPos.x - Math.cos(this.yaw) * dist, Math.max(carPos.y + 1.75, 0.6), carPos.z + Math.sin(this.yaw) * dist);
+      const desired = this.t2.set(carPos.x - Math.cos(this.yaw) * dist, carPos.y + 1.75, carPos.z + Math.sin(this.yaw) * dist);
+      desired.y = Math.max(desired.y, this.floor(desired.x, desired.z) + 0.6);
       if (!this.initialised) {
         this.pos.copy(desired);
         this.initialised = true;
       } else this.pos.lerp(desired, 1 - Math.exp(-9 * dt));
       this.look.set(carPos.x + Math.cos(this.yaw) * 2.5, carPos.y + 0.55, carPos.z - Math.sin(this.yaw) * 2.5);
       cam.position.copy(this.pos);
+      // un mur entre la voiture et la caméra : on se rapproche
+      const from = this.t1.set(carPos.x, carPos.y + 0.95, carPos.z);
+      const dir = this.t2.subVectors(this.pos, from);
+      const len = dir.length();
+      const free = this.room(from, dir.divideScalar(len || 1), len + 0.3) - 0.3;
+      this.near += (Math.min(1, Math.max(free, 1.4) / (len || 1)) - this.near) * (free < len * this.near ? 1 : 1 - Math.exp(-3 * dt));
+      cam.position.copy(from).addScaledVector(dir, len * this.near);
       cam.lookAt(this.look);
     } else if (this.mode === 1) {
       cam.fov = 78;
@@ -195,7 +208,7 @@ export class CameraRig {
       const up = this.t2.set(0, 1, 0);
       const target = this.look.copy(s.t).applyAxisAngle(up, this.techYaw).add(carPos);
       this.pos.set(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)).applyAxisAngle(up, this.techYaw).multiplyScalar(s.dist).add(target);
-      this.pos.y = Math.max(this.pos.y, 0.06);
+      this.pos.y = Math.max(this.pos.y, Math.min(this.floor(this.pos.x, this.pos.z), carPos.y) + 0.06);
       cam.position.copy(this.pos);
       cam.lookAt(target);
       const w = window.innerWidth;
@@ -217,7 +230,7 @@ export class CameraRig {
         if (k.isDown('e')) cam.position.y += v;
         if (k.isDown('f')) cam.position.y -= v;
       }
-      cam.position.y = Math.max(cam.position.y, 0.15);
+      cam.position.y = Math.max(cam.position.y, this.floor(cam.position.x, cam.position.z) + 0.15);
     }
     if (this.shake > 0.002) {
       cam.position.x += (Math.random() - 0.5) * this.shake;

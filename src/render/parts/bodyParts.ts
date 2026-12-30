@@ -361,50 +361,15 @@ function compact(g: THREE.BufferGeometry): THREE.BufferGeometry {
   return n;
 }
 
-export const EYE = v3(-0.18, 0.37, -0.36);
-
 export interface CabinParts {
-  dash: THREE.BufferGeometry;
-  trim: THREE.BufferGeometry;
   floor: THREE.BufferGeometry;
   seatCushion: THREE.BufferGeometry;
   seatBack: THREE.BufferGeometry;
-  steeringWheel: THREE.BufferGeometry;
-  steeringHub: THREE.BufferGeometry;
-  column: THREE.BufferGeometry;
-  pedalPad: THREE.BufferGeometry;
-  pedalArm: THREE.BufferGeometry;
-  leverShaft: THREE.BufferGeometry;
-  leverKnob: THREE.BufferGeometry;
   mirror: THREE.BufferGeometry;
 }
 
-export const STEERING = { hub: v3(0.2, 0.135, -0.36), normal: v3(-Math.cos(0.4), Math.sin(0.4), 0).normalize() };
-export const PEDALS = { x: 0.43, y: -0.19, clutchZ: -0.47, brakeZ: -0.38, throttleZ: -0.27 };
-export const LEVER = v3(-0.02, -0.14, 0);
-
+/** Sièges, plancher et rétroviseur de secours, quand aucun modèle 3D ne fournit d'habitacle. Les commandes sont dans `cockpit.ts`. */
 export function buildCabin(): CabinParts {
-  // planche de bord : profil latéral extrudé sur la largeur, avec casquette d'instrumentation
-  const prof = new THREE.Shape([
-    new THREE.Vector2(0.58, -0.04),
-    new THREE.Vector2(0.58, 0.27),
-    new THREE.Vector2(0.44, 0.31),
-    new THREE.Vector2(0.3, 0.3),
-    new THREE.Vector2(0.18, 0.2),
-    new THREE.Vector2(0.15, 0.0),
-    new THREE.Vector2(0.28, -0.1),
-    new THREE.Vector2(0.5, -0.3),
-    new THREE.Vector2(0.6, -0.3),
-  ]);
-  const dashBody = new THREE.ExtrudeGeometry(prof, { depth: 1.5, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.012, bevelSegments: 3, curveSegments: 6 });
-  dashBody.translate(0, 0, -0.75);
-  const dash = merge([dashBody, roundedBox(0.2, 0.1, 0.46, 0.03).translate(0.26, 0.285, -0.36)]);
-  const trim = merge([
-    roundedBox(0.04, 0.06, 0.12, 0.012).translate(0.17, 0.17, 0.18),
-    roundedBox(0.04, 0.06, 0.12, 0.012).translate(0.17, 0.17, 0.05),
-    roundedBox(0.14, 0.03, 0.2, 0.012).translate(0.12, -0.02, 0.1),
-    cyl(0.055, 0.02, 'x', 24).translate(0.17, 0.2, -0.0),
-  ]);
   const floor = merge([box(2.1, 0.03, 1.6, -0.55, -0.315, 0), roundedBox(1.95, 0.2, 0.3, 0.05).translate(-0.45, -0.22, 0), box(0.02, 0.5, 1.5, -1.58, -0.05, 0)]);
   // sièges : assise et dossier à bourrelets
   const seatCushion = merge([roundedBox(0.52, 0.11, 0.5, 0.04).translate(0, 0, 0), roundedBox(0.4, 0.07, 0.08, 0.025).translate(0.0, 0.07, 0.21), roundedBox(0.4, 0.07, 0.08, 0.025).translate(0.0, 0.07, -0.21), cyl(0.03, 0.4, 'z', 12).translate(0.2, -0.07, 0)]);
@@ -416,38 +381,6 @@ export function buildCabin(): CabinParts {
     cyl(0.012, 0.16, 'y', 8).translate(0, 0.62, 0.07),
     cyl(0.012, 0.16, 'y', 8).translate(0, 0.62, -0.07),
   ]);
-  // volant : jante, trois branches, moyeu (axe Z local)
-  const rim = new THREE.TorusGeometry(0.18, 0.0155, 14, 56);
-  const flat = new THREE.TorusGeometry(0.18, 0.0155, 14, 40, Math.PI).rotateZ(0);
-  void flat;
-  const spokes = merge([
-    tubeBetween(v3(0, 0, 0), v3(0.17, 0, 0), 0.012, 8),
-    tubeBetween(v3(0, 0, 0), v3(-0.085, -0.147, 0), 0.012, 8),
-    tubeBetween(v3(0, 0, 0), v3(-0.085, 0.147, 0), 0.012, 8),
-    tubeBetween(v3(0, 0, 0), v3(-0.17, 0, 0), 0.01, 8),
-  ]);
-  const steeringWheel = merge([rim, spokes]);
-  const steeringHub = merge([cyl(0.04, 0.03, 'z', 20).translate(0, 0, 0.0), sphere(0.03, 0, 0, 0.012, 14)]);
-  const column = tubeBetween(STEERING.hub.clone().addScaledVector(STEERING.normal, -0.04), v3(0.5, 0.0, -0.36), 0.03, 12);
-  const pedalPad = roundedBox(0.02, 0.1, 0.07, 0.008);
-  const pedalArm = tubeBetween(v3(0, 0, 0), v3(0, 0.22, 0), 0.007, 6).translate(0, 0.0, 0);
-  const leverShaft = tubeBetween(v3(0, 0, 0), v3(0, 0.15, 0), 0.008, 8);
-  const leverKnob = merge([sphere(0.026, 0, 0.165, 0, 14), cyl(0.012, 0.03, 'y', 10).translate(0, 0.14, 0)]);
   const mirror = roundedBox(0.03, 0.05, 0.2, 0.012);
-  return {
-    dash: setUV(dash, 3),
-    trim: setUV(trim, 5),
-    floor: setUV(floor, 3),
-    seatCushion: setUV(seatCushion, 4),
-    seatBack: setUV(seatBack, 4),
-    steeringWheel: setUV(steeringWheel, 5),
-    steeringHub: setUV(steeringHub, 5),
-    column: setUV(column, 5),
-    pedalPad: setUV(pedalPad, 5),
-    pedalArm: setUV(pedalArm, 5),
-    leverShaft: setUV(leverShaft, 5),
-    leverKnob: setUV(leverKnob, 5),
-    mirror: setUV(mirror, 5),
-  };
+  return { floor: setUV(floor, 3), seatCushion: setUV(seatCushion, 4), seatBack: setUV(seatBack, 4), mirror: setUV(mirror, 5) };
 }
-

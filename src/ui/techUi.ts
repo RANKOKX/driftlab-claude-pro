@@ -16,6 +16,7 @@ export const SHOTS: Record<System, TechShot> = {
   carrosserie: { target: [0, 0.02, 0], az: 52, el: 27, dist: 6.4 },
   freins: { target: [0.75, -0.12, 0.1], az: 38, el: 34, dist: 3.9 },
   transmission: { target: [0.42, -0.24, 0], az: 98, el: 24, dist: 1.9 },
+  direction: { target: [0.72, -0.05, -0.2], az: -48, el: 36, dist: 3.3 },
   chassis: { target: [0, -0.2, 0], az: 40, el: 32, dist: 6.4 },
 };
 
@@ -28,6 +29,8 @@ export interface TechActions extends PanelActions {
   ignition: () => void;
   /** Rapproche la caméra d'une pièce (null : cadrage du système). */
   zoom: (s: TechShot) => void;
+  /** Ouvre le menu de réglages. */
+  menu: () => void;
 }
 
 interface Tag {
@@ -90,7 +93,10 @@ export class TechUi {
     this.panel.actions = act;
     const right = document.createElement('div');
     right.id = 'techright';
-    right.append(this.start, this.rate, this.toggle);
+    const gear = document.createElement('button');
+    gear.id = 'menubtn';
+    btn(gear, 'Réglages', () => act.menu());
+    right.append(this.start, this.rate, gear, this.toggle);
     this.note.id = 'technote';
     this.layer.id = 'taglayer';
     this.layer.append(this.svg as unknown as Node);

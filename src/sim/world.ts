@@ -1,27 +1,80 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Vector3, type Quaternion } from 'three';
 import type { RayHit } from './corner';
+import type { Surface } from './surfaces';
 
 export const PHYSICS_DT = 1 / 240;
 
+type V3 = { x: number; y: number; z: number };
+type Q4 = { x: number; y: number; z: number; w: number };
+
 export interface Prop {
-  body: RAPIER.RigidBody;
+  /** Corps mobile ; `null` pour un obstacle fixe (seulement un collider, bien plus léger). */
+  body: RAPIER.RigidBody | null;
   half: [number, number, number];
   dynamic: boolean;
   /** Poteau : cylindre vertical de ce rayon (sinon boîte). */
   radius?: number;
+  /** Position et orientation d'un obstacle fixe. */
+  pos: V3;
+  rot: Q4;
+  /** Poteau ou mobilier qui cède : effort (N) à partir duquel il se descelle. */
+  breaks?: number;
+  /** Rang dans une série instanciée du décor (mobilier, voitures garées). */
+  tag?: { kind: string; index: number };
+  collider?: RAPIER.Collider;
+  /** Impulsion (N·s) reçue de la tôle de la voiture depuis la dernière lecture : sert à froisser la carrosserie d'en face. */
+  struck?: number;
+  /** Fabrique le collider d'un obstacle fixe, au moment où la voiture approche. */
+  make?: () => RAPIER.Collider;
 }
 
-/** Enveloppe de Rapier : gravité, sol plat immense, obstacles, requêtes de rayon pour les suspensions. */
+export type MovingProp = Prop & { body: RAPIER.RigidBody };
+
+/** Relief naturel : le reste (trottoirs, ponts, bâtiments) est fait de boîtes. */
+export interface Terrain {
+  height(x: number, z: number): number;
+  normal(x: number, z: number, out: Vector3): Vector3;
+  surface(x: number, z: number): Surface;
+  /** Dénivelé autour d'un point (m, à 2,5 m près) : 0 sur le plat, où la caisse ne peut pas toucher le sol. */
+  relief(x: number, z: number): number;
+}
+
+export const FLAT: Terrain = {
+  height: () => 0,
+  normal: (_x, _z, out) => out.set(0, 1, 0),
+  surface: () => 'asphalte',
+  relief: () => 0,
+};
+
+const CELL = 24; // m, case de la grille des obstacles fixes
+/** Obstacles fixes présents dans Rapier : à moins de `LIVE` mètres du point suivi, retirés au-delà de `DEAD`. */
+const LIVE = 70;
+const DEAD = 105;
+const IDENT: Q4 = { x: 0, y: 0, z: 0, w: 1 };
+
+/** Enveloppe de Rapier : gravité, sol, obstacles, requêtes de rayon pour les suspensions. */
 export class PhysicsWorld {
   readonly world: RAPIER.World;
+  /** Tous les obstacles (la ville en compte des milliers : passer par `near` pour les chocs). */
   readonly props: Prop[] = [];
   readonly debris: RAPIER.RigidBody[] = [];
+  terrain: Terrain = FLAT;
+  /** Clous et herses : zones (centre, demi-tailles, hauteur) et section percée par passage (mm²). */
+  readonly spikes: { x: number; z: number; y: number; hx: number; hz: number; mm2: number }[] = [];
+  private readonly moving: Prop[] = [];
+  private readonly grid = new Map<number, Prop[]>();
+  private readonly surfaces = new Map<number, Surface>();
+  private ground: RAPIER.Collider | null;
   private readonly ray: RAPIER.Ray;
-  private readonly hit: RayHit = { distance: 0, normal: new Vector3(0, 1, 0) };
+  private readonly hit: RayHit = { distance: 0, normal: new Vector3(0, 1, 0), surface: 'asphalte' };
   private excluded: RAPIER.RigidBody | undefined;
   private readonly queue = new RAPIER.EventQueue(true);
   private readonly chassisColliders = new Set<number>();
+  private stamp = 0;
+  private readonly live = new Set<Prop>();
+  private focus = { x: 0, z: 0 };
+  private readonly seen = new Map<Prop, number>();
   /** Somme des forces de contact (N) subies par le châssis pendant le dernier pas (hors contacts faibles). */
   impactForce = 0;
 
@@ -30,13 +83,42 @@ export class PhysicsWorld {
     return new PhysicsWorld();
   }
 
+  /** Monde neuf, sans attendre : à appeler après un premier `create`. */
+  static fresh(): PhysicsWorld {
+    return new PhysicsWorld();
+  }
+
+  /** Libère la mémoire du moteur physique (bancs d'essai jetables). */
+  dispose(): void {
+    this.queue.free();
+    this.world.free();
+  }
+
   private constructor() {
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.world.timestep = PHYSICS_DT;
     this.ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
     // sol : grand parallélépipède dont la face haute est à y = 0
-    const ground = this.world.createCollider(RAPIER.ColliderDesc.cuboid(6000, 1, 6000).setTranslation(0, -1, 0).setFriction(1.0));
-    void ground;
+    this.ground = this.world.createCollider(RAPIER.ColliderDesc.cuboid(6000, 1, 6000).setTranslation(0, -1, 0).setFriction(1.0));
+  }
+
+  /** Remplace la dalle plate par un relief ; les surfaces portantes (`addSlab`, `addMesh`) sont à déposer ensuite. */
+  setTerrain(t: Terrain): void {
+    this.terrain = t;
+    if (this.ground) this.world.removeCollider(this.ground, false);
+    this.ground = null;
+  }
+
+  /** Dalle portante (sol, tablier de pont) : une boîte sans déformation de tôle associée. `surface` vide : celle du relief à cet endroit. */
+  addSlab(center: V3, half: V3, surface?: Surface, rot: Q4 = IDENT): void {
+    const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setTranslation(center.x, center.y, center.z).setRotation(rot).setFriction(1));
+    if (surface) this.surfaces.set(c.handle, surface);
+  }
+
+  /** Maillage portant (collines, routes en pente). `surface` vide : celle du relief à cet endroit. */
+  addMesh(vertices: Float32Array, indices: Uint32Array, surface?: Surface): void {
+    const c = this.world.createCollider(RAPIER.ColliderDesc.trimesh(vertices, indices).setFriction(1));
+    if (surface) this.surfaces.set(c.handle, surface);
   }
 
   /** Déclare un collider du châssis : ses contacts forts sont remontés dans `impactForce`. */
@@ -50,21 +132,20 @@ export class PhysicsWorld {
    * Souffle d'une explosion : chaque corps dynamique reçoit une variation de vitesse qui décroît en (r0/r)^1,6, dirigée
    * à l'opposé du centre avec une composante vers le haut.
    */
-  addBlast(center: { x: number; y: number; z: number }, deltaV0: number, r0 = 3): number {
+  addBlast(center: V3, deltaV0: number, r0 = 3): number {
     let hit = 0;
-    for (const p of this.props) {
-      if (!p.dynamic) continue;
-      const t = p.body.translation();
+    for (const p of this.moving) {
+      const t = p.body!.translation();
       const dx = t.x - center.x;
       const dy = t.y - center.y + 1.2;
       const dz = t.z - center.z;
       const r = Math.hypot(dx, dy, dz);
       const dv = deltaV0 * Math.pow(r0 / Math.max(r, r0), 1.6);
       if (dv < 0.3) continue;
-      const m = p.body.mass();
+      const m = p.body!.mass();
       const k = (m * dv) / Math.max(r, 1e-6);
-      p.body.applyImpulse({ x: dx * k, y: dy * k, z: dz * k }, true);
-      p.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * dv * 0.3, y: (Math.random() - 0.5) * m * dv * 0.3, z: (Math.random() - 0.5) * m * dv * 0.3 }, true);
+      p.body!.applyImpulse({ x: dx * k, y: dy * k, z: dz * k }, true);
+      p.body!.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * dv * 0.3, y: (Math.random() - 0.5) * m * dv * 0.3, z: (Math.random() - 0.5) * m * dv * 0.3 }, true);
       hit++;
     }
     return hit;
@@ -75,45 +156,135 @@ export class PhysicsWorld {
     this.excluded = body;
   }
 
-  addStaticBox(center: [number, number, number], half: [number, number, number], rotation?: { x: number; y: number; z: number; w: number }): Prop {
-    const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(...center);
-    if (rotation) bodyDesc.setRotation(rotation);
-    const body = this.world.createRigidBody(bodyDesc);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(...half).setFriction(0.9), body);
-    const prop: Prop = { body, half, dynamic: false };
-    this.props.push(prop);
-    return prop;
+  private insert(p: Prop): Prop {
+    this.props.push(p);
+    if (p.dynamic) {
+      this.moving.push(p);
+      return p;
+    }
+    if (Math.hypot(p.pos.x - this.focus.x, p.pos.z - this.focus.z) < LIVE + Math.hypot(p.half[0], p.half[2])) this.wake(p);
+    const r = p.radius ?? Math.hypot(p.half[0], p.half[2]);
+    for (let i = Math.floor((p.pos.x - r) / CELL); i <= Math.floor((p.pos.x + r) / CELL); i++)
+      for (let j = Math.floor((p.pos.z - r) / CELL); j <= Math.floor((p.pos.z + r) / CELL); j++) {
+        const k = i * 100003 + j;
+        const cell = this.grid.get(k);
+        if (cell) cell.push(p);
+        else this.grid.set(k, [p]);
+      }
+    return p;
   }
 
-  addDynamicBox(center: [number, number, number], half: [number, number, number], mass: number): Prop {
-    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...center));
+  private wake(p: Prop): void {
+    if (p.collider || !p.make) return;
+    p.collider = p.make();
+    this.live.add(p);
+  }
+
+  /**
+   * Suit la voiture : une ville entière de colliders coûterait dix fois plus cher que la voiture elle-même, donc seuls les obstacles proches
+   * existent dans Rapier. Les chocs de la tôle, eux, passent par `near`, qui connaît toujours tout.
+   */
+  follow(x: number, z: number, force = false): void {
+    if (!force && Math.hypot(x - this.focus.x, z - this.focus.z) < 14) return;
+    this.focus = { x, z };
+    for (const p of this.near(x, z, LIVE)) if (!p.dynamic) this.wake(p);
+    for (const p of this.live) {
+      if (Math.hypot(p.pos.x - x, p.pos.z - z) < DEAD + Math.hypot(p.half[0], p.half[2])) continue;
+      this.world.removeCollider(p.collider!, false);
+      p.collider = undefined;
+      this.live.delete(p);
+    }
+  }
+
+  /** Obstacles à moins de `r` mètres (à peu près) d'un point : cases voisines pour les fixes, liste courte pour les mobiles. */
+  near(x: number, z: number, r: number, out: Prop[] = []): Prop[] {
+    out.length = 0;
+    const s = ++this.stamp;
+    for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++)
+      for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) {
+        const cell = this.grid.get(i * 100003 + j);
+        if (!cell) continue;
+        for (const p of cell) {
+          if (this.seen.get(p) === s) continue;
+          this.seen.set(p, s);
+          const q = p.radius ?? Math.hypot(p.half[0], p.half[2]);
+          if (Math.hypot(p.pos.x - x, p.pos.z - z) < r + q) out.push(p);
+        }
+      }
+    for (const p of this.moving) {
+      const t = p.body!.translation();
+      if (Math.hypot(t.x - x, t.z - z) < r + Math.hypot(...p.half)) out.push(p);
+    }
+    return out;
+  }
+
+  addStaticBox(center: [number, number, number], half: [number, number, number], rotation: Q4 = IDENT, surface: Surface = 'asphalte', friction = 0.9): Prop {
+    const make = (): RAPIER.Collider => {
+      const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(...half).setTranslation(...center).setRotation(rotation).setFriction(friction));
+      this.surfaces.set(c.handle, surface);
+      return c;
+    };
+    return this.insert({ body: null, half, dynamic: false, pos: { x: center[0], y: center[1], z: center[2] }, rot: rotation, make });
+  }
+
+  addDynamicBox(center: [number, number, number], half: [number, number, number], mass: number, rotation: Q4 = IDENT, asleep = false): MovingProp {
+    const desc = RAPIER.RigidBodyDesc.dynamic().setTranslation(...center).setRotation(rotation);
+    if (asleep) desc.setSleeping(true);
+    const body = this.world.createRigidBody(desc);
     const vol = 8 * half[0] * half[1] * half[2];
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(...half).setDensity(mass / vol).setFriction(0.7).setRestitution(0.1), body);
-    const prop: Prop = { body, half, dynamic: true };
-    this.props.push(prop);
-    return prop;
+    const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(...half).setDensity(mass / vol).setFriction(0.7).setRestitution(0.1), body);
+    return this.insert({ body, half, dynamic: true, pos: { x: center[0], y: center[1], z: center[2] }, rot: rotation, collider: c }) as MovingProp;
   }
 
-  /** Poteau fixe (cylindre vertical), pied au sol. */
-  addStaticPole(x: number, z: number, radius: number, height: number): Prop {
-    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x, height / 2, z));
-    this.world.createCollider(RAPIER.ColliderDesc.cylinder(height / 2, radius).setFriction(0.6), body);
-    const prop: Prop = { body, half: [radius, height / 2, radius], dynamic: false, radius };
-    this.props.push(prop);
-    return prop;
+  /** Poteau fixe (cylindre vertical). `breaks` : effort (N) qui le descelle ; `y` : hauteur du pied. */
+  addStaticPole(x: number, z: number, radius: number, height: number, breaks?: number, y = 0): Prop {
+    const make = (): RAPIER.Collider => {
+      const c = this.world.createCollider(RAPIER.ColliderDesc.cylinder(height / 2, radius).setTranslation(x, y + height / 2, z).setFriction(0.6));
+      this.surfaces.set(c.handle, 'metal');
+      return c;
+    };
+    return this.insert({ body: null, half: [radius, height / 2, radius], dynamic: false, radius, pos: { x, y: y + height / 2, z }, rot: IDENT, breaks, make });
   }
 
-  /** Pièce arrachée à la voiture : elle devient un corps libre, avec sa masse et la vitesse qu'elle avait. */
-  addDebris(pos: Vector3, quat: Quaternion, half: [number, number, number], offset: Vector3, mass: number, vel: Vector3, spin: Vector3): RAPIER.RigidBody {
+  /** Retire un obstacle fixe (poteau couché par un choc). */
+  removeStatic(p: Prop): void {
+    if (p.collider) this.world.removeCollider(p.collider, false);
+    p.collider = p.make = undefined;
+    this.live.delete(p);
+    for (const cell of this.grid.values()) {
+      const i = cell.indexOf(p);
+      if (i >= 0) cell.splice(i, 1);
+    }
+    const i = this.props.indexOf(p);
+    if (i >= 0) this.props.splice(i, 1);
+  }
+
+  /** Retire un objet mobile (rendormi loin de la voiture). */
+  removeDynamic(p: MovingProp): void {
+    const i = this.moving.indexOf(p);
+    if (i >= 0) this.moving.splice(i, 1);
+    const k = this.props.indexOf(p);
+    if (k >= 0) this.props.splice(k, 1);
+    this.world.removeRigidBody(p.body);
+  }
+
+  /** Pièce arrachée à la voiture : elle devient un corps libre, avec sa masse et la vitesse qu'elle avait. `round` : roue (cylindre d'axe Z). */
+  addDebris(pos: Vector3, quat: Quaternion, half: [number, number, number], offset: Vector3, mass: number, vel: Vector3, spin: Vector3, round = false): RAPIER.RigidBody {
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, pos.y, pos.z).setRotation(quat).setLinvel(vel.x, vel.y, vel.z).setAngvel(spin).setCcdEnabled(true),
     );
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(...half).setTranslation(offset.x, offset.y, offset.z).setDensity(mass / (8 * half[0] * half[1] * half[2])).setFriction(0.5).setRestitution(0.12),
-      body,
-    );
+    const desc = round ? RAPIER.ColliderDesc.cylinder(half[2], half[0]).setRotation({ x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 }) : RAPIER.ColliderDesc.cuboid(...half);
+    const vol = round ? 2 * half[2] * Math.PI * half[0] ** 2 : 8 * half[0] * half[1] * half[2];
+    this.world.createCollider(desc.setTranslation(offset.x, offset.y, offset.z).setDensity(mass / vol).setFriction(round ? 0.9 : 0.5).setRestitution(round ? 0.35 : 0.12), body);
     this.debris.push(body);
     return body;
+  }
+
+  removeDebris(b: RAPIER.RigidBody): void {
+    const i = this.debris.indexOf(b);
+    if (i < 0) return;
+    this.debris.splice(i, 1);
+    this.world.removeRigidBody(b);
   }
 
   clearDebris(): void {
@@ -132,7 +303,24 @@ export class PhysicsWorld {
     if (!h) return null;
     this.hit.distance = h.timeOfImpact;
     this.hit.normal.set(h.normal.x, h.normal.y, h.normal.z);
+    this.hit.surface = this.surfaces.get(h.collider.handle) ?? this.terrain.surface(origin.x, origin.z);
     return this.hit;
+  }
+
+  /** Hauteur de ce qui porte à la verticale d'un point (rue, pont, étage de parking). */
+  floorAt(x: number, y: number, z: number): number {
+    const from = new Vector3(x, y + 0.6, z);
+    const h = this.castRay(from, new Vector3(0, -1, 0), 40);
+    return h ? from.y - h.distance : this.terrain.height(x, z);
+  }
+
+  /** Longueur libre depuis un point, décor fixe seulement (pour la caméra). */
+  clearance(origin: Vector3, dir: Vector3, maxLen: number): number {
+    const r = this.ray;
+    Object.assign(r.origin, { x: origin.x, y: origin.y, z: origin.z });
+    Object.assign(r.dir, { x: dir.x, y: dir.y, z: dir.z });
+    const h = this.world.castRay(r, maxLen, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, undefined, undefined, this.excluded);
+    return h ? h.timeOfImpact : maxLen;
   }
 
   step(): void {

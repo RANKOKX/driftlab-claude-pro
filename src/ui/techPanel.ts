@@ -56,7 +56,7 @@ function bar(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: nu
   c.fill();
 }
 
-type SwitchId = 'plugs' | 'pump' | 'lights' | 'left' | 'right' | 'hazard' | 'windows' | 'night' | 'doorL' | 'doorR' | 'hood' | 'trunk' | 'wall' | 'pole' | 'parking' | 'repair';
+type SwitchId = 'audit' | 'tyre' | 'steerFuse' | 'horn' | 'plugs' | 'pump' | 'lights' | 'left' | 'right' | 'hazard' | 'windows' | 'night' | 'doorL' | 'doorR' | 'hood' | 'trunk' | 'wall' | 'pole' | 'parking' | 'repair';
 
 /** Actions qui dépassent la voiture (lumière du décor, essais de choc) : fournies par la boucle du jeu. */
 export interface PanelActions {
@@ -64,6 +64,10 @@ export interface PanelActions {
   isNight: () => boolean;
   crash: (kind: 'wall' | 'pole' | 'parking') => void;
   repair: () => void;
+  /** Essaie la voiture sur le banc et compare aux vraies. */
+  audit: () => void;
+  /** Ouvre la carte de la ville. */
+  map: () => void;
 }
 
 const history: number[] = [];
@@ -501,6 +505,98 @@ function drawDrive(c: CanvasRenderingContext2D, w: number, _h: number, v: Vehicl
   });
 }
 
+/** Train avant vu de dessus, dessiné aux vraies positions des rotules, puis les efforts qui se disputent la crémaillère. */
+function drawSteering(c: CanvasRenderingContext2D, w: number, _h: number, v: Vehicle): void {
+  const s = v.steering;
+  const k = (w - 6) / 2.06; // px par mètre
+  const cx = w / 2;
+  const cy = 108;
+  const X = (z: number): number => cx + z * k;
+  const Y = (x: number): number => cy - x * k;
+  const line = (a: [number, number], b: [number, number], width: number, color: string): void => {
+    c.strokeStyle = color;
+    c.lineWidth = width;
+    c.beginPath();
+    c.moveTo(X(a[0]), Y(a[1]));
+    c.lineTo(X(b[0]), Y(b[1]));
+    c.stroke();
+  };
+  c.lineCap = 'round';
+  for (const i of [0, 1] as const) {
+    const k2 = v.corners[i];
+    const link = i ? s.right : s.left;
+    const side = i ? 1 : -1;
+    const z = side * k2.pose.wheel[0];
+    c.save();
+    c.translate(X(z), Y(0));
+    c.rotate(-k2.steer);
+    c.fillStyle = k2.lost ? 'rgba(255,75,62,.25)' : 'rgba(255,255,255,.1)';
+    c.strokeStyle = k2.sigma > 1 && k2.slipSpeed > 1 ? '#ffb020' : INK;
+    c.lineWidth = 1.6;
+    c.beginPath();
+    c.roundRect(-0.15 * k, -0.35 * k, 0.3 * k, 0.7 * k, 7);
+    c.fill();
+    c.stroke();
+    c.restore();
+    label(c, `${fr(Math.abs((k2.steer * 180) / Math.PI), 1)}°`, i ? w : 0, 14, INK, 12.5, i ? 'right' : 'left', 600);
+    const o = link.outer(k2.pose.lowerBall[0], k2.pose.lowerBall[1], k2.pose.uprightAngle, link.phi);
+    const F = i ? s.rodR : -s.rodL;
+    const col = s.broken[i] ? RED : Math.abs(F) < 60 ? DIM : F > 0 ? BLUE : ORANGE;
+    const inner: [number, number] = [side * link.inner[2] - s.rack, link.inner[0]];
+    line([z, 0], [side * o[2], o[0]], 5, '#7d8794'); // bras de fusée
+    if (!s.broken[i]) line(inner, [side * o[2], o[0]], 3 + Math.min(Math.abs(F) / 700, 4), col);
+    c.fillStyle = INK;
+    for (const p of [inner, [side * o[2], o[0]] as [number, number]]) {
+      c.beginPath();
+      c.arc(X(p[0]), Y(p[1]), 3.2, 0, TAU);
+      c.fill();
+    }
+  }
+  const rx = s.left.inner[0];
+  const half = s.spec.innerHalf;
+  line([-half - s.rack, rx], [half - s.rack, rx], 5, '#c3cad3');
+  c.fillStyle = 'rgba(207,230,255,.2)';
+  c.fillRect(X(-0.29), Y(rx) - 7, 0.58 * k, 14);
+  c.fillStyle = '#46d08c';
+  c.beginPath();
+  c.arc(X(-0.2), Y(rx), 5, 0, TAU);
+  c.fill();
+  label(c, 'Vu de dessus, avant en haut', cx, 14, DIM, 11, 'center');
+  // équilibre de la crémaillère
+  const hand = s.columnTorque / s.spec.pinionRadius;
+  const tyres = s.rodL + s.rodR;
+  const list: [string, number, string][] = [
+    ['Tes mains, par la colonne', hand, AMBER],
+    ['Moteur d’assistance', s.assistForce, BLUE],
+    ['Les pneus qui résistent ou recentrent', tyres, GREEN],
+  ];
+  list.forEach(([name, F, col], i) => {
+    const y = 176 + i * 29;
+    label(c, name, 0, y, DIM, 11);
+    label(c, `${fr(Math.abs(F))} N${Math.abs(F) > 15 ? (F > 0 ? ' ◀' : ' ▶') : ''}`, w, y, INK, 11, 'right', 600);
+    const m = w / 2;
+    const L = (Math.min(Math.abs(F) / 7000, 1) * w) / 2;
+    c.fillStyle = 'rgba(255,255,255,.08)';
+    c.fillRect(0, y + 8, w, 6);
+    c.fillStyle = col;
+    c.fillRect(F > 0 ? m - L : m, y + 8, L, 6);
+  });
+}
+
+/** Le pneu le plus mal en point, en clair. */
+function worstTyre(v: Vehicle): string {
+  let k = -1;
+  let worst = 0;
+  v.tires.forEach((t, i) => {
+    const s = v.corners[i].lost ? 9 : ['bon', 'fuite', 'sous-gonflé', 'à plat', 'déchiré', 'jante nue'].indexOf(t.condition);
+    if (s > worst) {
+      worst = s;
+      k = i;
+    }
+  });
+  return k < 0 ? 'quatre pneus sains' : `${WHEELS[k].toLowerCase()} : ${v.corners[k].lost ? 'roue arrachée' : v.tires[k].condition}`;
+}
+
 function drawChassis(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle): void {
   // voiture vue de dessus, avant en haut : disque = charge, trait = force d'adhérence
   const cx = w / 2;
@@ -547,6 +643,7 @@ const PAGES: Record<System, Page> = {
     title: 'Vue d’ensemble',
     text: 'Clique sur une étiquette ou un onglet pour isoler un système. Tout ce qui bouge suit le calcul physique, même en roulant.',
     height: 0,
+    switches: ['audit'],
     draw: () => undefined,
     rows: (v) => [
       ['Moteur', v.engine.running ? `${fr(v.rpm)} tr/min` : 'arrêté'],
@@ -659,7 +756,7 @@ const PAGES: Record<System, Page> = {
         const p = v.panel(id);
         return [p.spec.label, p.detached ? 'arrachée' : p.jammed && p.latched ? 'coincée' : p.latched ? 'fermée' : `ouverte de ${fr((p.angle * 180) / Math.PI)}°`, p.detached ? 'bad' : p.jammed ? 'warn' : 'ok'];
       };
-      const bent = Math.max(...v.corners.map((c) => Math.abs(c.bent)));
+      const bent = Math.max(...v.corners.map((_, i) => Math.abs(v.wheelBent(i))));
       return [
         ['Vitesse au moment du choc', k.record.length ? `${fr(k.impactSpeed * 3.6)} km/h` : '—'],
         ['Énergie absorbée par la tôle', `${fr(k.absorbed / 1000, 1)} kJ`],
@@ -711,10 +808,33 @@ const PAGES: Record<System, Page> = {
       ];
     },
   },
+  direction: {
+    title: 'Direction et commandes',
+    text: 'Tourne avec Q et D : la colonne se vrille, le pignon pousse la crémaillère, les biellettes font pivoter les roues. Aucun angle n’est imposé aux roues, tout passe par ces pièces. Retire le fusible « direction » : le volant devient très lourd.',
+    height: 262,
+    switches: ['steerFuse', 'horn'],
+    draw: drawSteering,
+    rows: (v) => {
+      const s = v.steering;
+      const mean = 0.5 * (v.corners[0].steer + v.corners[1].steer);
+      const R = Math.abs(mean) > 0.012 ? v.spec.wheelbase / Math.tan(Math.abs(mean)) : 0;
+      return [
+        ['Volant', `${fr(Math.abs((s.wheel * 180) / Math.PI))}° sur ${fr((s.lock * 180) / Math.PI)}°`],
+        ['Effort des mains', `${fr(Math.abs(s.handTorque), 1)} N·m`],
+        ['Démultiplication', Math.abs(mean) > 0.012 ? `${fr(Math.abs(s.wheel / mean), 1)} tours pour 1` : '—'],
+        ['Rayon du virage', R > 0 && R < 400 ? `${fr(R, 1)} m` : 'tout droit'],
+        ['Assistance', s.amps > 0.3 ? `${fr(s.amps, 1)} A` : 'au repos', v.engine.ignition && v.harness.supply('direction', v.electrical.voltage) < 9 ? 'bad' : 'ok'],
+        ['Pédale de frein', `${fr(v.brakes.pedalTravel * 1000)} mm · ${fr(v.brakes.pedalForce)} N`],
+        ['Accélérateur', `${fr(v.throttleEff * 100)} % → papillon ${fr(v.engine.throttleAngle)}°`],
+        ['Biellettes', s.broken.some(Boolean) ? 'arrachée' : Math.max(...s.short) > 0.004 ? 'pliée' : 'droites', s.broken.some(Boolean) ? 'bad' : Math.max(...s.short) > 0.004 ? 'warn' : 'ok'],
+      ];
+    },
+  },
   chassis: {
     title: 'Pneus et châssis',
-    text: 'Flèche verte : poids sur la roue. Flèche orange : force d’adhérence. Couleur du pneu : bleu froid, vert idéal, rouge trop chaud.',
+    text: 'Flèche verte : poids sur la roue. Flèche orange : adhérence. Couleur du pneu : bleu froid, vert idéal, rouge trop chaud. Clique sur une roue pour la crever, reclique pour la remonter neuve.',
     height: 196,
+    switches: ['tyre'],
     draw: drawChassis,
     rows: (v) => {
       const T = v.tires;
@@ -726,6 +846,7 @@ const PAGES: Record<System, Page> = {
         ['Poids sur l’avant', `${fr((front / total) * 100)} %`],
         ['Pression avant G / D', `${press[0]} / ${press[1]} bar`],
         ['Pression arrière G / D', `${press[2]} / ${press[3]} bar`],
+        ['État', worstTyre(v), v.tires.some((t, i) => t.flat || v.corners[i].lost) ? 'bad' : v.tires.some((t) => t.hole > 0 || t.pressureBar < 1.7) ? 'warn' : 'ok'],
         ['Gomme la plus usée', `${fr(tread, 1)} mm sur ${TREAD_NEW_MM}`, low(tread, 3, 1.2)],
         ['Adhérence arrière', `${fr(Math.min(T[2].grip(), T[3].grip()) * 100)} %`, low(Math.min(T[2].grip(), T[3].grip()) * 100, 90, 75)],
         ['Énergie de glissement', `${fr(T.reduce((a, t) => a + t.slipPower, 0) / 1000)} kW`],
@@ -734,7 +855,7 @@ const PAGES: Record<System, Page> = {
   },
 };
 
-export const SYSTEM_TITLES: Record<System, string> = { ensemble: 'Ensemble', chaine: 'Essence → roues', moteur: 'Moteur', carburant: 'Carburant', electricite: 'Électricité', freins: 'Freins', transmission: 'Transmission', chassis: 'Pneus et châssis', refroidissement: 'Eau et huile', carrosserie: 'Carrosserie' };
+export const SYSTEM_TITLES: Record<System, string> = { ensemble: 'Ensemble', chaine: 'Essence → roues', moteur: 'Moteur', carburant: 'Carburant', electricite: 'Électricité', freins: 'Freins', transmission: 'Transmission', direction: 'Direction', chassis: 'Pneus et châssis', refroidissement: 'Eau et huile', carrosserie: 'Carrosserie' };
 
 /** Panneau de droite : explication courte, schéma vivant, valeurs réelles. */
 export class TechPanel {
@@ -782,7 +903,7 @@ export class TechPanel {
       const el = document.createElement('button');
       el.type = 'button';
       el.textContent = text;
-      if (kind !== 'plugs' && kind !== 'pump') el.className = on ? 'toggle' : 'go';
+      if (kind !== 'plugs' && kind !== 'pump' && kind !== 'tyre') el.className = on ? 'toggle' : 'go';
       el.addEventListener('click', () => {
         act();
         document.getElementById('c')?.focus();
@@ -794,6 +915,9 @@ export class TechPanel {
     const a = this.actions;
     v.engine.plugs.forEach((_, i) => mk('plugs', `Bougie ${i + 1}`, () => (v.engine.plugs[i] = !v.engine.plugs[i]), () => v.engine.plugs[i], i));
     mk('pump', 'Pompe', () => (v.pumpPlugged = !v.pumpPlugged), () => v.pumpPlugged);
+    v.tires.forEach((t, i) => mk('tyre', WHEELS[i], () => (t.hole > 0 || t.carcass < 1 || v.corners[i].lost ? v.fixWheel(i) : t.puncture(45)), () => t.hole === 0 && t.carcass === 1 && !v.corners[i].lost, i));
+    mk('steerFuse', 'Fusible de direction', () => h.replaceFuse('direction'), () => !h.get('direction').blown);
+    mk('horn', 'Klaxon', () => (v.hornTime = 0.6), () => h.get('klaxon').I > 0.1);
     mk('lights', 'Phares', () => (v.electrical.headlights = !v.electrical.headlights), () => v.electrical.headlights);
     mk('left', 'Clignotant gauche', () => ([h.leftOn, h.rightOn] = [!h.leftOn, false]), () => h.leftOn);
     mk('right', 'Clignotant droit', () => ([h.rightOn, h.leftOn] = [!h.rightOn, false]), () => h.rightOn);
@@ -807,6 +931,7 @@ export class TechPanel {
     }
     for (const [k, id] of [['doorL', 'porteG'], ['doorR', 'porteD'], ['hood', 'capot'], ['trunk', 'coffre']] as const) mk(k, v.panel(id).spec.label, () => v.panel(id).toggle(), () => v.panel(id).isOpen);
     if (a) mk('repair', 'Réparer', a.repair);
+    if (a) mk('audit', 'Contrôle technique : la voiture est-elle réaliste ?', a.audit);
   }
 
   private updateSwitches(v: Vehicle): void {
@@ -817,6 +942,7 @@ export class TechPanel {
       const on = s.on();
       s.el.setAttribute('aria-pressed', String(on));
       if (s.kind === 'plugs' || s.kind === 'pump') s.el.title = on ? 'Branchée : cliquer pour débrancher' : 'Débranchée : cliquer pour rebrancher';
+      if (s.kind === 'tyre') s.el.title = on ? 'Cliquer pour percer ce pneu' : 'Cliquer pour remonter une roue neuve';
     }
   }
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Vehicle } from '../sim/vehicle';
 import { clamp, smoothstep } from '../sim/math';
+import { SURFACES } from '../sim/surfaces';
 
 const MAX = 9000; // segments partagés entre les 4 roues : les plus anciens s'effacent
 const PATCH_LEN = 0.17; // longueur de l'aire de contact (m)
@@ -115,7 +116,7 @@ export class SkidMarks {
     if (dt <= 0) return;
     v.corners.forEach((c, i) => {
       const t = this.trails[i];
-      if (!c.inContact) {
+      if (!c.inContact || !SURFACES[c.surface].marks || v.tires[i].carcass < 0.2) {
         t.active = false;
         return;
       }

@@ -371,7 +371,7 @@ export function prepareModel(scene: THREE.Object3D, manifest: CarModelManifest, 
     let out = m;
     const std = m as THREE.MeshStandardMaterial;
     const ov = overrides.get(m.name.toLowerCase());
-    if (mats && ov) out = ov === 'paint' ? mats.paint.clone() : ov === 'carbon' ? mats.carbon : ov === 'chrome' ? mats.chrome : mats.trim;
+    if (mats && ov) out = Object.assign((ov === 'paint' ? mats.paint : ov === 'carbon' ? mats.carbon : ov === 'chrome' ? mats.chrome : mats.trim).clone(), { name: m.name });
     else if (mats && nameMatches(m.name, glassTokens, [])) out = mats.glass;
     else if (mats && manifest.paint !== 'model' && nameMatches(m.name, paintTokens, []) && !std.map) {
       const p = mats.paint.clone();

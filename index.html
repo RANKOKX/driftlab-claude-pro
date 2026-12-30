@@ -35,13 +35,13 @@
   #p-clutch { background:#6aa7ff; } #p-brake { background:#ff5a4d; } #p-throttle { background:#43d17a; }
   #top { position:fixed; left:20px; top:16px; right:20px; display:flex; justify-content:space-between; pointer-events:none; }
   #status { padding:7px 12px; color:var(--dim); font-size:13px; }
-  #msg { position:fixed; left:50%; top:16%; transform:translateX(-50%); font-size:18px; font-weight:600; text-shadow:0 2px 10px rgba(0,0,0,.6); pointer-events:none; text-align:center; max-width:80vw; }
+  #msg { position:fixed; left:50%; top:max(16%, 156px); transform:translateX(-50%); font-size:18px; font-weight:600; text-shadow:0 2px 10px rgba(0,0,0,.6); pointer-events:none; text-align:center; max-width:80vw; }
   #help { position:fixed; right:20px; top:60px; padding:14px 16px; max-width:400px; max-height:calc(100vh - 90px); overflow-y:auto; line-height:1.55; font-size:12.5px; }
   #help.hidden { display:none; }
   #help b { color:var(--accent); font-weight:600; }
   kbd { background:rgba(255,255,255,.14); border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:0 6px; font:12px ui-monospace, "SF Mono", Menlo, monospace; }
   #debug { display:none; position:fixed; right:20px; bottom:20px; max-height:calc(100vh - 40px); max-width:calc(100vw - 40px); overflow:hidden; padding:12px 14px; font:11px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre; pointer-events:none; }
-  #credit { display:none; position:fixed; left:50%; bottom:6px; transform:translateX(-50%); max-width:44vw; font-size:11px; color:rgba(238,242,247,.62); text-shadow:0 1px 4px rgba(0,0,0,.7); pointer-events:none; text-align:center; }
+  #credit { display:none; position:fixed; left:50%; bottom:6px; transform:translateX(-50%); max-width:min(64vw, 700px); font-size:11px; color:rgba(238,242,247,.62); text-shadow:0 1px 4px rgba(0,0,0,.7); pointer-events:none; text-align:center; }
   button { font:inherit; color:inherit; }
   #techbar { position:fixed; left:16px; top:14px; display:none; gap:4px; padding:4px; border-radius:12px; background:rgba(12,15,20,.78); border:1px solid var(--line); z-index:4; }
   body.tech #techbar { display:flex; }
@@ -83,7 +83,7 @@
   #techpanel dd.warn { color:#ffb020; } #techpanel dd.bad { color:#ff6a5e; }
   #technote { position:fixed; left:16px; top:70px; font-size:12.5px; color:#dfe6ef; padding:5px 10px; border-radius:8px; background:rgba(12,15,20,.7); pointer-events:none; z-index:2; }
   #taglayer { position:fixed; inset:0; pointer-events:none; z-index:2; overflow:hidden; display:none; }
-  body.tech #taglayer { display:block; }
+  body.tech:not(.nolabels) #taglayer { display:block; }
   #taglayer svg { position:absolute; inset:0; width:100%; height:100%; }
   #taglayer line { stroke:rgba(255,255,255,.55); stroke-width:1.2; }
   #taglayer circle { fill:var(--accent); stroke:#14181f; stroke-width:1.5; }
@@ -94,8 +94,66 @@
   #pip { position:fixed; right:16px; bottom:16px; width:380px; height:236px; padding:0; border:2px solid rgba(12,15,20,.85); border-radius:0; background:transparent; cursor:pointer; display:none; z-index:2; }
   #pip.on { display:block; }
   #pip span { position:absolute; left:0; right:0; bottom:0; padding:6px 10px; font-size:12px; text-align:left; background:rgba(12,15,20,.8); font-variant-numeric:tabular-nums; }
-  @media (max-width:1480px) { #techbar { flex-wrap:wrap; right:16px; top:66px; } #techpanel { top:158px; max-height:calc(100vh - 178px); width:290px; } #technote { top:116px; } body.tech #msg { top:152px; } #pip { width:280px; height:176px; } }
+  @media (max-width:1660px) { #techbar { flex-wrap:wrap; right:16px; top:66px; } #techpanel { top:158px; max-height:calc(100vh - 178px); width:290px; } #technote { top:116px; } body.tech #msg { top:152px; } #pip { width:280px; height:176px; } }
   @media (prefers-reduced-transparency: reduce) { .panel, #techbar, .tag { background:#0c0f14; } }
+  #settings { position:fixed; right:0; top:0; bottom:0; width:min(440px, 100vw); overflow-y:auto; padding:0 20px 20px; background:#0e1217; border-left:1px solid var(--line); z-index:8; transform:translateX(102%); visibility:hidden; transition:transform .22s ease, visibility .22s; }
+  #settings.on { transform:none; visibility:visible; }
+  #settings header { position:sticky; top:0; display:flex; justify-content:space-between; align-items:center; padding:16px 0 12px; background:#0e1217; z-index:1; }
+  #settings h2 { margin:0; font-size:21px; letter-spacing:-.01em; }
+  #settings h3 { margin:22px 0 6px; padding-top:14px; border-top:1px solid var(--line); font-size:14px; color:var(--accent); font-weight:650; }
+  #settings .row { display:flex; align-items:center; gap:12px; min-height:38px; font-size:14px; }
+  #settings .row > span { flex:1; }
+  #settings label.row { cursor:pointer; }
+  #settings input[type=range] { width:140px; accent-color:var(--accent); }
+  #settings input[type=checkbox] { width:20px; height:20px; accent-color:var(--accent); }
+  #settings output { width:62px; text-align:right; color:#c3cbd6; font-variant-numeric:tabular-nums; }
+  #settings .choice { display:flex; flex-wrap:wrap; gap:4px; justify-content:flex-end; }
+  #settings button { border:1px solid var(--line); background:rgba(255,255,255,.07); border-radius:8px; padding:6px 10px; font-size:13px; cursor:pointer; }
+  #settings button:hover { border-color:rgba(255,255,255,.4); }
+  #settings button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#14181f; font-weight:650; }
+  #settings button kbd { margin-left:8px; }
+  #settings .hint { margin:4px 0 8px; font-size:12.5px; line-height:1.45; color:var(--dim); }
+  #settings footer { display:flex; flex-wrap:wrap; gap:8px; margin-top:24px; }
+  @media (prefers-reduced-motion: reduce) { #settings { transition:none; } }
+  #audit { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); width:min(980px, calc(100vw - 32px)); max-height:min(86vh, 900px); overflow-y:auto; padding:0 24px 24px; background:#0e1217; border:1px solid var(--line); border-radius:14px; z-index:7; display:none; }
+  #audit.on { display:block; }
+  #audit header { position:sticky; top:0; display:flex; align-items:center; gap:8px; padding:18px 0 10px; background:#0e1217; }
+  #audit h2 { margin:0; flex:1; font-size:22px; letter-spacing:-.01em; }
+  #audit h3 { margin:20px 0 4px; font-size:14px; color:var(--accent); }
+  #audit button { border:1px solid var(--line); background:rgba(255,255,255,.07); border-radius:8px; padding:7px 12px; font-size:13px; cursor:pointer; }
+  #audit .intro { margin:0 0 12px; max-width:70ch; color:#c3cbd6; font-size:13.5px; }
+  #audit .track { height:5px; border-radius:3px; background:rgba(255,255,255,.1); overflow:hidden; }
+  #audit .track i { display:block; height:100%; width:0; background:var(--accent); }
+  #audit > p:not(.intro) { margin:8px 0 0; font-weight:600; }
+  #audit .item { display:grid; grid-template-columns:22px 1fr 1.15fr; gap:6px 14px; padding:9px 0; border-top:1px solid rgba(255,255,255,.08); font-size:14px; }
+  #audit .item small { display:block; margin-top:2px; color:var(--dim); font-size:12.5px; line-height:1.4; }
+  #audit .item b { font-weight:600; }
+  #audit .mark { color:#2fd07f; font-weight:700; } #audit .off .mark { color:#ffb020; }
+  @media (max-width:700px) { #audit .item { grid-template-columns:22px 1fr; } #audit .item > div:last-child { grid-column:2; } }
+  #seebar { position:fixed; left:50%; bottom:30px; transform:translateX(-50%); display:flex; align-items:center; gap:10px; padding:8px 14px; border-radius:12px; background:rgba(12,15,20,.72); border:1px solid var(--line); font-size:13px; z-index:3; }
+  #seebar input { width:190px; accent-color:var(--accent); cursor:pointer; }
+  #seebar output { min-width:46px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  body.tech #seebar { left:calc(50% + 40px); }
+  @media (max-width:1100px) { #seebar { bottom:158px; } #seebar input { width:120px; } }
+  #minimap { position:fixed; left:20px; bottom:184px; width:176px; height:176px; border-radius:50%; border:3px solid rgba(12,15,20,.8); cursor:pointer; display:none; z-index:2; }
+  #minimap.on { display:block; }
+  body.tech #minimap { display:none; }
+  @media (max-height:640px) { #minimap { width:128px; height:128px; bottom:166px; } }
+  #map { position:fixed; inset:24px; display:none; gap:20px; padding:20px; background:#0e1217; border:1px solid var(--line); border-radius:16px; z-index:9; }
+  #map.on { display:flex; }
+  #map .side { width:310px; flex:none; overflow-y:auto; }
+  #map header { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }
+  #map h2 { margin:0; font-size:21px; letter-spacing:-.01em; }
+  #map header button { border:1px solid var(--line); background:rgba(255,255,255,.07); border-radius:8px; padding:6px 10px; font-size:13px; cursor:pointer; white-space:nowrap; }
+  #map header kbd { margin-left:8px; }
+  #map .places { display:grid; gap:4px; }
+  #map .places button { display:block; width:100%; text-align:left; border:0; border-radius:9px; padding:8px 11px; background:rgba(255,255,255,.05); cursor:pointer; }
+  #map .places button:hover { background:var(--accent); color:#14181f; }
+  #map .places b { display:block; font-size:14.5px; font-weight:650; }
+  #map .places span { font-size:12.5px; opacity:.72; }
+  #map p { color:var(--dim); font-size:13px; line-height:1.45; }
+  #map > canvas { min-width:0; height:100%; max-width:calc(100% - 330px); aspect-ratio:1555/1771; border-radius:10px; cursor:crosshair; margin:0 auto; }
+  @media (max-width:760px) { #map { flex-direction:column; inset:8px; } #map .side { width:auto; flex:1; } #map > canvas { display:none; } }
   #loading { position:fixed; inset:0; display:grid; place-items:center; background:#10141a; z-index:10; text-align:center; transition:opacity .4s; }
   #loading.done { opacity:0; pointer-events:none; }
   #loading h1 { margin:0 0 8px; font-size:26px; letter-spacing:-.01em; }
@@ -114,10 +172,12 @@
 <div id="help" class="panel hidden">
   <b>Vue technique</b><br>
   <kbd>Entrée</kbd> vue technique ⇄ conduite · <kbd>7</kbd> <kbd>8</kbd> système précédent / suivant · <kbd>9</kbd> ralenti (×1, ×1/4, ×1/20)<br>
-  souris : glisser pour tourner autour, molette pour zoomer<br>
+  souris : glisser pour tourner autour, molette pour zoomer · curseur « Voir à travers » : la coupe avance dans la voiture, en conduite comme en vue technique<br>
+  <b>Ville et réglages</b><br>
+  2<sup>e</sup> touche à droite du <kbd>0</kbd>, bouton « Carte » ou clic sur la mini-carte : choisir où rouler · <kbd>R</kbd> revenir au dernier endroit choisi · <kbd>Échap</kbd> réglages (image, ombres, retours visuels, vitesse des pièces, son, manette)<br>
   <b>Conduite</b><br>
   <kbd>Z</kbd><kbd>Q</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>W</kbd><kbd>A</kbd> ou flèches · <kbd>Espace</kbd> frein à main<br>
-  <kbd>I</kbd> contact / démarreur · <kbd>R</kbd> réinitialiser<br>
+  <kbd>I</kbd> contact / démarreur · touche à gauche de <kbd>Maj droite</kbd> : klaxon<br>
   <b>Transmission</b><br>
   <kbd>T</kbd> automatique ⇄ manuel · manuel : <kbd>Maj</kbd> embrayage, <kbd>E</kbd>/<kbd>F</kbd> ou <kbd>1</kbd>–<kbd>6</kbd>, <kbd>N</kbd>, <kbd>V</kbd> marche arrière<br>
   passer sans embrayer abîme le synchro ; insister trois fois fait entrer le rapport en force<br>
@@ -132,13 +192,13 @@
   <kbd>I</kbd> contact + démarreur · <kbd>Maj</kbd>+<kbd>I</kbd> contact seul · <kbd>J</kbd> phares<br>
   <kbd>,</kbd> <kbd>;</kbd> clignotants gauche / droit · <kbd>:</kbd> détresse · <kbd>0</kbd> nuit / jour<br>
   <b>Carrosserie</b><br>
-  touche à droite du <kbd>0</kbd> : portières · <kbd>M</kbd> capot · <kbd>R</kbd> tout réparer et revenir au départ<br>
+  touche à droite du <kbd>0</kbd> : portières · <kbd>M</kbd> capot · <kbd>R</kbd> tout réparer et revenir au dernier endroit choisi<br>
   <kbd>U</kbd> essai : décharger la batterie (60 → 35 → 20 → 8 → 0 %) · <kbd>Y</kbd> batterie neuve<br>
   <b>Démarrage à l'élan</b> : <kbd>T</kbd> (manuel), <kbd>Maj</kbd>+<kbd>I</kbd>, <kbd>Tab</kbd> pousse (+9 km/h), <kbd>Maj</kbd> + <kbd>2</kbd>, puis relâcher <kbd>Maj</kbd><br>
   <b>Alertes (G)</b> <span style="color:#ffb020">orange</span> proche de la limite · <span style="color:#ff4b3e">rouge</span> critique ou brutal<br>
   essence &lt; 7 / 3 L, fuite · tension moteur tournant hors 13,2–14,8 / 12,4–15,2 V, au démarreur &lt; 9 / 7 V · charge &lt; 50 / 25 % · disques &gt; 450 / 650 °C · garnitures &gt; 400 / 550 °C ou &lt; 4 / 1,5 mm · régime &gt; 7 000 / rupteur · cylindre &gt; 95 / 110 bar · échappement &gt; 1 050 / 1 150 °C · glissement &gt; 0,12 / 0,25 · dérive &gt; 8 / 14° · embrayage &gt; 150 / 800 tr/min<br>
   <b>Vue</b><br>
-  <kbd>C</kbd> caméra (poursuite, intérieur, inspection, libre) · <kbd>X</kbd> carrosserie → mécanique · <kbd>M</kbd> ouvrir le capot<br>
+  <kbd>C</kbd> caméra (poursuite, intérieur, inspection, libre) · <kbd>X</kbd> carrosserie → transparente → sans caisse → mécanique seule · <kbd>M</kbd> ouvrir le capot<br>
   intérieur : glisser · orbite : glisser/molette · libre : clic droit + ZQSD<br>
   <kbd>G</kbd> télémétrie · <kbd>K</kbd> cette aide
 </div>

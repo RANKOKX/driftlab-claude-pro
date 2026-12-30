@@ -7,11 +7,23 @@ export function xray(color: number, base: number, edge: number, power = 2.2): TH
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    clipping: true,
     uniforms: { uC: { value: new THREE.Color(color) }, uB: { value: base }, uE: { value: edge }, uP: { value: power } },
-    vertexShader: `varying vec3 vN; varying vec3 vV;
-      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vN = normalMatrix * normal; vV = -mv.xyz; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `uniform vec3 uC; uniform float uB; uniform float uE; uniform float uP; varying vec3 vN; varying vec3 vV;
-      void main(){ float f = 1.0 - abs(dot(normalize(vN), normalize(vV))); gl_FragColor = vec4(uC, uB + uE * pow(f, uP));
+    vertexShader: `#include <clipping_planes_pars_vertex>
+      varying vec3 vN; varying vec3 vV;
+      void main(){ vec4 mvPosition = modelViewMatrix * vec4(position,1.0); vN = normalMatrix * normal; vV = -mvPosition.xyz; gl_Position = projectionMatrix * mvPosition;
+      #include <clipping_planes_vertex>
+      }`,
+    fragmentShader: `#include <clipping_planes_pars_fragment>
+      uniform vec3 uC; uniform float uB; uniform float uE; uniform float uP; varying vec3 vN; varying vec3 vV;
+      void main(){
+      #include <clipping_planes_fragment>
+      float f = 1.0 - abs(dot(normalize(vN), normalize(vV))); gl_FragColor = vec4(uC, uB + uE * pow(f, uP));
+      #if NUM_CLIPPING_PLANES > 0
+        // liseré lumineux au ras de la coupe : on voit où s'arrête la tôle
+        float cut = 1.0 - smoothstep(0.0, 0.014, clippingPlanes[0].w - dot(vClipPosition, clippingPlanes[0].xyz));
+        gl_FragColor = mix(gl_FragColor, vec4(1.0, 0.72, 0.28, 0.95), cut);
+      #endif
       #include <colorspace_fragment>
       }`,
   });

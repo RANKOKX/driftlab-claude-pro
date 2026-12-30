@@ -48,7 +48,7 @@ describe('tôle froissée', () => {
     expect(c).toBeLessThan(0.64);
     expect(g).toBeGreaterThan(20);
     expect(g).toBeLessThan(60);
-    const Ec = 0.5 * v.sprungMass * (56 / 3.6) ** 2;
+    const Ec = 0.5 * (v.sprungMass + v.unsprung) * (56 / 3.6) ** 2;
     expect(v.crash.absorbed).toBeGreaterThan(0.75 * Ec);
     expect(v.crash.absorbed).toBeLessThan(1.05 * Ec);
     // comme l'exigent les essais réels : portières fermées et réservoir étanche

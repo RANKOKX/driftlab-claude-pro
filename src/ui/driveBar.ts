@@ -38,6 +38,8 @@ export class DriveBar {
     mk('Crash-test 56 km/h', () => a.crash('wall'));
     mk('Poteau 32 km/h', () => a.crash('pole'));
     mk('Réparer', a.repair);
+    mk('Carte', a.map);
+    mk('Contrôle technique', a.audit);
     document.body.append(this.el);
   }
 

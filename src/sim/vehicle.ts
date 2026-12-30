@@ -13,9 +13,10 @@ import { Clutch, ElasticDriveline, Gearbox } from './drivetrain';
 import { Engine } from './engine';
 import { Harness } from './harness';
 import { HingedPanel, PANELS } from './panels';
-import { GRAVITY, RAD_TO_RPM, RPM_TO_RAD, TAU, clamp, lerp, wrap } from './math';
+import { GRAVITY, RAD_TO_RPM, TAU, clamp, smoothstep, wrap } from './math';
+import { Steering } from './steering';
 import { TireState } from './tireState';
-import type { PhysicsWorld } from './world';
+import type { PhysicsWorld, Prop } from './world';
 
 export interface DriveInputs {
   throttle: number; // 0..1
@@ -40,17 +41,16 @@ export interface DriveInputs {
   turnRight?: boolean;
   hazard?: boolean;
   doors?: boolean; // ouvre / ferme les deux portières
+  horn?: boolean;
+  /** Couple maximal des mains sur le volant (N·m) ; absent : ferme quand on braque, léger quand on lâche les touches. */
+  hands?: number;
 }
 
-/** Braquage des roues avant avec géométrie d'Ackermann partielle. delta > 0 = virage à gauche. Retourne [gauche, droite]. */
-export function ackermann(delta: number, wheelbase: number, track: number, factor: number): [number, number] {
-  const a = Math.abs(delta);
-  if (a < 1e-5) return [delta, delta];
-  const R = wheelbase / Math.tan(a);
-  const inner = lerp(a, Math.atan(wheelbase / (R - track / 2)), factor);
-  const outer = lerp(a, Math.atan(wheelbase / (R + track / 2)), factor);
-  return delta > 0 ? [inner, outer] : [-outer, -inner];
-}
+/** Pièces qui peuvent quitter la voiture. */
+export type LooseId = PanelId | 'bouclierAV' | 'bouclierAR' | 'roue0' | 'roue1' | 'roue2' | 'roue3';
+
+/** Origine des boucliers arrachés (repère châssis). */
+export const BUMPER = { avant: [1.86, 0.02, 0], 'arrière': [-2.08, 0.04, 0] } as const;
 
 export class Vehicle {
   readonly spec: CarSpec;
@@ -72,7 +72,12 @@ export class Vehicle {
   readonly cooling = new Cooling();
   readonly shafts = new ElasticDriveline();
   /** Pièces arrachées, devenues des corps libres. */
-  readonly loose: { id: PanelId; body: RAPIER.RigidBody }[] = [];
+  readonly loose: { id: LooseId; body: RAPIER.RigidBody }[] = [];
+  /** Direction : du volant aux deux roues avant. */
+  readonly steering: Steering;
+  /** Tenue des boucliers (1 = clipsés, 0 = tombés). */
+  readonly bumpers = { avant: 1, 'arrière': 1 };
+  private readonly near: Prop[] = [];
   /** Vitres : 0 = fermées, 1 = ouvertes (consigne de l'interrupteur). */
   windowTarget = 0;
   windshieldOk = true;
@@ -106,6 +111,9 @@ export class Vehicle {
   /** Décélération longitudinale filtrée (m/s², > 0 en freinant), mesurée sur le châssis comme le ferait l'accéléromètre de l'ABS. */
   longDecel = 0;
   throttleEff = 0;
+  handbrakeEff = 0;
+  /** Klaxon déclenché par un bouton de l'interface : durée restante (s). */
+  hornTime = 0;
   brakeEff = 0;
   steerAngle = 0;
   starterTime = 0;
@@ -140,6 +148,8 @@ export class Vehicle {
   private impactImpulse = 0; // N·s, fenêtre glissante de 0,15 s
   impactDeltaV = 0;
   private lastMass = 0;
+  /** Masse des roues, freins et bras (kg). */
+  readonly unsprung: number;
   private hardImpactLatched = false;
   /** Événements (fuite, allumage, explosion…) à destination du rendu et de l'interface. */
   readonly events: FuelEvent[] = [];
@@ -149,6 +159,7 @@ export class Vehicle {
     this.physics = physics;
     const unsprung = 2 * (spec.front.tire.unsprungMass + spec.rear.tire.unsprungMass);
     this.sprungMass = spec.mass - unsprung;
+    this.unsprung = unsprung;
     const L = spec.wheelbase;
     const a = L * (1 - spec.frontWeight); // CG -> essieu avant
     const b = L * spec.frontWeight; // CG -> essieu arrière
@@ -167,6 +178,17 @@ export class Vehicle {
     this.corners = [mk('FL', true, -1), mk('FR', true, 1), mk('RL', false, -1), mk('RR', false, 1)];
 
     this.tires = this.corners.map((c) => new TireState(c.axle.tire));
+    this.steering = new Steering(spec.steering, this.corners[0].geom, this.corners[1].geom);
+    this.corners.forEach((c, i) => {
+      c.air = this.tires[i];
+      if (!c.axle.steered) return;
+      c.casterTan = Math.tan(spec.steering.caster);
+      // déport au sol : distance entre l'axe du pivot prolongé et le centre du contact
+      const [ls, ly] = c.geom.lowerBall0;
+      const [us, uy] = c.geom.upperBall0;
+      const yg = -spec.cgHeight;
+      c.scrubRadius = c.axle.trackHalf - (ls + ((us - ls) * (yg - ly)) / (uy - ly));
+    });
     this.engine = new Engine(spec.engine);
     this.clutch = new Clutch(spec.clutch);
     this.gearbox = new Gearbox(spec.gearbox);
@@ -243,9 +265,10 @@ export class Vehicle {
   }
 
   /** Remet la voiture au-dessus du sol à (x, z) avec le cap `yaw` ; le moteur reste en marche s'il l'était. */
-  reset(x = 0, z = 0, yaw = 0): void {
+  reset(x = 0, z = 0, yaw = 0, ground = this.physics.terrain.height(x, z)): void {
     const wasRunning = this.engine.running && !this.engine.dead;
-    this.body.setTranslation({ x, y: 0.7, z }, true);
+    this.physics.follow(x, z, true);
+    this.body.setTranslation({ x, y: ground + 0.7, z }, true);
     const q = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), yaw);
     this.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -277,6 +300,10 @@ export class Vehicle {
     this.harness.reset();
     this.cooling.reset();
     this.shafts.reset();
+    this.steering.reset();
+    this.bumpers.avant = this.bumpers['arrière'] = 1;
+    this.hubWear.fill(0);
+    this.spiked.fill(-1);
     this.windowTarget = 0;
     this.windshieldOk = true;
     this.loose.length = 0;
@@ -296,7 +323,9 @@ export class Vehicle {
     const yaw = Math.atan2(-ch.fwd.z, ch.fwd.x);
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
-    this.reset(p.x + c * along + s * side, p.z - s * along + c * side, yaw);
+    const [x, z] = [p.x + c * along + s * side, p.z - s * along + c * side];
+    // on repose la voiture là où elle est : sur le pont, pas dessous
+    this.reset(x, z, yaw, this.physics.floorAt(x, p.y, z));
   }
 
   /** Essai de choc comme au laboratoire : voiture tractée, moteur coupé, au point mort, lâchée à `speed` (m/s, repère châssis). */
@@ -321,6 +350,12 @@ export class Vehicle {
     return this.panels.find((p) => p.spec.id === id)!;
   }
 
+  /** Part de la masse totale portée par le corps rigide : le reste (roues) est entraîné avec lui à l'horizontale. */
+  private get carried(): number {
+    const m = this.lastMass || this.sprungMass;
+    return m / (m + this.unsprung);
+  }
+
   private readonly gone = (id: PanelId): boolean => {
     const p = this.panel(id);
     return p.detached || p.angle > (p.spec.strut ? 0.25 : 0.06);
@@ -340,24 +375,34 @@ export class Vehicle {
       const w = this.wheelBox[i];
       w.axle.copy(c.axleDir);
       w.fwd.crossVectors(ch.up, w.axle).negate();
+      w.radius = c.lost ? 0 : this.tires[i].radius;
     });
-    const out = crash.step(dt, ch, this.lastMass || this.sprungMass, this.spec.inertia, this.physics.props, this.wheelBox, this.gone);
+    this.physics.follow(ch.pos.x, ch.pos.z);
+    const near = this.physics.near(ch.pos.x, ch.pos.z, 4.2, this.near);
+    const out = crash.step(dt, ch, (this.lastMass || this.sprungMass) + this.unsprung, this.spec.inertia, near, this.wheelBox, this.gone, this.physics.terrain);
     if (out) {
-      this.body.applyImpulse({ x: out.J.x, y: out.J.y, z: out.J.z }, true);
+      const k = this.carried;
+      this.body.applyImpulse({ x: out.J.x * k, y: out.J.y * k, z: out.J.z * k }, true);
       this.body.applyTorqueImpulse({ x: out.L.x, y: out.L.y, z: out.L.z }, true);
       // biellette de direction ou bras : il plie quand le moment autour du pivot dépasse ce que le tube supporte
       this.corners.forEach((c, i) => {
-        const limit = c.axle.steered ? 3000 : 5000;
         const M = crash.wheelMoment[i];
+        const F = crash.wheelForce[i];
         // jante écrasée contre un obstacle : le pneu se déchire et se vide
-        if (crash.wheelForce[i] > 52000) this.tires[i].burst = true;
-        if (Math.abs(M) > limit) c.bent = clamp(c.bent + Math.sign(M) * Math.min((Math.abs(M) - limit) / limit, 2) * 3 * dt, -0.5, 0.5);
+        if (F > 52000) this.tires[i].burst = true;
+        if (c.axle.steered) this.steering.overload(i as 0 | 1, M, dt);
+        else if (Math.abs(M) > 5000) c.bent = clamp(c.bent + Math.sign(M) * Math.min((Math.abs(M) - 5000) / 5000, 2) * 3 * dt, -0.5, 0.5);
+        // rotules et moyeu : au-delà de 90 kN pendant quelques millisecondes, la roue s'arrache
+        this.hubWear[i] = Math.max(0, this.hubWear[i] + (dt * (F - 90000)) / 260);
+        if (this.hubWear[i] > 1) this.loseWheel(i);
       });
+      for (const { prop, push } of crash.snapped) this.onSnap?.(prop, push);
     }
+    this.stepBumpers(dt);
     for (const p of this.panels) {
       const power = this.harness.get('vitres').V > 7;
       if (p.spec.id !== 'capot' && p.spec.id !== 'coffre' && power) p.glass = clamp(p.glass + Math.sign(this.windowTarget - p.glass) * Math.min(0.35 * dt, Math.abs(this.windowTarget - p.glass)), 0, 1);
-      if (!p.step(dt, ch, crash, this.physics, this.react)) continue;
+      if (!p.step(dt, ch, crash, near, this.react)) continue;
       // charnière arrachée : le panneau devient un corps libre, avec la vitesse qu'il avait
       const q = new Quaternion().setFromAxisAngle(p.axis, p.angle).premultiply(ch.quat);
       const pos = p.hinge.clone().applyQuaternion(ch.quat).add(ch.pos);
@@ -369,6 +414,94 @@ export class Vehicle {
       this.crashVersion = crash.version;
       this.consequences();
     }
+  }
+
+  /** Appelé quand un poteau ou une borne se descelle (le décor le couche). */
+  onSnap: ((p: Prop, push: Vector3) => void) | null = null;
+  private readonly hubWear = [0, 0, 0, 0];
+  private readonly spiked = [-1, -1, -1, -1];
+
+  /** Arrache une roue : elle roule toute seule, et la caisse tombe sur le coin. */
+  loseWheel(i: number): void {
+    const c = this.corners[i];
+    if (c.lost) return;
+    const { ch } = this;
+    const t = this.tires[i];
+    const q = ch.quat.clone().multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), c.steer + c.bent)).multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), -c.spin));
+    const vel = ch.vel.clone().add(this.disp.crossVectors(ch.angVel, this.at.copy(c.hub).sub(ch.pos)));
+    const spin = c.axleDir.clone().multiplyScalar(c.omega).add(ch.angVel);
+    c.lost = true;
+    const R = t.radius;
+    this.loose.push({ id: `roue${i}` as LooseId, body: this.physics.addDebris(c.hub.clone(), q, [R, R, 0.42 * c.axle.tire.width], new Vector3(), 0.75 * c.axle.tire.unsprungMass, vel, spin, true) });
+    c.omega = 0;
+    this.brakes.failFront = this.brakes.failFront || i < 2;
+    this.brakes.failRear = this.brakes.failRear || i > 1;
+    if (i < 2) this.damage.brakeFront = Math.min(this.damage.brakeFront, 0.1);
+    else this.damage.brakeRear = Math.min(this.damage.brakeRear, 0.1);
+  }
+
+  /** Remonte une roue neuve (pneu gonflé, biellette droite). */
+  fixWheel(i: number): void {
+    const c = this.corners[i];
+    const k = this.loose.findIndex((l) => l.id === `roue${i}`);
+    if (k >= 0) {
+      this.physics.removeDebris(this.loose[k].body);
+      this.loose.splice(k, 1);
+      const back = i < 2 ? 'brakeFront' : 'brakeRear';
+      this.damage[back] = 1;
+    }
+    c.lost = false;
+    c.bent = 0;
+    this.tires[i].replace();
+    this.damage.tires[i] = 1;
+    this.hubWear[i] = 0;
+    if (i < 2) {
+      this.steering.short[i] = 0;
+      this.steering.broken[i] = false;
+    }
+  }
+
+  /** Angle parasite d'une roue faussée (rad) : bras tordu, ou biellette raccourcie. */
+  wheelBent(i: number): number {
+    return i > 1 ? this.corners[i].bent : this.steering.short[i] * 8.5;
+  }
+
+  /** Boucliers : clips arrachés par un gros enfoncement, ils pendent puis tombent en roulant. */
+  private stepBumpers(dt: number): void {
+    if (this.crash.version === 0 || this.crash.total > 800) return;
+    for (const r of ['avant', 'arrière'] as const) {
+      if (this.bumpers[r] <= 0) continue;
+      const c = this.crash.regionCrush(r);
+      if (c < 0.18) continue;
+      this.bumpers[r] -= dt * (Math.max(0, c - 0.3) * 6 + (c - 0.18) * 0.06 * this.ch.vel.length());
+      if (this.bumpers[r] > 0) continue;
+      const f = r === 'avant' ? 1 : -1;
+      const o = BUMPER[r];
+      const { ch } = this;
+      const pos = new Vector3(...o).applyQuaternion(ch.quat).add(ch.pos);
+      const vel = ch.vel.clone().add(this.disp.crossVectors(ch.angVel, this.at.copy(pos).sub(ch.pos))).addScaledVector(ch.fwd, 0.7 * f);
+      const spin = ch.angVel.clone().addScaledVector(ch.right, -1.2 * f);
+      this.loose.push({ id: r === 'avant' ? 'bouclierAV' : 'bouclierAR', body: this.physics.addDebris(pos, ch.quat.clone(), [0.24, 0.26, 0.92], new Vector3(), 9, vel, spin) });
+    }
+  }
+
+  /** Clous, herse, bordure prise trop vite : ce qui perce les pneus. */
+  private tyreHazards(): void {
+    this.corners.forEach((c, i) => {
+      const t = this.tires[i];
+      if (!c.inContact) return;
+      // la jante pince la carcasse : petite coupure, ou éclatement
+      if (c.rimForce > 75000) {
+        t.blowout();
+        t.rimBent = Math.min(1, t.rimBent + 0.4);
+      } else if (c.rimForce > 43000 && t.hole < 6e-5) {
+        t.puncture(60);
+        t.rimBent = Math.min(1, t.rimBent + 0.15);
+      }
+      const s = this.physics.spikes.findIndex((q) => Math.abs(c.contact.x - q.x) < q.hx + 0.05 && Math.abs(c.contact.z - q.z) < q.hz + 0.05 && Math.abs(c.contact.y - q.y) < 0.3);
+      if (s >= 0 && this.spiked[i] !== s) t.puncture(this.physics.spikes[s].mm2);
+      this.spiked[i] = s;
+    });
   }
 
   private shift(x: number, y: number, z: number): number {
@@ -536,6 +669,7 @@ export class Vehicle {
         gearCount: this.gearbox.gearCount,
         ratioOf: (g) => this.gearbox.ratioOf(g),
         shiftTime: spec.gearbox.shiftTime,
+        syncRpm: this.gearbox.gear === 0 ? undefined : Math.abs(this.gearbox.total * this.shafts.carrier) * RAD_TO_RPM,
       });
       if (out.gearRequest !== null) this.gearbox.request(out.gearRequest, this.clutch.engagement(), true, this.syncDelta(out.gearRequest));
       const target = this.clutch.pedalForEngagement(out.clutchEngagement);
@@ -546,6 +680,7 @@ export class Vehicle {
         brake = inp.throttle;
       }
       if (out.throttleCut) throttle = 0;
+      else if (out.blip) throttle = Math.max(throttle, out.blip);
     } else {
       this.clutch.pedal = inp.clutch;
       let target: number | null = null;
@@ -566,15 +701,29 @@ export class Vehicle {
     const maxA = this.steerAssist
       ? (spec.steering.maxAngle - 0.09) / (1 + (speedAbs / 9) * (speedAbs / 9)) + 0.09
       : spec.steering.maxAngle;
-    const target = inp.steer * maxA;
-    this.steerAngle += clamp(target - this.steerAngle, -3 * dt, 3 * dt);
-    const [sl, sr] = ackermann(this.steerAngle, spec.wheelbase, 2 * spec.front.trackHalf, spec.steering.ackermann);
-    this.corners[0].steer = sl;
-    this.corners[1].steer = sr;
+    const st = this.steering;
+    const [cl, cr] = this.corners;
+    const volts = e.ignition ? this.harness.supply('direction', this.electrical.voltage) : 0;
+    // mains fermes quand on braque (plus fort si l'assistance est en panne) ; au lâcher des touches elles accompagnent seulement, et en
+    // dérive elles laissent filer : ce sont alors les pneus et la chasse qui recentrent le volant ou le font contre-braquer
+    const beta = speedAbs > 4 ? Math.abs(Math.atan2(ch.vel.dot(ch.right), speedAbs)) : 0;
+    const light = 3.2 * (1 - smoothstep(0.07, 0.17, beta));
+    const hands = inp.hands ?? (Math.abs(inp.steer) > 0.02 || !this.steerAssist ? (volts > 9 ? 15 : 38) : light);
+    const [sl, sr] = st.step(
+      dt,
+      { target: (inp.steer * maxA * st.lock) / spec.steering.maxAngle, hands, speed: speedAbs, volts },
+      { pose: cl.pose, moment: cl.kingpin, scrub: cl.scrub },
+      { pose: cr.pose, moment: cr.kingpin, scrub: cr.scrub },
+    );
+    cl.steer = sl;
+    cr.steer = sr;
+    this.steerAngle = 0.5 * (sl + sr);
 
     // ---- freins ----
     const [fl, fr, rl, rr] = this.corners;
     const wheelStates = this.corners.map((c) => ({ omega: c.omega, radius: c.reff }));
+    this.handbrakeEff = inp.handbrake;
+    this.brakes.absPowered = e.ignition && this.harness.supply('abs', this.electrical.voltage) > 8;
     this.brakes.hydraulics(dt, { brake, handbrake: inp.handbrake, engineRunning: e.running, manifoldLoad: e.load, longDecel: this.longDecel }, wheelStates);
     this.corners.forEach((c, i) => (c.brakeCmd = this.brakes.torque[i]));
 
@@ -585,6 +734,7 @@ export class Vehicle {
     fr.update(dt, ch, this.cast, fl.z, this.acc);
     rl.update(dt, ch, this.cast, rr.z, this.acc);
     rr.update(dt, ch, this.cast, rl.z, this.acc);
+    this.tyreHazards();
 
     // ---- aérodynamique ----
     const v2 = ch.vel.length();
@@ -607,6 +757,8 @@ export class Vehicle {
       fan: this.cooling.fan && e.ignition,
       abs: this.brakes.absActive.some(Boolean),
       windows: moving,
+      steering: this.steering.amps,
+      horn: !!inp.horn || (this.hornTime = Math.max(0, this.hornTime - dt)) > 0,
     });
     el.step(dt, { harness: amps, ignition: e.ignition, starterCmd: e.starter, engineOmega: e.omega, running: e.running, braking: brake > 0.1, health: this.damage.battery });
     const ecu = this.harness.get('calculateur');
@@ -665,7 +817,7 @@ export class Vehicle {
     // échauffement des freins : énergie réellement dissipée par le frottement de garniture
     this.brakes.thermal(dt, this.corners.map((c) => ({ omega: c.omega, radius: c.reff })), this.corners.map((c) => c.brakeSigned), speedMs);
     this.corners.forEach((c, i) => (c.temp = this.brakes.discT[i]));
-    this.corners.forEach((c, i) => this.tires[i].update(dt, { slipPower: c.slipPower, fn: c.fn, speed: speedMs, inContact: c.inContact }));
+    this.corners.forEach((c, i) => this.tires[i].update(dt, { slipPower: c.slipPower, fn: c.fn, speed: Math.abs(c.omega * c.reff), air: speedMs, inContact: c.inContact, deflection: c.deflection }));
 
     // réactions sur le châssis : couples d'essieu (entraînement - frein) et réaction du groupe moteur/boîte
     const tq = this.tmp;
@@ -700,7 +852,11 @@ export class Vehicle {
     this.acc.torque.add(this.tmpV.set(wt.x, wt.y, wt.z).applyQuaternion(ch.quat));
 
     // ---- application au châssis ----
+    // roues, freins et bras avancent avec la caisse : une part des poussées horizontales sert à les accélérer, eux. Sans cela la voiture
+    // freinerait et tournerait comme si elle pesait 160 kg de moins que son poids sur la route.
     const F = this.acc.force;
+    const lift = F.dot(ch.up);
+    F.addScaledVector(ch.up, -lift).multiplyScalar(this.carried).addScaledVector(ch.up, lift);
     const T = this.acc.torque;
     this.body.applyImpulse({ x: F.x * dt, y: F.y * dt, z: F.z * dt }, true);
     this.body.applyTorqueImpulse({ x: T.x * dt, y: T.y * dt, z: T.z * dt }, true);

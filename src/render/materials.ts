@@ -185,10 +185,10 @@ export function tireSidewallTextures(): { map: THREE.CanvasTexture; normalMap: T
   };
   for (let rep = 0; rep < 2; rep++) {
     const x0 = rep * (W / 2) + 30;
-    line('RADIAL PERFORMANCE  225/45 R17  94W', 0.885, 46, x0);
-    line('TUBELESS  •  TREADWEAR 300  •  TRACTION AA  •  TEMPERATURE A', 0.83, 22, x0);
-    line('MAX LOAD 670 kg   MAX PRESS 350 kPa', 0.8, 20, x0 + 20);
-    line('DOT 4F 3K  0425', 0.945, 20, x0 + 500);
+    line('DRIFTLAB  SPORT  RADIAL', 0.885, 52, x0);
+    line('TUBELESS  •  TREADWEAR 200  •  2,1 BAR À FROID', 0.83, 22, x0);
+    line('ACIER + POLYAMIDE   3 NAPPES', 0.8, 20, x0 + 20);
+    line('ZR', 0.945, 20, x0 + 500);
   }
   // nervures concentriques (hauteur) et petits losanges
   t.fillStyle = '#9a9a9a';

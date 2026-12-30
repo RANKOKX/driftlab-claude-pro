@@ -1,6 +1,6 @@
 # État du projet
 
-_Dernière mise à jour : 29 décembre 2026 — session 4._
+_Dernière mise à jour : 29 décembre 2026 — session 5._
 
 ## Session 3 — physique réelle, par étapes (chantier demandé après publication du Widebody)
 | Étape | Contenu | État |
@@ -13,7 +13,24 @@ _Dernière mise à jour : 29 décembre 2026 — session 4._
 | 4 ter | Moteur entièrement physique : liquide, pompe, injection, flamme, pistons, vilebrequin ; chaîne visible jusqu'aux roues | ✅ fait |
 | 5 | Transmission : embrayage thermique, synchros, forçage avec dégâts, différentiel visible et échauffement du pont | ✅ fait |
 | 6 | Pneus (température, usure, pression), transfert de charge visible | ✅ fait |
-| 7 | Carrosserie déformable, portières, faisceau électrique complet, phares réels, refroidissement et huile, arbres élastiques, roues contre obstacles | ✅ fait ; son ⏳ |
+| 7 | Carrosserie déformable, portières, faisceau électrique complet, phares réels, refroidissement et huile, arbres élastiques, roues contre obstacles | ✅ fait |
+| 8 | Direction à crémaillère, crevaisons, habitacle relié à la mécanique, coupe « voir à travers », son, manette, réglages, contrôle technique, ville | ✅ fait |
+
+### Étape 8 — faite : tout est relié, et il y a où rouler
+| Avant | Maintenant |
+|---|---|
+| Angle des roues imposé (Ackermann) | Volant → colonne et barre de torsion → pignon → crémaillère → biellettes de longueur fixe → pivots ; l'assistance électrique pousse selon la torsion ; l'autoalignement des pneus ramène le volant ; une biellette peut casser |
+| Pneu = pression et usure | Masse d'air enfermée, trou, carcasse : crevaison lente, éclatement, lambeaux, jante nue, roue arrachée ; le pneu dessiné s'écrase sur le vrai plan de contact |
+| Tableau de bord du modèle 3D, figé | Poste de conduite construit pour la simulation : aiguilles, voyants, volant, pédales, levier, frein à main, écran, rétroviseurs qui reflètent la route |
+| Deux vues séparées | Une seule mécanique ; un plan de coupe avance dans la voiture (curseur), dans toutes les vues |
+| Muet | Son calculé à partir du débit des soupapes, des pneus, du vent et des chocs ; circulation et vagues |
+| Plaine quadrillée | Ville d'environ 1,7 × 1,4 km, collines, plage, port : 88 pâtés de maisons, 13 × 9 rues, autoroute, ponts, parking à étages, circulation, nuit |
+
+- **Contrôle technique** : 23 mesures sur 23 dans les plages de vraies voitures (démarreur 238 A, ralenti 859 tr/min, 171 ch, 83 bar, 0-100 en 8,9 s, 100-0 en 40,1 m, 0,96 g, mur à 56 km/h écrasé de 60 cm, trou de 2 mm à plat en 49 s…). Les seuils du programme sont ceux affichés.
+- **Défauts trouvés dans la version précédente, corrigés** : ABS qui restait relâché à basse vitesse et boîte automatique qui poussait au freinage (100-0 en 64,6 m) ; masse des roues oubliée à l'horizontale (la voiture accélérait et freinait comme si elle pesait 160 kg de moins, 11,6 % d'écart d'énergie, 0,8 % aujourd'hui) ; alternateur trop faible au ralenti (12,5 V, 14,1 V aujourd'hui) ; silencieux qui dépassait sous le bouclier au lieu de finir dans les canules. L'adhérence des pneus a été relevée (μ 1,08 → 1,19) pour garder des performances réalistes avec la vraie masse.
+- **Vérifié** : tests (`npm test`), pilote automatique sur le boulevard, la bretelle, l'autoroute, la rivière, la jetée, les collines et la rampe du parking sans que la tôle touche ; images de chaque lieu, de jour et de nuit.
+- **Non vérifié** : le son n'a été que mesuré (niveaux, spectres), jamais écouté ; la fluidité sur une vraie carte graphique n'a pas pu être mesurée (rendu logiciel ici).
+- **Simplifié** : pas de piétons ; les autres voitures suivent leur voie et n'ont pas de moteur simulé (masse, élan et froissement seulement) ; tôle qui ne se déchire pas ; gaz sans mouvement 3D ; l'eau ne noie le moteur qu'en tombant à la mer.
 
 ### Étape 7 — faite : la caisse est faite de matière
 | Avant | Maintenant |
@@ -29,7 +46,7 @@ _Dernière mise à jour : 29 décembre 2026 — session 4._
 
 - **Comparaison au réel** : mur rigide à 56 km/h → 57 cm d'écrasement ; les rapports de crash-tests NCAP de la NHTSA consultés donnent 42 à 64 cm selon les modèles. Serrures : résistance au-dessus du minimum légal FMVSS 206 (11 000 N en long, 8 900 N en travers).
 - **Vérifié** : 172 tests, énergie absorbée par la tôle entre 75 et 105 % de l'énergie du choc, 0-100 km/h 8,0 s, coût de calcul inchangé.
-- **Pas simulé** : tôle qui se déchire, pare-chocs qui se détache, fluage du plastique, occupants, son.
+- **Pas simulé** : tôle qui se déchire, fluage du plastique, occupants. (Pare-chocs détachables et son : étape 8.)
 
 ### Étape 4 ter — faite : plus aucun raccourci entre l'essence et les roues
 | Avant | Maintenant |

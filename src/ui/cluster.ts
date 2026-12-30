@@ -1,130 +1,222 @@
 import * as THREE from 'three';
-import type { Vehicle } from '../sim/vehicle';
-import { RAD_TO_RPM } from '../sim/math';
 
-/** Combiné d'instruments dessiné sur canvas, alimenté par l'état réel du moteur et des roues. */
-export class Cluster {
-  readonly canvas = document.createElement('canvas');
-  readonly texture: THREE.CanvasTexture;
-  private readonly ctx: CanvasRenderingContext2D;
+/** Instruments du poste de conduite : cadrans gradués, voyants et petits écrans, dessinés une fois puis animés par de vraies aiguilles. */
 
-  constructor() {
-    this.canvas.width = 1024;
-    this.canvas.height = 440;
-    this.ctx = this.canvas.getContext('2d')!;
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 8;
-  }
+/** Départ et étendue d'un cadran (rad, sens trigonométrique depuis la droite) : de 7 h 30 à 4 h 30. */
+export const DIAL_START = (225 * Math.PI) / 180;
+export const DIAL_SWEEP = (270 * Math.PI) / 180;
 
-  private gauge(cx: number, cy: number, r: number, value: number, max: number, major: number, label: string, redFrom: number, unit: string, big: string): void {
-    const c = this.ctx;
-    const a0 = Math.PI * 0.8;
-    const a1 = Math.PI * 2.2;
-    c.save();
-    c.fillStyle = '#0a0c10';
-    c.beginPath();
-    c.arc(cx, cy, r, 0, Math.PI * 2);
-    c.fill();
-    c.strokeStyle = '#2b3038';
-    c.lineWidth = 6;
-    c.stroke();
-    c.lineWidth = 3;
-    const steps = max / (major / 5);
-    for (let i = 0; i <= steps; i++) {
-      const v = (i * major) / 5;
-      const a = a0 + (v / max) * (a1 - a0);
-      const isMajor = i % 5 === 0;
-      const r0 = r * (isMajor ? 0.78 : 0.86);
-      c.strokeStyle = v >= redFrom ? '#ff3b30' : '#e7ecf2';
-      c.beginPath();
-      c.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-      c.lineTo(cx + Math.cos(a) * r * 0.93, cy + Math.sin(a) * r * 0.93);
-      c.stroke();
-      if (isMajor) {
-        c.fillStyle = v >= redFrom ? '#ff3b30' : '#e7ecf2';
-        c.font = `bold ${Math.round(r * 0.13)}px Arial`;
-        c.textAlign = 'center';
-        c.textBaseline = 'middle';
-        c.fillText(String(label === 'x1000' ? v / 1000 : v), cx + Math.cos(a) * r * 0.64, cy + Math.sin(a) * r * 0.64);
-      }
-    }
-    c.fillStyle = '#9aa4b2';
-    c.font = `${Math.round(r * 0.11)}px Arial`;
-    c.textAlign = 'center';
-    c.fillText(unit, cx, cy + r * 0.34);
-    c.fillStyle = '#ffffff';
-    c.font = `bold ${Math.round(r * 0.26)}px Arial`;
-    c.fillText(big, cx, cy + r * 0.52);
-    const a = a0 + Math.min(Math.max(value / max, 0), 1) * (a1 - a0);
-    c.strokeStyle = '#ff7a1a';
-    c.lineWidth = 6;
-    c.lineCap = 'round';
-    c.beginPath();
-    c.moveTo(cx - Math.cos(a) * r * 0.12, cy - Math.sin(a) * r * 0.12);
-    c.lineTo(cx + Math.cos(a) * r * 0.86, cy + Math.sin(a) * r * 0.86);
-    c.stroke();
-    c.fillStyle = '#1b1f26';
-    c.beginPath();
-    c.arc(cx, cy, r * 0.07, 0, Math.PI * 2);
-    c.fill();
-    c.restore();
-  }
-
-  draw(v: Vehicle): void {
-    const c = this.ctx;
-    c.fillStyle = '#050608';
-    c.fillRect(0, 0, 1024, 440);
-    const rpm = v.engine.omega * RAD_TO_RPM;
-    const kmh = Math.abs(v.speed) * 3.6;
-    this.gauge(250, 220, 200, rpm, 8000, 1000, 'x1000', 7000, 'x1000 tr/min', Math.round(rpm).toString());
-    this.gauge(774, 220, 200, kmh, 300, 50, '', 260, 'km/h', Math.round(kmh).toString());
-    const g = v.gearbox;
-    const label = g.isShifting ? '-' : g.gear === 0 ? 'N' : g.gear === -1 ? 'R' : String(g.gear);
-    c.fillStyle = g.grindTimer > 0 ? '#ff3b30' : '#7dffb1';
-    c.font = 'bold 120px Arial';
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    c.fillText(label, 512, 190);
-    c.font = 'bold 26px Arial';
-    c.fillStyle = v.assisted ? '#7db7ff' : '#ffd37d';
-    c.fillText(v.assisted ? 'AUTO' : 'MANUEL', 512, 275);
-    c.fillStyle = v.engine.running ? '#7dffb1' : '#ff6b5e';
-    c.fillText(v.engine.running ? 'MOTEUR' : 'COUPE', 512, 315);
-    // témoin de batterie : rouge quand l'alternateur ne charge pas (contact mis)
-    if (v.electrical.chargeWarning) {
-      c.strokeStyle = '#ff3b30';
-      c.lineWidth = 5;
-      c.strokeRect(487, 344, 50, 28);
-      c.fillStyle = '#ff3b30';
-      c.fillRect(493, 338, 10, 6);
-      c.fillRect(521, 338, 10, 6);
-      c.font = 'bold 22px Arial';
-      c.textAlign = 'center';
-      c.fillText('− +', 512, 359);
-    }
-    // jauge d'essence : niveau réel du réservoir
-    const fu = v.fuel;
-    const frac = Math.min(Math.max(fu.volumeL / fu.spec.capacityL, 0), 1);
-    c.fillStyle = '#1b1f26';
-    c.fillRect(402, 398, 220, 16);
-    c.fillStyle = fu.volumeL < fu.spec.lowFuelL ? '#ff3b30' : '#ffb020';
-    c.fillRect(402, 398, 220 * frac, 16);
-    c.fillStyle = '#9aa4b2';
-    c.font = 'bold 18px Arial';
-    c.textAlign = 'left';
-    c.fillText('E', 402, 392);
-    c.textAlign = 'right';
-    c.fillText('F', 622, 392);
-    c.textAlign = 'center';
-    if (fu.volumeL < fu.spec.lowFuelL) {
-      c.fillStyle = Math.floor(Date.now() / 400) % 2 ? '#ff3b30' : '#7a1a14';
-      c.fillText('RÉSERVE', 512, 392);
-    }
-    if (v.engine.fuelCut) {
-      c.fillStyle = '#ff3b30';
-      c.fillText('LIMITEUR', 512, 30);
-    }
-    this.texture.needsUpdate = true;
-  }
+export function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  draw(cv.getContext('2d')!);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
 }
+
+export const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
+/** Cadran : graduations, chiffres et zone rouge. */
+export function dialFace(size: number, marks: { max: number; major: number; minor: number; red?: number; text: (v: number) => string; title: string; unit?: string; small?: boolean }): THREE.CanvasTexture {
+  return canvasTex(size, size, (c) => {
+    const R = size / 2;
+    c.translate(R, R);
+    const g = c.createRadialGradient(0, 0, R * 0.2, 0, 0, R);
+    g.addColorStop(0, '#15181e');
+    g.addColorStop(1, '#07090c');
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(0, 0, R, 0, Math.PI * 2);
+    c.fill();
+    const at = (v: number): number => -(DIAL_START - (DIAL_SWEEP * v) / marks.max);
+    if (marks.red !== undefined) {
+      c.strokeStyle = '#e0261a';
+      c.lineWidth = R * 0.05;
+      c.beginPath();
+      c.arc(0, 0, R * 0.9, at(marks.red), at(marks.max));
+      c.stroke();
+    }
+    const n = Math.round(marks.max / marks.minor);
+    for (let i = 0; i <= n; i++) {
+      const v = i * marks.minor;
+      const big = Math.abs(v / marks.major - Math.round(v / marks.major)) < 1e-6;
+      const a = at(v);
+      c.strokeStyle = marks.red !== undefined && v >= marks.red ? '#ff5a4a' : '#eef2f7';
+      c.lineWidth = R * (big ? 0.024 : 0.011);
+      c.beginPath();
+      c.moveTo(Math.cos(a) * R * 0.93, Math.sin(a) * R * 0.93);
+      c.lineTo(Math.cos(a) * R * (big ? 0.79 : 0.86), Math.sin(a) * R * (big ? 0.79 : 0.86));
+      c.stroke();
+      if (!big) continue;
+      c.fillStyle = marks.red !== undefined && v >= marks.red ? '#ff5a4a' : '#eef2f7';
+      c.font = `600 ${R * (marks.small ? 0.25 : 0.17)}px ${FONT}`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(marks.text(v), Math.cos(a) * R * 0.62, Math.sin(a) * R * 0.62);
+    }
+    c.fillStyle = '#aab3c0';
+    c.font = `500 ${R * (marks.small ? 0.2 : 0.105)}px ${FONT}`;
+    c.textAlign = 'center';
+    c.fillText(marks.title, 0, R * (marks.small ? 0.6 : 0.36));
+    if (marks.unit) c.fillText(marks.unit, 0, R * 0.5);
+  });
+}
+
+/** Pictogrammes des voyants (dessinés au trait dans un carré de 64). */
+export const ICONS: Record<string, (c: CanvasRenderingContext2D) => void> = {
+  batterie: (c) => {
+    c.strokeRect(10, 22, 44, 28);
+    c.fillRect(16, 15, 9, 7);
+    c.fillRect(39, 15, 9, 7);
+    c.fillRect(15, 34, 11, 4);
+    c.fillRect(38, 34, 11, 4);
+    c.fillRect(41.5, 30.5, 4, 11);
+  },
+  huile: (c) => {
+    c.beginPath();
+    c.moveTo(6, 28);
+    c.lineTo(18, 34);
+    c.lineTo(18, 46);
+    c.lineTo(44, 46);
+    c.lineTo(58, 26);
+    c.lineTo(40, 30);
+    c.lineTo(18, 30);
+    c.stroke();
+    c.beginPath();
+    c.arc(56, 40, 4, 0, 7);
+    c.fill();
+  },
+  moteur: (c) => {
+    c.beginPath();
+    c.moveTo(16, 24);
+    c.lineTo(24, 24);
+    c.lineTo(24, 18);
+    c.lineTo(42, 18);
+    c.lineTo(42, 24);
+    c.lineTo(48, 28);
+    c.lineTo(54, 28);
+    c.lineTo(54, 44);
+    c.lineTo(46, 48);
+    c.lineTo(22, 48);
+    c.lineTo(16, 42);
+    c.lineTo(9, 42);
+    c.lineTo(9, 28);
+    c.lineTo(16, 28);
+    c.closePath();
+    c.stroke();
+  },
+  eau: (c) => {
+    c.beginPath();
+    c.arc(32, 40, 7, 0, 7);
+    c.fill();
+    c.fillRect(29, 12, 6, 26);
+    c.beginPath();
+    c.moveTo(8, 52);
+    c.quadraticCurveTo(16, 46, 24, 52);
+    c.moveTo(40, 52);
+    c.quadraticCurveTo(48, 46, 56, 52);
+    c.stroke();
+  },
+  abs: (c) => {
+    c.beginPath();
+    c.arc(32, 32, 20, 0, 7);
+    c.stroke();
+    c.font = `800 17px ${FONT}`;
+    c.textAlign = 'center';
+    c.fillText('ABS', 32, 38);
+  },
+  frein: (c) => {
+    c.beginPath();
+    c.arc(32, 32, 17, 0, 7);
+    c.stroke();
+    c.font = `800 26px ${FONT}`;
+    c.textAlign = 'center';
+    c.fillText('!', 32, 41);
+    c.beginPath();
+    c.arc(32, 32, 25, 2.3, 4);
+    c.moveTo(32 + 25 * Math.cos(-0.85), 32 + 25 * Math.sin(-0.85));
+    c.arc(32, 32, 25, -0.85, 0.85);
+    c.stroke();
+  },
+  pneu: (c) => {
+    c.beginPath();
+    c.moveTo(20, 10);
+    c.bezierCurveTo(2, 24, 10, 44, 20, 50);
+    c.lineTo(44, 50);
+    c.bezierCurveTo(54, 44, 62, 24, 44, 10);
+    c.stroke();
+    for (const x of [22, 29, 36, 42]) c.fillRect(x - 2, 50, 4, 6);
+    c.font = `800 26px ${FONT}`;
+    c.textAlign = 'center';
+    c.fillText('!', 32, 40);
+  },
+  direction: (c) => {
+    c.beginPath();
+    c.arc(26, 34, 17, 0, 7);
+    c.stroke();
+    c.beginPath();
+    c.arc(26, 34, 5, 0, 7);
+    c.fill();
+    c.fillRect(9, 32, 34, 4);
+    c.fillRect(24, 34, 4, 17);
+    c.font = `800 28px ${FONT}`;
+    c.fillText('!', 50, 42);
+  },
+  phares: (c) => {
+    c.beginPath();
+    c.arc(38, 32, 14, -1.57, 1.57);
+    c.lineTo(36, 18);
+    c.stroke();
+    for (const y of [20, 28, 36, 44]) c.fillRect(8, y - 2, 18, 4);
+  },
+  gauche: (c) => {
+    c.beginPath();
+    c.moveTo(6, 32);
+    c.lineTo(32, 10);
+    c.lineTo(32, 23);
+    c.lineTo(58, 23);
+    c.lineTo(58, 41);
+    c.lineTo(32, 41);
+    c.lineTo(32, 54);
+    c.fill();
+  },
+  droite: (c) => {
+    c.beginPath();
+    c.moveTo(58, 32);
+    c.lineTo(32, 10);
+    c.lineTo(32, 23);
+    c.lineTo(6, 23);
+    c.lineTo(6, 41);
+    c.lineTo(32, 41);
+    c.lineTo(32, 54);
+    c.fill();
+  },
+  porte: (c) => {
+    c.strokeRect(22, 10, 20, 44);
+    c.beginPath();
+    c.moveTo(22, 26);
+    c.lineTo(6, 34);
+    c.lineTo(6, 48);
+    c.lineTo(22, 40);
+    c.moveTo(42, 26);
+    c.lineTo(58, 34);
+    c.lineTo(58, 48);
+    c.lineTo(42, 40);
+    c.stroke();
+  },
+  essence: (c) => {
+    c.strokeRect(14, 12, 22, 40);
+    c.strokeRect(19, 17, 12, 10);
+    c.beginPath();
+    c.moveTo(36, 30);
+    c.lineTo(44, 30);
+    c.lineTo(44, 46);
+    c.lineTo(52, 46);
+    c.lineTo(52, 24);
+    c.lineTo(44, 16);
+    c.stroke();
+  },
+};

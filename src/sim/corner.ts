@@ -2,7 +2,10 @@ import { Quaternion, Vector3 } from 'three';
 import type { AxleSpec, SusHardpoints } from '../vehicles/types';
 import { GRAVITY, TAU, clamp, wrap } from './math';
 import { SuspensionGeometry, makePose } from './suspensionGeometry';
+import { pneumaticTrail } from './steering';
+import { SURFACES, type Surface } from './surfaces';
 import { relaxationFactor, tireForces } from './tire';
+import type { TireState } from './tireState';
 
 export interface ChassisState {
   pos: Vector3;
@@ -17,6 +20,7 @@ export interface ChassisState {
 export interface RayHit {
   distance: number;
   normal: Vector3;
+  surface?: Surface;
 }
 export type RayCaster = (origin: Vector3, dir: Vector3, maxLen: number) => RayHit | null;
 
@@ -59,6 +63,19 @@ const fp = new Vector3();
 const tq = new Vector3();
 const patch = new Vector3();
 
+const tmp = new Vector3();
+const planeN = new Vector3();
+const planeP = new Vector3();
+const kept: RayHit = { distance: 0, normal: new Vector3(), surface: 'asphalte' };
+/** Copie d'un impact (le lanceur de rayon réutilise le sien). */
+const keep = (h: RayHit): void => {
+  kept.distance = h.distance;
+  kept.normal.copy(h.normal);
+  kept.surface = h.surface;
+};
+/** Rayons supplémentaires de part et d'autre du moyeu, en fraction du rayon. */
+const ENVELOPE = [0.4, -0.4, 0.7, -0.7, 0.88, -0.88];
+
 const WREG = 0.5; // rad/s : zone de régularisation du frottement sec (frein, roulement)
 
 export class Corner {
@@ -83,6 +100,22 @@ export class Corner {
   bent = 0;
   kf = 0;
   sf = 0;
+  /** État du pneu (pression, carcasse) : fixe la raideur, le rayon et la souplesse. Absent : pneu neuf idéal. */
+  air: TireState | null = null;
+  /** Roue arrachée : ce coin ne touche plus la route. */
+  lost = false;
+  /** Chasse (tan) et déport au sol (m) du pivot de direction. */
+  casterTan = 0;
+  scrubRadius = 0;
+  /** Moment du pneu autour du pivot (N·m, + = vers la gauche), frottement de pivotement sur place, demi-longueur de contact (m), écrasement (m). */
+  kingpin = 0;
+  scrub = 0;
+  patch = 0.07;
+  deflection = 0;
+  /** Effort porté directement par la jante (N) : au-delà de 30 kN elle pince la carcasse. */
+  rimForce = 0;
+  surface: Surface = 'asphalte';
+  private wasIn = false;
   /** Facteur d'adhérence (pneu brûlé < 1). */
   gripScale = 1;
   /** Température du disque (°C), mise à jour par le système de freinage. */
@@ -110,6 +143,8 @@ export class Corner {
   readonly axleDir = new Vector3(0, 0, -1);
   readonly contact = new Vector3();
   readonly groundNormal = new Vector3(0, 1, 0);
+  /** Direction de la poussée au contact : la verticale du sol, ou de l'arête d'une bordure vers le moyeu. */
+  readonly normal = new Vector3(0, 1, 0);
 
   constructor(cfg: CornerConfig) {
     this.cfg = cfg;
@@ -169,6 +204,9 @@ export class Corner {
   update(dt: number, ch: ChassisState, cast: RayCaster, zOther: number, acc: Accumulator, surface = 1): void {
     const ax = this.axle;
     const t = ax.tire;
+    if (this.lost) return this.hang(ch);
+    const air = this.air;
+    const R0 = air ? air.radius : t.radius;
     const pose = this.geom.poseAt(this.z, this.pose);
     this.z = pose.z;
 
@@ -183,10 +221,35 @@ export class Corner {
     rightW.copy(ch.right).applyAxisAngle(ch.up, delta);
     this.axleDir.copy(rightW).negate();
 
-    const lead = t.radius + 0.12;
+    const lead = R0 + 0.12;
     origin.copy(this.hub).addScaledVector(ch.up, lead);
     down.copy(ch.up).negate();
-    const hit = cast(origin, down, lead + t.radius);
+    let hit = cast(origin, down, lead + R0);
+    // enveloppement : la bande de roulement touche une bordure avant que le moyeu soit au-dessus. Le rayon le plus enfoncé donne le contact
+    let climb = 0;
+    let best = hit && hit.normal.dot(ch.up) > 0.3 ? R0 - (hit.distance - lead) : 0;
+    if (best > 0.6 * R0 && !this.wasIn) best = 0;
+    const base = best;
+    const under = !!hit;
+    if (hit) {
+      keep(hit);
+      planeN.copy(hit.normal);
+      planeP.copy(origin).addScaledVector(down, hit.distance);
+    }
+    for (const u of ENVELOPE) {
+      const dx = u * R0;
+      const h = cast(tmp.copy(origin).addScaledVector(head, dx), down, lead + R0);
+      if (!h || h.normal.dot(ch.up) < 0.3) continue;
+      // même plan que sous le moyeu (route, pente) : rien de plus à compter
+      if (under && tmp.addScaledVector(down, h.distance).sub(planeP).dot(planeN) < 0.008) continue;
+      const pen = (Math.sqrt(R0 * R0 - dx * dx) - (h.distance - lead)) * Math.sqrt(1 - u * u);
+      if (pen <= best + 0.004 || pen > 0.6 * R0) continue;
+      best = pen;
+      climb = u;
+      keep(h);
+    }
+    if (hit || climb) hit = best > 0 ? kept : null;
+    const over = climb !== 0 && best > base + 0.004;
 
     let fn = 0;
     let fx = 0;
@@ -195,20 +258,35 @@ export class Corner {
     let den = 1;
     this.inContact = false;
     ftire.set(0, 0, 0);
+    this.kingpin = this.scrub = this.deflection = this.rimForce = 0;
+    let roll = 1;
+    let trail = 0;
 
     if (hit && hit.normal.dot(ch.up) > 0.3) {
-      const pen = t.radius - (hit.distance - lead);
+      const pen = best;
       if (pen > 0) {
         this.inContact = true;
         nrm.copy(hit.normal);
         this.groundNormal.copy(nrm);
         this.contact.copy(origin).addScaledVector(down, hit.distance);
+        if (over) {
+          // arête de bordure : la poussée va du point touché vers le moyeu
+          this.contact.addScaledVector(head, climb * R0);
+          nrm.copy(this.hub).sub(this.contact);
+          nrm.addScaledVector(rightW, -nrm.dot(rightW)).normalize();
+        }
+        this.normal.copy(nrm);
         df.copy(head).addScaledVector(nrm, -head.dot(nrm)).normalize();
         dl.crossVectors(df, nrm);
-        fn = clamp(t.vertStiffness * pen + t.vertDamping * -vHub.dot(nrm), 0, 80000);
+        const s = SURFACES[(this.surface = hit.surface ?? 'asphalte')];
+        const radial = air ? air.radialForce(pen) : null;
+        this.rimForce = radial?.rim ?? 0;
+        this.deflection = pen;
+        fn = clamp((radial ? radial.total : t.vertStiffness * pen) + t.vertDamping * -vHub.dot(nrm), 0, 80000);
+        roll = s.roll * (air ? air.rolling(pen) : 1);
         const vx = vHub.dot(df);
         const vy = vHub.dot(dl);
-        this.reff = t.radius - pen / 3;
+        this.reff = air && pen > 0.4 * air.sidewall ? R0 - 0.75 * pen : R0 - pen / 3;
         const rw = this.omega * this.reff;
         den = Math.max(Math.abs(vx), Math.abs(rw), 0.5);
         const kappaSS = (rw - vx) / den;
@@ -216,7 +294,7 @@ export class Corner {
         const a = relaxationFactor(Math.max(Math.hypot(vx, vy), Math.abs(rw)), dt, t.relaxLength);
         this.kf += a * (kappaSS - this.kf);
         this.sf += a * (slipSS - this.sf);
-        const F = tireForces(t, fn, this.kf, this.sf, surface * this.gripScale);
+        const F = tireForces(t, fn, this.kf, this.sf, surface * this.gripScale * s.mu, air ? air.softness : 1);
         fx = F.fx;
         fy = F.fy;
         this.sigma = F.sigma;
@@ -225,9 +303,15 @@ export class Corner {
         kw = (this.reff * this.reff * a * F.slopeX) / den;
         this.slipSpeed = Math.hypot(rw - vx, vy);
         this.slipPower = Math.abs(fx * (rw - vx)) + Math.abs(fy * vy);
+        // aire de contact, chasse au sol et moment qui remonte dans la direction
+        this.patch = 0.72 * Math.sqrt(Math.max(2 * R0 * pen - pen * pen, 0));
+        trail = pneumaticTrail(this.patch, F.sigma) * clamp(vx / 1.5, -1, 1);
+        this.kingpin = fy * (trail + this.casterTan * this.reff) + this.side * this.scrubRadius * fx;
+        this.scrub = (s.mu * fn * Math.hypot(this.patch, 0.5 * t.width) * 0.55) / (1 + (Math.max(Math.abs(vx), Math.abs(rw)) / 0.8) ** 2);
         ftire.addScaledVector(nrm, fn).addScaledVector(df, fx).addScaledVector(dl, fy);
       }
     }
+    this.wasIn = this.inContact;
     if (!this.inContact) {
       this.kf = 0;
       this.sf = 0;
@@ -236,14 +320,14 @@ export class Corner {
       this.slipAngle = 0;
       this.slipSpeed = 0;
       this.slipPower = 0;
-      this.reff = t.radius;
+      this.reff = R0;
     }
     this.fn = fn;
     this.fx = fx;
     this.fy = fy;
 
     // frottement sec sur la roue : frein + résistance au roulement, régularisés près de l'arrêt
-    const rrMax = fn > 0 ? t.rollingResistance * fn * this.reff : 0;
+    const rrMax = fn > 0 ? t.rollingResistance * roll * fn * this.reff : 0;
     const fric = this.brakeCmd + rrMax;
     const sat = clamp(this.omega / WREG, -1, 1);
     this.brakeSigned = this.brakeCmd * sat;
@@ -273,11 +357,24 @@ export class Corner {
     acc.torque.add(tq);
     if (this.inContact) {
       // couple de report entre le point de contact et le moyeu, hors axe de roue (déjà pris par la dynamique de roue)
-      patch.copy(this.contact).sub(this.hub);
+      patch.copy(this.contact).sub(this.hub).addScaledVector(df, -trail); // la poussée du pneu s'exerce derrière le centre du contact
       tq.crossVectors(patch, ftire);
       tq.addScaledVector(this.axleDir, -tq.dot(this.axleDir));
       acc.torque.add(tq);
     }
+  }
+
+  /** Coin sans roue : la suspension pend, plus aucune force. */
+  private hang(ch: ChassisState): void {
+    const pose = this.geom.poseAt((this.z += (-this.axle.droopTravel - this.z) * 0.05), this.pose);
+    rel.set(this.x, pose.wheel[1], this.side * pose.wheel[0]).applyQuaternion(ch.quat);
+    this.hub.copy(ch.pos).add(rel);
+    this.axleDir.copy(ch.right).applyAxisAngle(ch.up, this.steer).negate();
+    this.inContact = false;
+    this.vu = 0;
+    this.fn = this.fx = this.fy = this.kf = this.sf = this.sigma = this.slipRatio = this.slipAngle = this.slipSpeed = this.slipPower = 0;
+    this.kingpin = this.scrub = this.deflection = this.rimForce = 0;
+    this.brakeSigned = this.resist0 = this.kImpl = 0;
   }
 
   /** Applique la nouvelle vitesse de roue (issue de la chaîne cinématique) et met à jour l'angle de rotation. */
@@ -297,5 +394,7 @@ export class Corner {
     this.temp = 20;
     this.brakeCmd = 0;
     this.gripScale = 1;
+    this.lost = false;
+    this.kingpin = this.scrub = this.deflection = this.rimForce = 0;
   }
 }

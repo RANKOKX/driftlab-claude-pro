@@ -75,7 +75,7 @@ export const RULES: Rule[] = [
   { id: 'line', label: 'Circuits de frein', doc: 'rouge si un circuit a perdu sa pression (durite brûlée) ; pression > 100 bar : orange', eval: (v) => (v.brakes.failFront || v.brakes.failRear ? 'bad' : high(Math.max(v.brakes.lineF, v.brakes.lineR) / 1e5, 100, 130)) },
   { id: 'slip', label: 'Glissement long.', doc: 'orange > 0,12 (pic du pneu), rouge > 0,25 (blocage / patinage)', eval: (v) => high(maxOf(v.corners.map((c) => Math.abs(c.slipRatio))), 0.12, 0.25) },
   { id: 'alpha', label: 'Dérive', doc: 'orange > 8°, rouge > 14°', eval: (v) => high(maxOf(v.corners.map((c) => Math.abs(c.slipAngle))) * (180 / Math.PI), 8, 14) },
-  { id: 'clutch', label: 'Patinage embrayage', doc: 'orange > 150 tr/min d\'écart, rouge > 800 tr/min', eval: (v) => high(Math.abs(v.clutchSlipRpm), 150, 800) },
+  { id: 'clutch', label: 'Patinage embrayage', doc: 'pédale relâchée : orange > 150 tr/min d\'écart, rouge > 800 tr/min (débrayé, l\'écart est normal)', eval: (v) => (v.clutch.engagement() > 0.95 ? high(Math.abs(v.clutchSlipRpm), 150, 800) : 'ok') },
   { id: 'knock', label: 'Cliquetis', doc: 'orange : le calculateur retarde l\'allumage de plus de 3°, rouge : plus de 9°', eval: (v) => high(v.engine.knockRetard, 3, 9) },
   { id: 'rail', label: 'Pression d\'essence', doc: 'orange < 2,6 bar, rouge < 2 bar (contact mis)', eval: (v) => (v.engine.ignition ? low(v.engine.rail.bar, 2.6, 2) : 'ok') },
   { id: 'clutchT', label: 'Embrayage chaud', doc: 'orange > 250 °C, rouge > 380 °C (la garniture glace et patine)', eval: (v) => high(v.clutch.liningC, 250, 380) },

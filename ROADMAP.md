@@ -34,20 +34,21 @@ ZQSD/WASD, Espace, R, C, I, T, H, X, G, K, embrayage/boîte manuels et assistés
 - [x] Étape 4 bis : mécanique visible (vue technique, écorché, circuits, traces de gomme)
 - [x] Étape 6 : pneus (température, usure, pression + alertes), transfert de charge visible
 - [x] Étape 7 : carrosserie déformable, portières, électricité complète, refroidissement et huile, arbres élastiques, collisions de roue
-- [ ] Étape 8 : son (moteur, pneus, tôle), pièces détachables (pare-chocs, aileron, roue), décor
+- [x] Étape 8 : direction à crémaillère, crevaisons, habitacle réactif, coupe commune aux deux vues, son, manette, réglages, contrôle technique, pièces détachables (pare-chocs, roue), ville
+- [ ] Étape 9 (proposée) : étalonnage d'après les essais, son à l'oreille, détails de la ville demandés après conduite
 
 ## Visuel (retour de session 2)
 - [x] Pipeline d'intégration GLB + cahier des charges (docs/MODELS.md)
-- [ ] Modèle retenu intégré et recalé (en attente du fichier)
-- [ ] Environnement : décor, route/piste, bâtiments, arbres, barrières (modèles CC0/CC BY ou procédural)
+- [x] Modèle retenu intégré et recalé
+- [x] Environnement : ville procédurale (aucun fichier téléchargé)
 - [ ] Vue arrière / arches : vérification visuelle par le propriétaire
 
 ## Après les essais (priorités proposées)
 1. **Étalonnage** d'après les retours (raideurs, adhérence, embrayage, assistances).
-2. **Son moteur** (synthèse Web Audio pilotée par régime, charge, cylindres).
-3. ~~Collisions de roue~~ fait (étape 7) ; reste : roues arrachables.
+2. ~~Son moteur~~ fait (étape 8) ; reste : l'écouter et le régler.
+3. ~~Collisions de roue, roues arrachables~~ fait (étapes 7 et 8).
 4. ~~Déformation de la carrosserie~~ faite (étape 7, voir TECHNICAL_ARCHITECTURE.md §18) ; reste : déchirure de la tôle.
 5. **Modèles Blender/GLB** à la place des pièces paramétriques (carrosserie en premier), pipeline de remplacement pièce par pièce.
-6. Pneus avancés : carrossage, température, usure, surfaces (herbe, terre, mouillé).
+6. Pneus avancés : ~~température, usure, surfaces~~ faits ; reste : carrossage, route mouillée.
 7. Différentiel central / transmission intégrale, autres moteurs (V6, turbo), boîte robotisée.
-8. Cartes réelles (heightmap, routes), puis plusieurs véhicules — **seulement quand la première voiture sera jugée suffisante**.
+8. ~~Carte avec relief et routes~~ faite (étape 8) ; plusieurs véhicules — **seulement quand la première voiture sera jugée suffisante**.

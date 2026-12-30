@@ -2,7 +2,7 @@ import { Matrix3, Matrix4, Quaternion, Vector3 } from 'three';
 import type { ChassisState } from './corner';
 import { MATTER, beamForce, crushForce, foldHalfLength, type Matter } from './materials';
 import { clamp } from './math';
-import type { Prop } from './world';
+import { FLAT, type Prop, type Terrain } from './world';
 
 export type Region = 'avant' | 'arrière' | 'gauche' | 'droite' | 'toit' | 'capot' | 'coffre' | 'plancher';
 export type PanelId = 'porteG' | 'porteD' | 'capot' | 'coffre';
@@ -191,6 +191,7 @@ function poleDepth(prop: Prop, c: { x: number; y: number; z: number }, p: Vector
   return d;
 }
 
+const ZERO = { x: 0, y: 0, z: 0 };
 const SUB = 8; // sous-pas du choc : 1 920 calculs par seconde
 
 /**
@@ -219,6 +220,8 @@ export class CrashBody {
   peak = 0;
   impactSpeed = 0;
   private quiet = 1;
+  /** Obstacles descellés pendant ce pas (poteaux, bornes) : à coucher par le monde. */
+  readonly snapped: { prop: Prop; push: Vector3 }[] = [];
   /** Effort de chaque roue contre un obstacle (N, repère monde) et moment autour du pivot (N·m). */
   readonly wheelMoment = [0, 0, 0, 0];
   readonly wheelForce = [0, 0, 0, 0];
@@ -347,23 +350,74 @@ export class CrashBody {
    * Un pas de choc. Retourne l'impulsion (N·s) et le moment d'impulsion (N·m·s) à appliquer à la voiture, ou `null` sans contact.
    * @param absent panneaux ouverts ou arrachés : leurs points ne touchent plus rien.
    */
-  step(dt: number, ch: ChassisState, mass: number, inertia: { roll: number; yaw: number; pitch: number }, props: readonly Prop[], wheels: readonly WheelContact[], absent: (id: PanelId) => boolean): { J: Vector3; L: Vector3 } | null {
+  private readonly grid = new Float64Array(49);
+  private gx = 0;
+  private gz = 0;
+
+  /** Relève le relief autour d'un point : 7 × 7 hauteurs espacées de 1,1 m. */
+  private sample(t: Terrain, x: number, z: number): true {
+    this.gx = x - 3.3;
+    this.gz = z - 3.3;
+    for (let j = 0; j < 7; j++) for (let i = 0; i < 7; i++) this.grid[7 * j + i] = t.height(this.gx + 1.1 * i, this.gz + 1.1 * j);
+    return true;
+  }
+
+  private landHeight(x: number, z: number): number {
+    const u = Math.min(Math.max((x - this.gx) / 1.1, 0), 5.999);
+    const v = Math.min(Math.max((z - this.gz) / 1.1, 0), 5.999);
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const a = u - i;
+    const b = v - j;
+    const g = this.grid;
+    const k = 7 * j + i;
+    return (g[k] * (1 - a) + g[k + 1] * a) * (1 - b) + (g[k + 7] * (1 - a) + g[k + 8] * a) * b;
+  }
+
+  step(dt: number, ch: ChassisState, mass: number, inertia: { roll: number; yaw: number; pitch: number }, props: readonly Prop[], wheels: readonly WheelContact[], absent: (id: PanelId) => boolean, terrain: Terrain = FLAT): { J: Vector3; L: Vector3 } | null {
     this.force.fill(0);
     this.wheelMoment.fill(0);
     this.wheelForce.fill(0);
     this.total = 0;
     this.quiet += dt;
     const speed = ch.vel.length();
-    const near: Prop[] = [];
+    this.snapped.length = 0;
+    // boîtes englobantes (axes du monde) de la caisse et de chaque roue : presque tout le décor voisin est écarté ici
+    const m = 0.06 + speed * dt;
+    const ex = 2.42 * Math.abs(ch.fwd.x) + 0.92 * Math.abs(ch.up.x) + 1.1 * Math.abs(ch.right.x) + m;
+    const ey = 2.42 * Math.abs(ch.fwd.y) + 0.92 * Math.abs(ch.up.y) + 1.1 * Math.abs(ch.right.y) + m;
+    const ez = 2.42 * Math.abs(ch.fwd.z) + 0.92 * Math.abs(ch.up.z) + 1.1 * Math.abs(ch.right.z) + m;
+    const low = 2.4 * Math.abs(ch.fwd.y) + 1.05 * Math.abs(ch.right.y) + (ch.up.y > 0 ? 0.33 : 0.92) * Math.abs(ch.up.y);
+    const near: { p: Prop; body: boolean; wheels: number }[] = [];
     for (const p of props) {
-      const t = p.body.translation();
-      const r = p.radius ?? Math.hypot(...p.half);
-      const reach = 2.75 + r + speed * dt;
-      const dx = t.x - ch.pos.x;
-      const dz = t.z - ch.pos.z;
-      if (dx * dx + dz * dz < reach * reach && Math.abs(t.y - ch.pos.y) < p.half[1] + r + 1.5) near.push(p);
+      const t = p.body ? p.body.translation() : p.pos;
+      const q = p.body ? p.body.rotation() : p.rot;
+      let hx = p.half[0];
+      let hy = p.half[1];
+      let hz = p.half[2];
+      if (q.x || q.y || q.z) {
+        const [a, b, c] = p.half;
+        hx = Math.abs(1 - 2 * (q.y * q.y + q.z * q.z)) * a + Math.abs(2 * (q.x * q.y - q.z * q.w)) * b + Math.abs(2 * (q.x * q.z + q.y * q.w)) * c;
+        hy = Math.abs(2 * (q.x * q.y + q.z * q.w)) * a + Math.abs(1 - 2 * (q.x * q.x + q.z * q.z)) * b + Math.abs(2 * (q.y * q.z - q.x * q.w)) * c;
+        hz = Math.abs(2 * (q.x * q.z - q.y * q.w)) * a + Math.abs(2 * (q.y * q.z + q.x * q.w)) * b + Math.abs(1 - 2 * (q.x * q.x + q.y * q.y)) * c;
+      }
+      const dx = Math.abs(t.x - ch.pos.x);
+      const dy = t.y - ch.pos.y;
+      const dz = Math.abs(t.z - ch.pos.z);
+      if (dx > ex + hx || dz > ez + hz) continue;
+      const body = dy + hy > -low - m && dy - hy < ey;
+      let mask = 0;
+      wheels.forEach((w, k) => {
+        const r = w.radius + m;
+        if (r > m && Math.abs(t.x - w.hub.x) < hx + r && Math.abs(t.z - w.hub.z) < hz + r && Math.abs(t.y - w.hub.y) < hy + r) mask |= 1 << k;
+      });
+      if (body || mask) near.push({ p, body, wheels: mask });
     }
-    const ground = ch.pos.y - (0.33 * Math.abs(ch.up.y) + 1.05 * Math.abs(ch.right.y) + 2.4 * Math.abs(ch.fwd.y)) < 0.02;
+    const floor = terrain.height(ch.pos.x, ch.pos.z);
+    const relief = terrain.relief(ch.pos.x, ch.pos.z);
+    const ground = ch.pos.y - low - floor < 0.02 + relief;
+    // relief naturel : relevé une fois sur une petite grille, puis lu entre les mailles (des milliers de lectures par pas)
+    const land = ground && relief > 0.3 ? this.sample(terrain, ch.pos.x, ch.pos.z) : null;
     if (!near.length && !ground) return null;
 
     const h = dt / SUB;
@@ -374,12 +428,12 @@ export class CrashBody {
     const Rt = R.clone().transpose();
     const J = new Vector3();
     const L = new Vector3();
-    const st = near.map((p) => {
-      const lv = p.body.linvel();
-      const av = p.body.angvel();
-      const t = p.body.translation();
-      const m = p.dynamic ? p.body.mass() : Infinity;
-      return { p, t: new Vector3(t.x, t.y, t.z), rot: p.body.rotation(), v: new Vector3(lv.x, lv.y, lv.z), w: new Vector3(av.x, av.y, av.z), m, i: (m * (p.half[0] ** 2 + p.half[1] ** 2 + p.half[2] ** 2) * 2) / 9, J: new Vector3(), L: new Vector3() };
+    const st = near.map(({ p, body, wheels: mask }) => {
+      const lv = p.body ? p.body.linvel() : ZERO;
+      const av = p.body ? p.body.angvel() : ZERO;
+      const t = p.body ? p.body.translation() : p.pos;
+      const m = p.body && p.dynamic ? p.body.mass() : Infinity;
+      return { p, body, mask, load: new Vector3(), t: new Vector3(t.x, t.y, t.z), rot: p.body ? p.body.rotation() : p.rot, v: new Vector3(lv.x, lv.y, lv.z), w: new Vector3(av.x, av.y, av.z), m, i: (m * (p.half[0] ** 2 + p.half[1] ** 2 + p.half[2] ** 2) * 2) / 9, J: new Vector3(), L: new Vector3() };
     });
     const x = new Vector3();
     const r = new Vector3();
@@ -400,6 +454,7 @@ export class CrashBody {
       L.addScaledVector(tq, h);
       tq.applyMatrix3(Rt).divide(inertiaV).applyMatrix3(R);
       w.addScaledVector(tq, h);
+      if (o) o.load.addScaledVector(F, -1 / SUB);
       if (o && o.m < Infinity) {
         o.v.addScaledVector(F, -h / o.m);
         o.J.addScaledVector(F, -h);
@@ -409,9 +464,10 @@ export class CrashBody {
       }
     };
 
+    const skin = ground || st.some((o) => o.body);
     for (let s = 0; s < SUB; s++) {
       let sum = 0;
-      for (let i = 0; i < this.nodes.length; i++) {
+      for (let i = skin ? 0 : this.nodes.length; i < this.nodes.length; i++) {
         const nd = this.nodes[i];
         if (nd.panel && absent(nd.panel)) continue;
         x.set(nd.p.x + this.u[3 * i], nd.p.y + this.u[3 * i + 1], nd.p.z + this.u[3 * i + 2]);
@@ -421,10 +477,12 @@ export class CrashBody {
           const o = k < 0 ? null : st[k];
           let d: number;
           if (!o) {
-            d = -x.y;
+            d = (land ? this.landHeight(x.x, x.z) : terrain.height(x.x, x.z)) - x.y;
             if (d <= 0) continue;
-            n.set(0, 1, 0);
+            terrain.normal(x.x, x.z, n);
+            d *= n.y;
           } else {
+            if (!o.body) continue;
             d = nd.out && o.p.radius !== undefined ? poleDepth(o.p, o.t, x, tq.copy(nd.out).applyMatrix3(R), n) : penetration(o.p, o.t, o.rot, x, n);
             if (d <= 0) continue;
           }
@@ -464,13 +522,17 @@ export class CrashBody {
       if (st.length)
         for (let k = 0; k < wheels.length; k++) {
           const wh = wheels[k];
+          if (wh.radius <= 0 || !st.some((o) => o.mask & (1 << k))) continue;
           for (let a = 0; a < 16; a++) {
             const ang = (a & 7) * (Math.PI / 4);
             r.copy(wh.hub).sub(ch.pos).addScaledVector(wh.fwd, Math.cos(ang) * wh.radius).addScaledVector(ch.up, Math.sin(ang) * wh.radius).addScaledVector(wh.axle, (a < 8 ? 0.5 : -0.5) * wh.width);
             x.copy(r).add(pos);
             for (const o of st) {
+              if (!(o.mask & (1 << k))) continue;
               const d = penetration(o.p, o.t, o.rot, x, n);
               if (d <= 0 || n.y > 0.6) continue;
+              // bordure plus basse que le moyeu : le pneu l'escalade (c'est la suspension qui le voit), seul le choc de côté compte ici
+              if (o.t.y + o.p.half[1] < wh.hub.y - 0.12 && Math.abs(n.dot(wh.fwd)) > Math.abs(n.dot(wh.axle))) continue;
               hit = true;
               vr.crossVectors(w, r).add(v);
               const F = clamp(1.6e5 * d + (d > 0.05 ? 5e5 * (d - 0.05) : 0) - 900 * vr.dot(n), 0, 60000);
@@ -489,10 +551,11 @@ export class CrashBody {
     if (changed) this.version++;
     if (!hit) return null;
     for (const o of st)
-      if (o.m < Infinity && o.J.lengthSq() > 0) {
+      if (o.p.body && o.J.lengthSq() > 0) {
         o.p.body.applyImpulse({ x: o.J.x, y: o.J.y, z: o.J.z }, true);
         o.p.body.applyTorqueImpulse({ x: o.L.x, y: o.L.y, z: o.L.z }, true);
-      }
+        o.p.struck = (o.p.struck ?? 0) + o.J.length();
+      } else if (o.p.breaks !== undefined && o.load.length() > o.p.breaks) this.snapped.push({ prop: o.p, push: o.load });
     this.log(dt, speed);
     return { J, L };
   }

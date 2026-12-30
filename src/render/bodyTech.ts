@@ -166,7 +166,7 @@ export class BodyTech {
       this.hoses.push({ flow: fl, mat, hot });
     };
     hose(true, [[1.27, 0.02, -0.06], [1.45, 0.08, -0.16], [1.7, 0.08, -0.3], [1.9, 0.05, -0.325]]);
-    hose(false, [[1.9, -0.2, 0.325], [1.68, -0.26, 0.22], [1.45, -0.24, 0.02], [1.29, -0.16, -0.05]]);
+    hose(false, [[1.9, -0.2, 0.325], [1.7, -0.22, 0.24], [1.5, -0.1, 0.1], [1.33, -0.09, 0.0], [1.285, -0.13, -0.03]]);
 
     // ------------------------------------------------------------ étiquettes
     const mem = (id: string): Member => v.crash.members.find((m) => m.id === id)!;
@@ -311,8 +311,9 @@ export class BodyTech {
     for (const b of this.bulbs) {
       const l = clamp(b.level(), 0, 1.3);
       b.mat.color.copy(b.color).multiplyScalar(0.12 + 1.6 * l);
-      b.mesh.visible = b.ok();
-      b.halo.visible = l > 0.02 && (sys === null || sys === 'electricite' || sys === 'ensemble');
+      const shown = sys === null || sys === 'electricite' || sys === 'ensemble';
+      b.mesh.visible = b.ok() && shown;
+      b.halo.visible = l > 0.02 && shown;
       b.halo.scale.setScalar(b.size * (0.35 + 0.65 * Math.sqrt(l)));
       (b.halo.material as THREE.SpriteMaterial).opacity = Math.min(1, l) * 0.85;
     }

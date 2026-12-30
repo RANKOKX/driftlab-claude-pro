@@ -53,10 +53,11 @@ export class ElectricalSystem {
     return (b.rIntFull + b.rIntEmptyExtra * Math.pow(1 - clamp(this.soc, 0, 1), 2.5)) / Math.max(health, 0.05);
   }
 
-  /** Courant maximal de l'alternateur (A) au régime moteur donné : croît du régime d'enclenchement au régime de pleine charge. */
+  /** Courant maximal de l'alternateur (A) au régime moteur donné : il monte vite après l'amorçage, puis plafonne (environ la moitié au ralenti). */
   alternatorMax(engineRpm: number): number {
     const a = this.spec.alternator;
-    return a.maxA * clamp((engineRpm - a.cutInRpm) / (a.fullRpm - a.cutInRpm), 0.1, 1) * (engineRpm > a.cutInRpm * 0.6 ? 1 : 0);
+    if (engineRpm <= a.cutInRpm) return 0;
+    return a.maxA * Math.min(1, (1 - a.cutInRpm / engineRpm) / (1 - a.cutInRpm / a.fullRpm));
   }
 
   /** Décharge la batterie à un niveau donné (essai). */

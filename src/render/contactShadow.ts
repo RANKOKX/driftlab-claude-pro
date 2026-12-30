@@ -52,24 +52,37 @@ export class ContactShadow {
     for (let i = 0; i < 4; i++) this.tires.push(mk(tireTex, 0.5, 1.05, 0.55));
   }
 
-  /** `groundY` : hauteur du sol sous la voiture (0 sur le terrain plat). */
+  private readonly n = new THREE.Vector3();
+  private readonly x = new THREE.Vector3();
+  private readonly y = new THREE.Vector3();
+  private readonly m = new THREE.Matrix4();
+
+  /** Couche une tache sur le sol de normale `n`, tournée vers `f`. */
+  private lay(mesh: THREE.Mesh, f: THREE.Vector3): void {
+    this.x.copy(f).addScaledVector(this.n, -f.dot(this.n)).normalize();
+    this.y.crossVectors(this.n, this.x);
+    mesh.quaternion.setFromRotationMatrix(this.m.makeBasis(this.x, this.y, this.n));
+  }
+
+  /** `groundY` : hauteur du sol sous la voiture. Les taches suivent la pente, relevée aux quatre pneus. */
   update(v: Vehicle, pos: THREE.Vector3, quat: THREE.Quaternion, groundY = 0): void {
     this.fwd.set(1, 0, 0).applyQuaternion(quat);
-    const yaw = Math.atan2(-this.fwd.z, this.fwd.x);
+    this.n.set(0, 1e-4, 0);
+    for (const c of v.corners) if (c.inContact && c.normal.y > 0.7) this.n.add(c.normal);
+    this.n.normalize();
     const clearance = Math.max(pos.y - groundY - 0.485, 0);
     const k = 1 - smoothstep(0.1, 1.2, clearance);
-    this.body.position.set(pos.x, groundY + 0.012, pos.z);
-    this.body.rotation.set(-Math.PI / 2, 0, 0);
-    this.body.rotateZ(yaw);
+    this.body.position.set(pos.x, groundY, pos.z).addScaledVector(this.n, 0.012);
+    this.lay(this.body, this.fwd);
     this.mat[0].opacity = 0.5 * k;
     v.corners.forEach((c, i) => {
       const m = this.tires[i];
       const on = c.inContact;
       m.visible = on;
       if (!on) return;
-      m.position.set(c.contact.x, c.contact.y + 0.014, c.contact.z);
-      m.rotation.set(-Math.PI / 2, 0, 0);
-      m.rotateZ(Math.atan2(-this.fwd.z, this.fwd.x) + c.steer);
+      m.position.copy(c.contact).addScaledVector(this.n, 0.014);
+      this.lay(m, this.fwd);
+      m.rotateZ(c.steer);
       m.scale.set(1.0, c.axle.tire.width * 1.4, 1); // 1 m dans le sens de la marche, un peu plus large que le pneu
       this.mat[i + 1].opacity = 0.55 * smoothstep(0, 600, c.fn);
     });

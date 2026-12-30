@@ -331,14 +331,13 @@ export function buildPropshaft(): { tube: THREE.BufferGeometry; joint: THREE.Buf
 
 /** Ligne d'échappement dans le repère châssis (X avant, Y haut, Z droite) : tuyau, silencieux, embouts. */
 export function buildExhaust(collector: THREE.Vector3): THREE.BufferGeometry {
-  const pts = [collector, v3(collector.x - 0.1, collector.y - 0.1, collector.z - 0.03), v3(collector.x - 0.22, -0.28, 0.27), v3(0.7, -0.335, 0.3), v3(0.1, -0.345, 0.3), v3(-0.8, -0.345, 0.3), v3(-1.5, -0.335, 0.3), v3(-1.75, -0.325, 0.3)];
-  const pipe = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.3), 120, 0.03, 14, false);
-  const muffler = merge([
-    cyl(0.1, 0.62, 'x', 32).translate(-2.05, -0.305, 0.3),
-    cyl(0.1, 0.004, 'x', 32).translate(-1.74, -0.305, 0.3),
-    cyl(0.1, 0.004, 'x', 32).translate(-2.36, -0.305, 0.3),
-    cyl(0.045, 0.14, 'x', 20).translate(-2.4, -0.3, 0.255),
-    cyl(0.045, 0.14, 'x', 20).translate(-2.4, -0.3, 0.345),
-  ]);
-  return setUV(merge([pipe, muffler]), 4);
+  // le tube longe le tunnel, passe sous le réservoir et monte dans le silencieux posé en travers, juste devant le bouclier
+  const pts = [collector, v3(collector.x - 0.1, collector.y - 0.1, collector.z - 0.03), v3(collector.x - 0.22, -0.28, 0.27), v3(0.7, -0.335, 0.3), v3(0.1, -0.345, 0.3), v3(-0.8, -0.345, 0.3), v3(-1.45, -0.35, 0.31), v3(-1.92, -0.35, 0.3), v3(-2.09, -0.31, 0.27), v3(-2.15, -0.23, 0.22)];
+  const pipe = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.3), 140, 0.03, 14, false);
+  const muffler = merge([cyl(0.08, 0.66, 'z', 32).translate(-2.15, -0.205, 0), cyl(0.084, 0.012, 'z', 32).translate(-2.15, -0.205, 0.33), cyl(0.084, 0.012, 'z', 32).translate(-2.15, -0.205, -0.33)]);
+  // quatre sorties, chacune au centre d'une canule de la carrosserie
+  const tips = TIPS.map(([x, y, z]) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3([v3(-2.19, -0.185, z), v3(-2.24, -0.163, z), v3(x + 0.06, y, z), v3(x, y, z)]), 24, 0.025, 14, false));
+  return setUV(merge([pipe, muffler, ...tips]), 4);
 }
+/** Sorties d'échappement (repère châssis). */
+export const TIPS: [number, number, number][] = [-0.18, -0.06, 0.06, 0.18].map((z) => [-2.35, -0.155, z]);

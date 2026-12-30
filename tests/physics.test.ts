@@ -3,7 +3,7 @@ import { Engine, SliderCrank, valveLift } from '../src/sim/engine';
 import { Clutch, Gearbox, solveDriveline } from '../src/sim/drivetrain';
 import { SuspensionGeometry, makePose } from '../src/sim/suspensionGeometry';
 import { TIRE_B, TIRE_C, adhesionCurve, tireForces } from '../src/sim/tire';
-import { ackermann } from '../src/sim/vehicle';
+import { SteerLinkage } from '../src/sim/steering';
 import { sportCoupe as car } from '../src/vehicles/sportCoupe';
 import { RPM_TO_RAD, RAD_TO_RPM } from '../src/sim/math';
 
@@ -281,12 +281,26 @@ describe('suspension à double triangle', () => {
 });
 
 describe('direction', () => {
-  it('Ackermann : la roue intérieure braque plus que l\'extérieure', () => {
-    const [l, r] = ackermann(0.3, 2.62, 1.5, 1);
+  it('la roue intérieure braque plus que l\'extérieure : cela sort de la géométrie des biellettes', () => {
+    const c = car;
+    const g = new SuspensionGeometry(c.sus, [c.front.trackHalf, -c.cgHeight + c.front.tire.radius]);
+    const pose = g.poseAt(0, makePose());
+    const at = (rack: number): [number, number] => {
+      const l = new SteerLinkage(g, c.steering);
+      const r = new SteerLinkage(g, c.steering);
+      let a = 0;
+      let b = 0;
+      for (let i = 0; i < 8; i++) {
+        a = -l.solve(pose, rack, 0);
+        b = r.solve(pose, -rack, 0);
+      }
+      return [a, b];
+    };
+    const [l, r] = at(0.05);
     expect(l).toBeGreaterThan(r);
-    expect(r).toBeGreaterThan(0);
-    const [l2, r2] = ackermann(-0.3, 2.62, 1.5, 1);
-    expect(r2).toBeCloseTo(-l, 8);
-    expect(l2).toBeCloseTo(-r, 8);
+    expect(r).toBeGreaterThan(0.35);
+    const [l2, r2] = at(-0.05);
+    expect(r2).toBeCloseTo(-l, 6);
+    expect(l2).toBeCloseTo(-r, 6);
   });
 });

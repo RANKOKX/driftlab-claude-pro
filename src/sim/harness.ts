@@ -1,6 +1,6 @@
 import { clamp } from './math';
 
-export type CircuitId = 'phareG' | 'phareD' | 'jour' | 'arriere' | 'stop' | 'clignG' | 'clignD' | 'calculateur' | 'pompe' | 'ventilateur' | 'vitres' | 'abs' | 'bord';
+export type CircuitId = 'phareG' | 'phareD' | 'jour' | 'arriere' | 'stop' | 'clignG' | 'clignD' | 'calculateur' | 'pompe' | 'ventilateur' | 'vitres' | 'abs' | 'bord' | 'direction' | 'klaxon';
 
 export interface Circuit {
   id: CircuitId;
@@ -36,6 +36,9 @@ export interface HarnessInputs {
   abs: boolean;
   /** Moteurs de vitre : nombre qui tournent, et nombre bloqués en butée. */
   windows: number;
+  /** Courant demandé par le moteur de direction assistée (A) et bouton d'avertisseur. */
+  steering?: number;
+  horn?: boolean;
 }
 
 const COPPER = 1.72e-2; // Ω·mm²/m à 20 °C
@@ -107,6 +110,8 @@ export class Harness {
       c('vitres', 'Vitres électriques', 30, 2.5, 2.6),
       c('abs', 'Pompe ABS', 40, 4, 1.3),
       c('bord', 'Tableau de bord', 7.5, 0.75, 1.8),
+      c('direction', 'Direction assistée', 60, 10, 1.1),
+      c('klaxon', 'Avertisseur', 10, 1, 2.2),
     ];
     for (const x of this.circuits) this.map.set(x.id, x);
   }
@@ -150,6 +155,8 @@ export class Harness {
       vitres: inp.windows > 0 ? 1.45 / inp.windows : Infinity,
       abs: inp.abs ? 0.62 : Infinity,
       bord: inp.ignition ? load(32, 0, 'bord') : Infinity,
+      direction: inp.steering && inp.steering > 0.05 ? Math.max(V, 1) / inp.steering : Infinity,
+      klaxon: inp.horn ? 2.4 : Infinity,
     };
     let total = 0.02; // horloge et alarme, contact coupé
     for (const c of this.circuits) {
@@ -172,6 +179,12 @@ export class Harness {
     this.fanOmega = Math.max(0, this.fanOmega + (dt * (0.045 * fan.I - 3.4e-5 * this.fanOmega * this.fanOmega - 0.02)) / 0.0032);
     this.total = total;
     return total;
+  }
+
+  /** Tension disponible au bout d'un circuit (V) : 0 si son fusible a fondu ou si son câble est coupé. */
+  supply(id: CircuitId, volts: number): number {
+    const c = this.get(id);
+    return c.blown || c.cut || c.short ? 0 : Math.max(0, volts - c.I * c.wireR);
   }
 
   /** Change un fusible fondu (il refond aussitôt si le court-circuit est toujours là). */

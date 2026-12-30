@@ -1,6 +1,6 @@
 # DriftLab
 
-Simulateur automobile physique dans le navigateur : moteur thermique à l'angle vilebrequin, embrayage, boîte, différentiel, suspensions à double triangle, pneus à glissement combiné. Gratuit, open source (MIT).
+Simulateur automobile physique dans le navigateur : moteur thermique à l'angle vilebrequin, embrayage, boîte, différentiel, direction à crémaillère, suspensions à double triangle, pneus qui se crèvent, tôle qui se froisse, et une ville côtière pour rouler. Gratuit, open source (MIT).
 
 ## Lancer
 
@@ -29,6 +29,18 @@ Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte
 - Onglet **Eau et huile** : températures, radiateur, ventilateur, pression d'huile.
 - En conduite, la barre en haut à gauche commande phares, clignotants, nuit, portières, capot, coffre, vitres et crash-tests. Clavier : `,` `;` clignotants, `:` détresse, `0` nuit, touche à droite du `0` portières, `M` capot.
 
+### Direction, habitacle et coupe
+- Onglet **Direction** : volant, colonne, cardans, barre de torsion, pignon, crémaillère, biellettes, assistance. Le volant de l'habitacle et celui de la vue technique sont la même pièce.
+- **Voir à travers** (curseur en bas) : une coupe traverse la voiture de l'avant vers l'arrière et découvre la mécanique qui tourne dessous, en conduite, dans l'habitacle ou en vue technique.
+- Habitacle : aiguilles, voyants, pédales, levier, frein à main, écran central (carte, efforts sur les pneus, températures) lisent la simulation ; les trois rétroviseurs montrent vraiment ce qu'il y a derrière.
+- **Contrôle technique** : la voiture est essayée sur un banc pendant qu'on joue ; 23 mesures sont comparées aux valeurs de vraies voitures.
+
+### Ville
+Boulevard de palmiers, centre-ville, plage et jetée, autoroute surélevée, rivière bétonnée, collines et observatoire, port, parking à étages, friches, et l'aire d'essai d'origine (rampes, crash-tests, herse à pneus). Bouton **Carte**, clic sur la mini-carte ou deuxième touche à droite du `0` : cliquer un lieu ou n'importe quelle rue. Circulation avec feux, voitures garées, poteaux et mobilier qui cèdent ; `0` pour la nuit.
+
+### Réglages (Échap)
+Qualité (auto, basse, moyenne, haute, ultra), ombres, netteté, distance, détails, rétroviseurs, circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. En qualité auto, le jeu allège la ville avant de toucher à la netteté.
+
 ## Contrôles
 
 | Action | Touches |
@@ -39,7 +51,10 @@ Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte
 | Accélérer / freiner / tourner | Z Q S D ou W A S D ou flèches |
 | Frein à main | Espace |
 | Contact / démarreur | I |
-| Réinitialiser la voiture | R |
+| Carte de la ville | 2e touche à droite du 0 (ou bouton Carte, ou clic sur la mini-carte) |
+| Réglages | Échap |
+| Réparer et revenir au dernier endroit choisi | R |
+| Klaxon | touche à gauche de Maj droite |
 | Automatique ⇄ manuel | T |
 | Manuel : embrayage | Maj (maintenir) |
 | Manuel : rapport | E / F (suivant / précédent) ou 1–6, N point mort, V marche arrière |
@@ -54,10 +69,12 @@ Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte
 | Essais : percer le réservoir / étincelle / explosion forcée | L / O / Retour arrière |
 | Répartition de freinage avant/arrière | `]` / `[` (ou pavé `+` / `-`) |
 | Caméra | C (poursuite, intérieur, inspection, libre) |
-| Carrosserie → fantôme → mécanique | X |
+| Carrosserie → transparente → sans caisse → mécanique seule | X |
 | Télémétrie / aide | G / K |
 
 Caméra libre : clic droit maintenu + ZQSD/WASD, E/F monter-descendre, Maj accélère.
+
+Manette : gâchettes accélérateur et frein, stick gauche volant, A frein à main, B embrayage, gâchettes hautes rapports, X vue technique, Y caméra, Start réglages, Select carte, croix gauche/droite clignotants, croix haut contact, clic du stick gauche klaxon.
 
 ## Déployer sur GitHub Pages
 1. Créer un dépôt et pousser ce projet sur `main`.

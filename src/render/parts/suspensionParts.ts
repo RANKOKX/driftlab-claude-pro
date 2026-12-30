@@ -41,8 +41,8 @@ export interface KnuckleParts {
   tieRodPoint: THREE.Vector3;
 }
 
-/** Fusée, origine = rotule inférieure, axe de pivot vers la rotule supérieure ; moyeu au point (s,y) = hubRel. */
-export function buildKnuckle(upperRel: [number, number], hubRel: [number, number]): KnuckleParts {
+/** Fusée, origine = rotule inférieure, axe de pivot vers la rotule supérieure ; moyeu au point (s,y) = hubRel. `arm` : bras de direction (essieu avant). */
+export function buildKnuckle(upperRel: [number, number], hubRel: [number, number], arm3?: THREE.Vector3): KnuckleParts {
   const [us, uy] = upperRel;
   const [hs, hy] = hubRel;
   const shape = new THREE.Shape([
@@ -59,8 +59,8 @@ export function buildKnuckle(upperRel: [number, number], hubRel: [number, number
   plate.rotateY(-Math.PI / 2); // (s, y, profondeur) -> (z, y, -x)
   const boss = cyl(0.05, 0.062, 'z', 28).translate(0, hy, hs - 0.0);
   const bossRing = cyl(0.058, 0.01, 'z', 28).translate(0, hy, hs - 0.03);
-  const tie = v3(-0.118, hy - 0.035, hs - 0.005);
-  const arm = tubeBetween(v3(-0.02, hy, hs - 0.01), tie, 0.011, 10);
+  const tie = arm3?.clone() ?? v3(-0.118, hy - 0.035, hs - 0.005);
+  const arm = tubeBetween(v3(0.02 * Math.sign(tie.x), hy, hs - 0.01), tie, 0.011, 10);
   const lowerStud = tubeBetween(v3(0, 0, 0), v3(0, 0.03, 0.002), 0.008, 8, 0.012);
   const body = merge([plate, boss, bossRing, arm, lowerStud]);
   const joints = merge([sphere(0.021, 0, 0, 0, 14), sphere(0.019, 0, uy, us, 14), sphere(0.011, tie.x, tie.y, tie.z, 10)]);

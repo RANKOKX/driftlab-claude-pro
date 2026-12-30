@@ -2,7 +2,7 @@ import { Quaternion, Vector3 } from 'three';
 import { penetration, type CrashBody, type PanelId } from './body';
 import type { ChassisState } from './corner';
 import { clamp } from './math';
-import type { PhysicsWorld } from './world';
+import type { Prop } from './world';
 
 interface PanelSpec {
   id: PanelId;
@@ -103,7 +103,7 @@ export class HingedPanel {
   }
 
   /** @returns 'arraché' si la charnière vient de céder. */
-  step(dt: number, ch: ChassisState, crash: CrashBody, physics: PhysicsWorld, react: (F: Vector3, at: Vector3) => void): boolean {
+  step(dt: number, ch: ChassisState, crash: CrashBody, near: readonly Prop[], react: (F: Vector3, at: Vector3) => void): boolean {
     if (this.detached) return false;
     const { spec } = this;
     const w = this.arm.length();
@@ -184,10 +184,9 @@ export class HingedPanel {
     }
     // panneau ouvert qui touche un obstacle
     let load = hingeLoad;
-    for (const p of spec.strut && bend > 0.08 ? [] : physics.props) {
-      const c = p.body.translation();
-      if (Math.hypot(c.x - ch.pos.x, c.z - ch.pos.z) > 4 + (p.radius ?? Math.hypot(...p.half))) continue;
-      const rot = p.body.rotation();
+    for (const p of spec.strut && bend > 0.08 ? [] : near) {
+      const c = p.body ? p.body.translation() : p.pos;
+      const rot = p.body ? p.body.rotation() : p.rot;
       for (const u of [1, 0.6])
         for (const h of [-0.18, 0.16]) {
           this.place(f.copy(this.arm).multiplyScalar(u).addScaledVector(spec.strut ? t.set(0, 0, 1) : t.set(0, 1, 0), h * (spec.strut ? 2.5 : 1)));

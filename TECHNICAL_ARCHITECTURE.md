@@ -12,7 +12,7 @@ Simulateur automobile physique dans le navigateur. Rendu **Three.js**, collision
 | Build / déploiement | Vite + GitHub Actions + GitHub Pages | Gratuit, `base: './'` : fonctionne sous n'importe quel nom de dépôt |
 | Vérification | TypeScript strict + Vitest | Vérifications statiques et cohérence des formules sans lancer de partie |
 
-**Pas de BeamNG-like soft-body pour l'instant.** Le châssis est un corps rigide Rapier. L'architecture est prévue pour accueillir un solveur de poutres (voir §7), mais rien n'est prétendu : il n'y a aucune déformation implémentée.
+Le châssis est un corps rigide Rapier entouré d'une peau de tôle déformable calculée ici (§18).
 
 ## 2. Arborescence
 
@@ -36,7 +36,9 @@ src/
     parts/             wheelParts (pneu, jante, disque, étrier), suspensionParts,
                        powertrainParts (moteur, boîte, pont, échappement), bodyParts (coque, habitacle)
   input/controls.ts    clavier AZERTY/QWERTY avec lissage des pédales
-  ui/hud.ts cluster.ts affichage tête haute, combiné d'instruments dessiné en canvas
+  audio/               voix de la voiture (AudioWorklet), fond sonore de la ville
+  city/                plan de la ville, sols, bâtiments, mobilier, circulation, matières, carte (§23)
+  ui/                  affichage tête haute, vue technique, réglages, carte, contrôle technique
   main.ts              boucle : pas fixe 240 Hz + interpolation visuelle
 tests/                 formules physiques, géométries, assemblage statique
 ```
@@ -171,7 +173,7 @@ Sous-pas ≤ 2° de vilebrequin et ≤ 0,25 ms ; gaz et mécanique avancent ense
 | Vide servo | < 40 % | < 15 % |
 | Circuits de frein | > 100 bar | circuit perdu (ou > 130 bar) |
 | Glissement long. / dérive | > 0,12 / > 8° | > 0,25 / > 14° |
-| Patinage embrayage | > 150 tr/min | > 800 tr/min |
+| Patinage embrayage (pédale relâchée) | > 150 tr/min | > 800 tr/min |
 | Choc ΔV | > 3 m/s | > 6 m/s |
 | Santés moteur / pneus / freins / batterie | < 60 / 70 / 60 / 70 % | < 20 / 40 / 30 / 30 % |
 | Carbonisation | > 10 % | > 30 % |
@@ -203,3 +205,28 @@ Température des pneus : sera ajoutée avec le modèle thermique des pneus (éta
 - **Circuits** : `I = U / (R_appareil + R_câble)`, `R_câble = ρ·L/S`. Fusible : chaleur `(I / 1,35·calibre)²`, constante de temps 0,6 s. Filament : `R ∝ T^1,2`, rayonnement `T⁴`, flux `∝ T^8,8` (soit environ `U^3,4`).
 - **Refroidissement** : trois masses (bloc 46 kJ/K, eau, huile) ; radiateur `UA ∝ débit d'air^0,62`. Viscosité d'huile par la loi de Vogel : elle module les frottements du moteur.
 - **Demi-arbres** : `τ = k·θ + c·θ̇`, `k = G·π·d⁴/(32·L)`. Couronne, planétaires, roues et embrayage résolus ensemble en implicite (stable avec la raideur des pneus).
+
+## 20. Direction (`src/sim/steering.ts`, `render/linkages.ts`)
+- **Inconnue** : la position de la crémaillère. Le volant (inertie, frottement, main) lui est relié par une barre de torsion ; l'assistance suit le couple mesuré dans cette barre et dépend de la vitesse et de la tension du réseau.
+- **Roues** : pour chaque position de crémaillère et de suspension, `SteerLinkage.solve` cherche l'angle de braquage qui garde la longueur de la biellette. Ackermann, braquage induit par le débattement et effet d'une biellette pliée en sortent sans formule dédiée.
+- **Retour** : chasse mécanique et chasse pneumatique du pneu donnent le couple au pivot, ramené à la crémaillère par le rapport cinématique. 8 sous-pas par pas de 1/240 s.
+
+## 21. Pneus crevés (`src/sim/tireState.ts`, `render/tireShape.ts`)
+- La pression vient de la masse d'air et de sa température ; un trou la laisse partir au débit d'un orifice (sonique puis subsonique). À plat, la carcasse chauffe et se déchire selon l'effort et la vitesse, puis la jante porte.
+- Le nuanceur du pneu écrase la bande de roulement contre le plan de contact relevé par la physique (bordure comprise) et gonfle le flanc d'autant.
+
+## 22. Habitacle, coupe et son
+- `render/cockpit.ts` : planche de bord, instruments à aiguilles, volant sur l'axe de la colonne, pédales, levier relié aux tringles de boîte (`mech.shift`), écran central. `render/seeThrough.ts` : un plan de coupe partagé par toutes les matières de la caisse, un fantôme transparent derrière lui.
+- `render/mirrors.ts` : une seule vue arrière, dessinée une image sur deux dans un coin de l'écran puis copiée ; chaque glace y lit la direction réfléchie pour l'œil du conducteur, selon son orientation et sa courbure. Rien n'est calculé hors de la vue intérieure.
+- `audio/voice.worklet.js` : la pression sonore du moteur vient du débit des soupapes calculé avec les pressions de cylindre ; pneus, vent, démarreur, chocs. `audio/citySound.ts` : rumeur, vagues, voitures qui passent (Doppler), klaxons.
+- `sim/audit.ts` : générateur qui essaie une voiture neuve sur une piste vide, par tranches de moins de 100 ms.
+
+## 23. Ville (`src/city/`)
+- **Un seul plan** (`layout.ts`, `roads.ts`) : rues, volumes, enseignes, mobilier, voitures, rubans de route, lieux. Physique, dessin, circulation et carte le lisent tous ; ce qu'on voit est ce qu'on touche. Tirage au sort à graine fixe : la ville est la même à chaque partie.
+- **Physique** (`physics.ts`, `sim/world.ts`) : 10 000 obstacles, mais seuls ceux à moins de 70 m existent dans Rapier (`PhysicsWorld.follow`). Relief par fonction (`Terrain`), dalles et maillages pour les sols porteurs. Un poteau cède au-delà de son effort de descellement (`Prop.breaks`, `Vehicle.onSnap`) et devient un corps libre.
+- **Sols** (`streets.ts`) : les surfaces au même niveau sont découpées en cases (dernier peint gagnant) puis regroupées, pour éviter le scintillement de deux plans superposés. Marquage au sol, usure, plaques et lumière des lampadaires sont calculés dans le nuanceur (`groundMaterial`) à partir des coordonnées de chaussée.
+- **Bâtiments** (`buildings.ts`, `facadeMaterial`) : une matière unique, 19 images de façades et de toits dessinées au lancement dans une texture à étages ; derrière chaque vitre, le nuanceur calcule une pièce en perspective.
+- **Instances** (`pools.ts`, `life.ts`) : palmiers, arbres, mobilier et voitures en deux niveaux de détail, liste refaite quand la caméra bouge de 7 m. À moins de 27 m, ce qui peut bouger reçoit un corps endormi. Voitures heurtées : creux et plis dans le nuanceur, selon l'impulsion reçue.
+- **Circulation** (`traffic.ts`) : modèle du conducteur intelligent de Treiber, feux décalés, priorité au carrefour. Près du joueur, chaque voiture est un corps de sa vraie masse poussé à la vitesse voulue ; dès qu'un choc l'en écarte, elle devient libre.
+- **Ombres** (`render/cityShadow.ts`) : le soleil est fixe, donc une carte de toute la ville est rendue une fois, et une carte proche (±95 m) quand la voiture a bougé de 26 m. Lues par toutes les matières éclairées via `CITY_SHADOW` ; l'ombre fine de la voiture reste dynamique.
+- **Ajouter un lieu** : une ligne dans `plan.places` (`layout.ts`) suffit ; il apparaît sur la carte.

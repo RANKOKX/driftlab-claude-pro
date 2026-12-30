@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import type { Vehicle } from '../sim/vehicle';
 import { clamp, smoothstep } from '../sim/math';
+import { TIPS } from './parts/powertrainParts';
+import { SURFACES } from '../sim/surfaces';
 import { Particles } from './fuelFx';
 
+const NONE = [0, 0, 0, 0];
 const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
 
 /** Fumée de gomme, débris de pneu, gaz d'échappement, fumée et étincelles de freins, fumée d'embrayage. Lecture seule de la simulation. */
@@ -10,9 +13,15 @@ export class DriveFx {
   readonly group = new THREE.Group();
   private readonly smoke = new Particles(1500, false, true);
   private readonly bits = new Particles(260, false);
-  private readonly sparks = new Particles(200, true);
+  private readonly sparks = new Particles(420, true);
   private readonly acc = [0, 0, 0, 0];
   private readonly hot = [0, 0, 0, 0];
+  private readonly rim = [0, 0, 0, 0];
+  private readonly dust = [0, 0, 0, 0];
+  private readonly was = [1, 1, 1, 1];
+  /** Réglages du menu : quantité de fumée (0 = aucune) et étincelles. */
+  density = 1;
+  sparksOn = true;
   private bitAcc = 0;
   private exhAcc = 0;
   private clutchAcc = 0;
@@ -24,9 +33,16 @@ export class DriveFx {
     this.group.add(this.smoke.points, this.bits.points, this.sparks.points);
   }
 
-  update(dt: number, v: Vehicle, camera: THREE.PerspectiveCamera): void {
+  /** @param bangs par roue : éclatement (1) ou lambeau qui se détache (0,35) depuis la dernière image. */
+  update(dt: number, v: Vehicle, camera: THREE.PerspectiveCamera, bangs: readonly number[] = NONE): void {
     const scale = this.viewportHeight() / (2 * Math.tan((camera.fov * Math.PI) / 360));
-    for (const s of [this.smoke, this.bits, this.sparks]) s.material.uniforms.scale.value = scale;
+    const ground = Math.min(...v.corners.map((c) => (c.inContact ? c.contact.y : v.ch.pos.y - 0.5)));
+    for (const s of [this.smoke, this.bits, this.sparks]) {
+      s.material.uniforms.scale.value = scale;
+      s.material.uniforms.ground.value = ground;
+    }
+    this.smoke.points.visible = this.density > 0;
+    this.sparks.points.visible = this.sparksOn;
     const speed = Math.abs(v.speed);
     // radiateur percé ou eau qui bout : vapeur blanche à l'avant, gouttes au sol
     const cool = v.cooling;
@@ -57,7 +73,7 @@ export class DriveFx {
       if (c.inContact) {
         // la gomme fume quand la température de contact dépasse ~130 °C ; le débit suit la puissance de frottement
         const vapor = smoothstep(115, 235, tire.flashC) * smoothstep(4000, 32000, tire.slipPower);
-        const rate = vapor * (28 + 42 * clamp(tire.slipPower / 60000, 0, 1));
+        const rate = this.density * vapor * (28 + 42 * clamp(tire.slipPower / 60000, 0, 1));
         this.acc[i] = Math.min(this.acc[i] + rate * dt, 6);
         // la fumée part dans le sens où la bande de roulement balaie le sol
         const rw = c.omega * c.reff;
@@ -93,6 +109,7 @@ export class DriveFx {
           this.bits.emit({ x: c.contact.x, y: c.contact.y + 0.03, z: c.contact.z, vx: vel.x * 0.4 + fx * throwV * 1.6 + rnd(-1.2, 1.2), vy: rnd(0.6, 2.6), vz: vel.z * 0.4 + fz * throwV * 1.6 + rnd(-1.2, 1.2), life: rnd(0.35, 0.8), s0: 0.028, s1: 0.02, c0: [0.03, 0.03, 0.03], c1: [0.05, 0.05, 0.05], a0: 1, gravity: 9.81, drag: 0.5 });
         }
       }
+      this.tyreFx(dt, v, i, bangs[i]);
       // freins très chauds : fumée de garniture et étincelles en freinant
       const t = c.temp;
       if (t > 500 && c.inContact) {
@@ -111,7 +128,8 @@ export class DriveFx {
       this.exhAcc += (4 + e.airFlowKgs * 160) * dt;
       while (this.exhAcc >= 1) {
         this.exhAcc -= 1;
-        const p = this.t.set(-2.2, -0.24, rnd(-0.18, 0.18)).applyQuaternion(v.ch.quat).add(v.ch.pos);
+        const tip = TIPS[Math.floor(Math.random() * TIPS.length)];
+        const p = this.t.set(tip[0] - 0.03, tip[1], tip[2]).applyQuaternion(v.ch.quat).add(v.ch.pos);
         const out = 1.2 + e.airFlowKgs * 60;
         this.smoke.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x - v.ch.fwd.x * out + rnd(-0.1, 0.1), vy: rnd(0.05, 0.35), vz: vel.z - v.ch.fwd.z * out + rnd(-0.1, 0.1), life: rnd(0.5, 1.1), s0: 0.07, s1: rnd(0.4, 0.75), c0: [0.72, 0.74, 0.78], c1: [0.8, 0.82, 0.85], a0: 0.1, drag: 2.2 });
       }
@@ -131,7 +149,54 @@ export class DriveFx {
     this.sparks.update(dt);
   }
 
+  /** Éclatement, gomme qui part en morceaux, jante qui racle, poussière et éclaboussures des sols meubles. */
+  private tyreFx(dt: number, v: Vehicle, i: number, bang: number): void {
+    const c = v.corners[i];
+    const tire = v.tires[i];
+    const vel = v.ch.vel;
+    const speed = vel.length();
+    const at = c.inContact ? c.contact : c.hub;
+    const chunk = (n: number, size: number): void => {
+      for (let k = 0; k < n; k++) this.bits.emit({ x: at.x, y: at.y + rnd(0.03, 0.2), z: at.z, vx: vel.x * rnd(0.2, 0.8) + rnd(-3, 3), vy: rnd(0.8, 4.5), vz: vel.z * rnd(0.2, 0.8) + rnd(-3, 3), life: rnd(0.9, 1.9), s0: size * rnd(0.6, 1.4), s1: size * 0.8, c0: [0.03, 0.03, 0.035], c1: [0.05, 0.05, 0.05], a0: 1, gravity: 9.81, drag: 0.35 });
+    };
+    if (bang > 0) {
+      const n = Math.round(26 * bang * Math.max(this.density, 0.3));
+      for (let k = 0; k < n; k++) {
+        const a = rnd(0, 6.283);
+        const s = rnd(1, 5) * bang;
+        this.smoke.emit({ x: at.x, y: at.y + rnd(0.04, 0.3), z: at.z, vx: vel.x * 0.5 + Math.cos(a) * s, vy: rnd(0.2, 1.8), vz: vel.z * 0.5 + Math.sin(a) * s, life: rnd(0.7, 1.8), s0: rnd(0.12, 0.3), s1: rnd(0.9, 1.9), c0: [0.88, 0.88, 0.88], c1: [0.72, 0.73, 0.75], a0: 0.5, drag: 2.4 });
+      }
+      chunk(Math.round(16 * bang), 0.07);
+    }
+    // la carcasse se déchire : morceaux de gomme projetés en continu
+    const torn = this.was[i] - tire.carcass;
+    this.was[i] = tire.carcass;
+    if (torn > 0 && torn < 0.2) chunk(Math.min(6, Math.floor(torn * 260 + Math.random())), 0.055);
+    // métal sur la route : jante nue, jante qui touche à travers le pneu à plat, ou moyeu qui traîne
+    const load = c.lost ? (v.ch.pos.y < 1.2 ? 5000 : 0) : c.inContact && tire.carcass < 0.45 ? c.fn : tire.flat ? c.rimForce * 0.25 : 0;
+    const slide = c.lost ? speed : Math.max(c.slipSpeed, speed * 0.25);
+    if (load > 200 && speed > 1.5) {
+      this.rim[i] = Math.min(this.rim[i] + dt * Math.min((load * slide) / 60, 420), 20);
+      while (this.rim[i] >= 1) {
+        this.rim[i] -= 1;
+        this.sparks.emit({ x: at.x + rnd(-0.06, 0.06), y: c.lost ? at.y - 0.17 : at.y + 0.02, z: at.z + rnd(-0.12, 0.12), vx: vel.x * rnd(0.3, 0.9) + rnd(-2, 2), vy: rnd(0.3, 3.4), vz: vel.z * rnd(0.3, 0.9) + rnd(-2, 2), life: rnd(0.25, 0.8), s0: rnd(0.02, 0.045), s1: 0.008, c0: [1, 0.86, 0.45], c1: [1, 0.3, 0.05], a0: 1, gravity: 9.81, drag: 0.35 });
+      }
+    }
+    // sols meubles : poussière ou gerbes d'eau derrière la roue
+    if (!c.inContact) return;
+    const g = SURFACES[c.surface];
+    const wet = c.surface === 'eau';
+    const lift = (g.dust * smoothstep(2, 16, speed + 1.5 * c.slipSpeed) + (wet ? smoothstep(2, 10, speed) : 0)) * this.density;
+    if (lift <= 0) return;
+    this.dust[i] = Math.min(this.dust[i] + dt * lift * (wet ? 60 : 32), 6);
+    while (this.dust[i] >= 1) {
+      this.dust[i] -= 1;
+      this.smoke.emit({ x: at.x + rnd(-0.1, 0.1), y: at.y + 0.06, z: at.z + rnd(-0.12, 0.12), vx: vel.x * 0.35 + rnd(-0.8, 0.8), vy: wet ? rnd(1, 3.2) : rnd(0.3, 1.3), vz: vel.z * 0.35 + rnd(-0.8, 0.8), life: wet ? rnd(0.4, 0.8) : rnd(1.2, 3), s0: rnd(0.15, 0.3), s1: wet ? 0.8 : rnd(1.6, 3.2), c0: g.color, c1: g.color, a0: wet ? 0.4 : 0.3, drag: 1.2, gravity: wet ? 9.81 : 0.05 });
+    }
+  }
+
   reset(): void {
+    this.was.fill(1);
     this.smoke.clear();
     this.bits.clear();
     this.sparks.clear();

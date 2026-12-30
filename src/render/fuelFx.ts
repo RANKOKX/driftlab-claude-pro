@@ -94,10 +94,10 @@ export class Particles {
       transparent: true,
       depthWrite: false,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      uniforms: puffy ? { scale: { value: 800 }, map: { value: puffTexture() } } : { scale: { value: 800 } },
+      uniforms: puffy ? { scale: { value: 800 }, ground: { value: 0 }, map: { value: puffTexture() } } : { scale: { value: 800 }, ground: { value: 0 } },
       vertexShader: puffy
-        ? `attribute float size; attribute float alpha; attribute float seed; attribute vec3 color; uniform float scale; varying float vA; varying vec3 vC; varying vec3 vS;
-        void main(){ vA = alpha; vC = color; float a = seed * 6.283 + size * (seed - 0.5) * 1.6; vS = vec3(cos(a), sin(a), floor(fract(seed * 7.0) * 4.0)); vec3 q = position; q.y = max(q.y, size * 0.6); vec4 mv = modelViewMatrix * vec4(q,1.0); gl_PointSize = max(size * 1.35 * scale / -mv.z, 0.0); gl_Position = projectionMatrix * mv; }`
+        ? `attribute float size; attribute float alpha; attribute float seed; attribute vec3 color; uniform float scale; uniform float ground; varying float vA; varying vec3 vC; varying vec3 vS;
+        void main(){ vA = alpha; vC = color; float a = seed * 6.283 + size * (seed - 0.5) * 1.6; vS = vec3(cos(a), sin(a), floor(fract(seed * 7.0) * 4.0)); vec3 q = position; q.y = max(q.y, ground + size * 0.6); vec4 mv = modelViewMatrix * vec4(q,1.0); gl_PointSize = max(size * 1.35 * scale / -mv.z, 0.0); gl_Position = projectionMatrix * mv; }`
         : `attribute float size; attribute float alpha; attribute vec3 color; uniform float scale; varying float vA; varying vec3 vC;
         void main(){ vA = alpha; vC = color; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = max(size * scale / -mv.z, 0.0); gl_Position = projectionMatrix * mv; }`,
       fragmentShader: puffy
@@ -174,6 +174,8 @@ export class FuelFx {
   readonly group = new THREE.Group();
   /** Amplitude de secousse à appliquer à la caméra (m), décroissante. */
   shake = 0;
+  /** Hauteur du sol sous la voiture. */
+  ground = 0;
   private readonly flames = new Particles(900, true);
   private readonly smoke = new Particles(700, false, true);
   private readonly drips = new Particles(500, false);
@@ -223,14 +225,14 @@ export class FuelFx {
     if (ev.type === 'explosion') {
       this.ballT = 0;
       this.ballR = ev.fireballRadius;
-      this.ballCenter.set(ev.center.x, Math.max(ev.center.y, 0.4), ev.center.z);
+      this.ballCenter.set(ev.center.x, Math.max(ev.center.y, this.ground + 0.4), ev.center.z);
       for (const o of [this.ball, this.core, this.ring]) o.visible = true;
       this.shake = Math.max(this.shake, 0.6);
       for (let i = 0; i < 260; i++) {
         const a = rnd(0, Math.PI * 2);
         const e = rnd(-0.15, 1);
         const sp = rnd(4, 16);
-        this.smoke.emit({ x: ev.center.x, y: 0.5, z: ev.center.z, vx: Math.cos(a) * sp * 0.5, vy: rnd(3, 12) * (0.5 + e), vz: Math.sin(a) * sp * 0.5, life: rnd(3, 6), s0: 1.5, s1: rnd(5, 9), c0: [0.12, 0.1, 0.09], c1: [0.2, 0.2, 0.2], a0: 0.65, drag: 0.4 });
+        this.smoke.emit({ x: ev.center.x, y: this.ground + 0.5, z: ev.center.z, vx: Math.cos(a) * sp * 0.5, vy: rnd(3, 12) * (0.5 + e), vz: Math.sin(a) * sp * 0.5, life: rnd(3, 6), s0: 1.5, s1: rnd(5, 9), c0: [0.12, 0.1, 0.09], c1: [0.2, 0.2, 0.2], a0: 0.65, drag: 0.4 });
       }
     }
   }
@@ -279,7 +281,7 @@ export class FuelFx {
       const b = f.puddles[i];
       const d = Math.hypot(b.x - a.x, b.z - a.z);
       if (d < 0.05 || d > 3) continue;
-      this.p.set((a.x + b.x) / 2, 0.0065, (a.z + b.z) / 2);
+      this.p.set((a.x + b.x) / 2, this.ground + 0.0065, (a.z + b.z) / 2);
       this.q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-(b.z - a.z), b.x - a.x));
       this.s.set(d / 2 + 0.08, 1, Math.max(0.06, Math.min(a.radius, b.radius)));
       this.m.compose(this.p, this.q, this.s);

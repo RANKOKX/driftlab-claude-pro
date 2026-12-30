@@ -221,7 +221,7 @@ describe('ABS (quart de véhicule, logique seule, aucune partie)', () => {
   const abs = quarterCar(true, 1.8);
   it('sans ABS, pédale à fond : la roue se bloque (glissement ≈ -1)', () => {
     expect(locked.omega).toBeLessThan(2);
-    expect(locked.meanSlip).toBeLessThan(-0.85);
+    expect(locked.meanSlip).toBeLessThan(-0.75); // moyenne depuis le coup de pédale : gomme plus adhérente, la roue met un peu plus longtemps à se bloquer
   });
   it('avec ABS : la roue ne se bloque jamais et reste au voisinage du glissement optimal', () => {
     expect(abs.active).toBe(true);

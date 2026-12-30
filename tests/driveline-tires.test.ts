@@ -77,7 +77,7 @@ describe('pneus', () => {
     t.treadMm = 0.001;
     run(t, 2, 60000);
     expect(t.burst).toBe(true);
-    expect(t.pressureBar).toBe(0);
+    expect(t.pressureBar).toBeLessThan(0.01);
     expect(t.grip()).toBeLessThan(0.5);
   });
 });

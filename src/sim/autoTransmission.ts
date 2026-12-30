@@ -12,12 +12,16 @@ export interface AutoInput {
   gearCount: number;
   ratioOf: (gear: number) => number;
   shiftTime: number;
+  /** Régime qu'aurait le moteur embrayé dans le rapport engagé (tr/min). */
+  syncRpm?: number;
 }
 
 export interface AutoOutput {
   /** Engagement souhaité de l'embrayage (0 = libre, 1 = collé). */
   clutchEngagement: number;
   gearRequest: number | null;
+  /** Coup d'accélérateur au rétrogradage (0..1). */
+  blip?: number;
   /** Coupure d'allumage pendant le passage de rapport (évite l'emballement à vide). */
   throttleCut: boolean;
   /** Marche arrière sélectionnée : les pédales sont inversées (S accélère, Z/W freine). */
@@ -106,6 +110,13 @@ export class AutoTransmission {
       const byRpm = clamp((s.rpm - 1100) / 1000, 0, 1);
       const bySpeed = smoothstep(2.5, 7, Math.abs(s.speed));
       out.clutchEngagement = Math.max(byRpm, bySpeed);
+      // après un changement de rapport, moteur et boîte ne tournent pas à la même vitesse
+      const gap = s.syncRpm === undefined || Math.abs(s.speed) < 3 ? 0 : s.rpm - s.syncRpm;
+      if (this.sinceShift < 1.2 && gap < -250 && throttle < 0.5) {
+        // rétrogradage : coup d'accélérateur pour amener le moteur au régime de la boîte avant d'embrayer
+        out.clutchEngagement = 0;
+        out.blip = clamp(-gap / 1500, 0.15, 0.7);
+      } else if (gap > 250 && throttle < 0.2) out.clutchEngagement = Math.min(out.clutchEngagement, 0.12); // pied levé ou au frein : laisser retomber le régime, sinon le volant moteur pousserait la voiture
     }
     return out;
   }

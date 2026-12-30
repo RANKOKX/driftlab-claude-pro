@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 
+/** Flèches d'effort et de couple : affichage voulu dans les réglages. */
+export const ARROWS = { on: true };
+
 /** Systèmes que la vue technique sait isoler. */
 export type Tag = System | 'only';
-export type System = 'ensemble' | 'chaine' | 'moteur' | 'carburant' | 'electricite' | 'refroidissement' | 'freins' | 'transmission' | 'chassis' | 'carrosserie';
-export const SYSTEMS: System[] = ['ensemble', 'chaine', 'moteur', 'carburant', 'electricite', 'refroidissement', 'freins', 'transmission', 'chassis', 'carrosserie'];
+export type System = 'ensemble' | 'chaine' | 'moteur' | 'carburant' | 'electricite' | 'refroidissement' | 'freins' | 'transmission' | 'direction' | 'chassis' | 'carrosserie';
+export const SYSTEMS: System[] = ['ensemble', 'chaine', 'moteur', 'carburant', 'electricite', 'refroidissement', 'freins', 'transmission', 'direction', 'chassis', 'carrosserie'];
 
 /**
  * Mise en évidence d'un système : ses pièces gardent leur matière, toutes les autres deviennent une radiographie très discrète

@@ -6,6 +6,27 @@ import { AlertTracker, RULES, evaluate, trackedValues, type Level } from './aler
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const fr = (v: number, d = 1): string => v.toFixed(d).replace('.', ',');
 
+/** Message du pneu le plus mal en point, s'il y en a un. */
+function tyreMessage(v: Vehicle): string {
+  const where = ['avant gauche', 'avant droit', 'arrière gauche', 'arrière droit'];
+  const lost = v.corners.findIndex((c) => c.lost);
+  if (lost >= 0) return `Roue ${where[lost].replace('droit', 'droite')} arrachée — R pour réparer`;
+  let k = -1;
+  let worst = 0;
+  v.tires.forEach((t, i) => {
+    const s = t.carcass <= 0 ? 5 : t.carcass < 0.5 ? 4 : t.flat ? 3 : t.hole > 0 && t.pressureBar < 2.2 ? 1 + (2.2 - t.pressureBar) / 3 : 0;
+    if (s > worst) {
+      worst = s;
+      k = i;
+    }
+  });
+  if (k < 0) return '';
+  if (worst >= 5) return `Tu roules sur la jante ${where[k].replace('droit', 'droite')} — R pour réparer`;
+  if (worst >= 4) return `Le pneu ${where[k]} part en lambeaux`;
+  if (worst >= 3) return `Pneu ${where[k]} à plat : lève le pied, il va se déchirer`;
+  return `Le pneu ${where[k]} perd de l’air : ${fr(v.tires[k].pressureBar)} bar`;
+}
+
 /** Affichage tête haute et panneau de télémétrie (valeurs lues directement dans l'état de la simulation, alertes en couleur). */
 export class Hud {
   private readonly el = {
@@ -70,7 +91,7 @@ export class Hud {
     this.el.help.classList.toggle('hidden');
   }
 
-  update(dt: number, v: Vehicle, cameraName: string, bodyMode: number, hoodOpen: boolean): void {
+  update(dt: number, v: Vehicle, cameraName: string, bodyMode: number): void {
     this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * 0.05;
     this.acc += dt;
     if (this.acc < 0.05) return;
@@ -91,10 +112,10 @@ export class Hud {
     this.el.clutch.style.height = `${v.clutch.pedal * 100}%`;
     this.el.brake.style.height = `${v.brakeEff * 100}%`;
     this.el.throttle.style.height = `${v.throttleEff * 100}%`;
-    const modes = ['carrosserie', 'fantôme', 'sans carrosserie', 'mécanique'];
+    const modes = ['carrosserie', 'sans carrosserie', 'mécanique'];
     const bk = v.brakes;
     const absNow = bk.absActive.some(Boolean);
-    this.el.status.textContent = `${v.assisted ? 'AUTO' : 'MANUEL'} · direction ${v.steerAssist ? 'assistée' : 'brute'} · ABS ${bk.absEnabled ? (absNow ? 'ACTIF' : 'prêt') : 'coupé'} · freins ${(bk.biasFront * 100).toFixed(0)}/${(100 - bk.biasFront * 100).toFixed(0)} · vue ${modes[bodyMode]}${hoodOpen ? ' · capot ouvert' : ''} · ${cameraName}`;
+    this.el.status.textContent = `${v.assisted ? 'AUTO' : 'MANUEL'} · direction ${v.steerAssist ? 'assistée' : 'brute'} · ABS ${bk.absEnabled ? (absNow ? 'ACTIF' : 'prêt') : 'coupé'} · freins ${(bk.biasFront * 100).toFixed(0)}/${(100 - bk.biasFront * 100).toFixed(0)} · vue ${modes[bodyMode]} · ${cameraName}`;
 
     const fu = v.fuel;
     this.el.fuel.textContent = `Essence ${fr(fu.volumeL)} L · ${fr(fu.flowLph)} L/h${fu.leakLps > 0.001 ? ' · FUITE' : ''}${fu.refueling ? ' · plein en cours' : ''}`;
@@ -105,6 +126,7 @@ export class Hud {
 
     const clicking = el.clicks > this.lastClicks || el.clickFlash > 0;
     this.lastClicks = el.clicks;
+    const tyre = tyreMessage(v);
     let msg = '';
     if (fu.exploded) msg = 'Voiture détruite — R pour réinitialiser';
     else if (performance.now() < this.notice.until) msg = this.notice.text;
@@ -120,7 +142,7 @@ export class Hud {
     else if (g.brokenTimer > 0) msg = 'Synchro détruit : ce rapport n’entre plus — R pour réparer';
     else if (g.forcedTimer > 0) msg = 'Rapport passé en force : synchro très abîmé';
     else if (g.grindTimer > 0) msg = 'Craquement ! Enfoncez l’embrayage (Maj) avant de changer de rapport';
-    else if (v.tires.some((t) => t.burst)) msg = 'Pneu éclaté (gomme usée) — R pour remplacer';
+    else if (tyre) msg = tyre;
     else if (v.rpm > 8300) msg = 'Surrégime mécanique : les roues emballent le moteur';
     else if (v.clutch.liningC > 320) msg = 'L’embrayage brûle : lâchez-le ou levez le pied';
     else if (!e.ignition) msg = 'Contact coupé — I : démarrer (Maj+I : contact seul)';

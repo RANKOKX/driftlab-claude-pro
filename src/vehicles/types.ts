@@ -86,6 +86,36 @@ export interface DiffSpec {
   coastRamp: number;
 }
 
+/** Direction à crémaillère avec assistance électrique. Longueurs en m, dans le repère du coin (x avant, y haut, s vers l'extérieur). */
+export interface SteeringSpec {
+  /** Braquage moyen des roues avec la crémaillère en butée (rad). */
+  maxAngle: number;
+  /** Angle de chasse du pivot (rad) : le point de contact traîne derrière l'axe, la roue se recentre seule. */
+  caster: number;
+  /** Rotule extérieure depuis l'axe du pivot, à hauteur de moyeu : [avance, hauteur, écart vers l'extérieur]. */
+  arm: [number, number, number];
+  /** Demi-écart des rotules intérieures et décalage de hauteur par rapport aux rotules extérieures. */
+  innerHalf: number;
+  innerDrop: number;
+  /** Crémaillère en avant (+) ou en retrait (−) des rotules extérieures : règle l'écart d'angle entre les deux roues en virage. */
+  innerSet: number;
+  pinionRadius: number;
+  rackTravel: number; // course de chaque côté
+  rackMass: number;
+  rackFriction: number; // N
+  rackDamping: number; // N·s/m
+  wheelYawInertia: number; // kg·m² autour du pivot (par roue)
+  wheelInertia: number; // volant (kg·m²)
+  torsionBar: number; // N·m/rad
+  columnDamping: number;
+  columnFriction: number;
+  assistGain: number; // couple d'assistance / couple de torsion, à l'arrêt
+  assistFade: number; // m/s
+  assistMax: number; // N à la crémaillère
+  rodBuckle: number; // N, flambage de la biellette
+  rodPull: number; // N, arrachement de la rotule
+}
+
 export interface TireSpec {
   radius: number; // rayon à vide (m)
   width: number; // m
@@ -194,7 +224,7 @@ export interface CarSpec {
   front: AxleSpec;
   rear: AxleSpec;
   sus: SusHardpoints;
-  steering: { maxAngle: number; ackermann: number };
+  steering: SteeringSpec;
   brakeSystem: BrakeSystemSpec;
   fuel: FuelSpec;
   electrical: ElectricalSpec;

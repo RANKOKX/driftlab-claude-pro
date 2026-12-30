@@ -1,13 +1,36 @@
 import * as THREE from 'three';
 import type { PanelId } from '../sim/body';
-import type { Vehicle } from '../sim/vehicle';
+import { BUMPER, type Vehicle } from '../sim/vehicle';
 import type { ModelResult } from './carModel';
 import type { Deformer } from './deform';
 
-type Part = 'caisse' | PanelId | 'vitreG' | 'vitreD' | 'parebrise';
+type Bumper = 'bouclierAV' | 'bouclierAR';
+type Part = 'caisse' | PanelId | Bumper | 'vitreG' | 'vitreD' | 'parebrise';
 
 /** Matières qui ne bougent jamais avec une portière, même si elles passent dans sa zone. */
 const FIXED = /^(gap|under|arch|carpet|seat|belt|headliner|exhaust|pedal|chassis|screen|plastic|wiper|lens|projector|led)/i;
+
+/**
+ * Planche de bord, volant, pédales et écrans du modèle : un décor figé. Le poste de conduite fonctionnel (`cockpit.ts`) prend leur place ; sièges,
+ * ceintures, tapis et garnitures de portes restent.
+ */
+function isDecor(name: string, b: THREE.Box3): boolean {
+  if (/^(screen|pedal)/i.test(name)) return true;
+  const x = (b.min.x + b.max.x) / 2;
+  if (/^(dark|speaker|gap)$/i.test(name)) return x > 0.15 && x < 0.4 && b.min.y > 0.05 && b.max.z - b.min.z < 0.2; // fonds des anciennes bouches d'air
+  if (!/^(trim|chrome|alu|piano)$/i.test(name)) return false;
+  const y = (b.min.y + b.max.y) / 2;
+  const z = (b.min.z + b.max.z) / 2;
+  const seat = b.max.y < -0.07 && Math.abs(z) > 0.12;
+  return x > -0.35 && x < 0.55 && y > -0.26 && y < 0.46 && Math.abs(z) < 0.72 && b.max.x < 0.7 && !seat;
+}
+
+/** Bouclier auquel appartient un triangle (centre c) : tout ce qui est devant le coffre avant, ou derrière et sous les feux. */
+function bumperOf(c: THREE.Vector3): Bumper | null {
+  if (c.x > 1.62 + 0.55 * Math.max(0, c.y + 0.02) && c.y < 0.1) return 'bouclierAV';
+  if (c.x < -1.93 && c.y < 0.2) return 'bouclierAR';
+  return null;
+}
 
 interface Tri {
   part: Part;
@@ -163,8 +186,13 @@ function classify(name: string, paint: boolean, glass: boolean, c: THREE.Vector3
     if (oneSide && az > 0.5 && b.min.x > -0.8 && b.max.x < 0.75 && b.max.y > 0) return door;
     if (b.min.x > 0.55 && b.max.x < 2.05 && b.min.y > 0.1 && !oneSide) return 'capot';
     if (b.max.x < -1.4 && b.min.y > 0.3 && !oneSide) return 'coffre';
-    return 'caisse';
+    return bumperOf(c) ?? 'caisse';
   }
+  if (/^(grille|mesh|plate|reflector|carbon|under|dark|plastic|gap|piano|skin)/i.test(name)) {
+    const k = bumperOf(c);
+    if (k) return k;
+  }
+  if (/^led$/i.test(name) && c.y < 0) return bumperOf(c) ?? 'caisse'; // barrettes de jour, encastrées dans le bouclier
   if (FIXED.test(name)) return 'caisse';
   // le triangle entier doit tenir dans la portière, sinon des éclats de garniture dépasseraient de sa tranche
   if (x0 > -0.735 && x1 < 0.69 && c.y > -0.165 && c.y < 0.8 && Math.abs(c.z) > (c.y < 0.42 ? 0.66 : 0.56)) return door;
@@ -184,7 +212,7 @@ export interface LampMaterials {
  * et peuvent s'arracher.
  */
 export class BodyPanels {
-  readonly groups = new Map<PanelId, THREE.Group>();
+  readonly groups = new Map<PanelId | Bumper, THREE.Group>();
   readonly meshes: THREE.Mesh[] = [];
   /** Pièces extérieures (masquées quand on enlève la carrosserie). */
   readonly exterior: THREE.Mesh[] = [];
@@ -195,8 +223,11 @@ export class BodyPanels {
   private readonly holder = new THREE.Group();
   private readonly glassMat: THREE.Material | null = null;
   private crack: THREE.MeshStandardMaterial | null = null;
+  /** Barrettes de jour du bouclier : fils arrachés, elles s'éteignent avec lui. */
+  private readonly strips: { mesh: THREE.Mesh; lit: THREE.Material }[] = [];
+  private readonly unlit = new THREE.MeshStandardMaterial({ color: 0x8f959a, roughness: 0.35 });
 
-  constructor(res: ModelResult, private readonly v: Vehicle, private readonly deform: Deformer, glass: THREE.Material, private readonly root: THREE.Object3D, inside: THREE.Material) {
+  constructor(res: ModelResult, private readonly v: Vehicle, private readonly deform: Deformer, glass: THREE.Material, private readonly root: THREE.Object3D, inside: THREE.Material, mirror: THREE.Matrix4) {
     this.glassMat = glass;
     root.updateMatrixWorld(true);
     const inv = root.matrixWorld.clone().invert();
@@ -207,6 +238,12 @@ export class BodyPanels {
       this.groups.set(p.spec.id, g);
       this.holder.add(g);
     }
+    for (const id of ['bouclierAV', 'bouclierAR'] as const) {
+      const g = new THREE.Group();
+      g.matrixAutoUpdate = false;
+      this.groups.set(id, g);
+      this.holder.add(g);
+    }
     const outside = new Set(res.exterior);
     const list: THREE.Mesh[] = [];
     res.root.traverseVisible((o) => {
@@ -215,11 +252,13 @@ export class BodyPanels {
     });
     const c = new THREE.Vector3();
     const q = new THREE.Vector3();
+    const lampOf = new Map<string, THREE.MeshStandardMaterial>();
     for (const m of list) {
       const mat = m.material as THREE.MeshStandardMaterial;
       const isGlass = mat === glass;
       const paint = mat.name.endsWith('-paint');
       let g = bake(m, inv);
+      if (/^mirror_case$/i.test(mat.name)) g.applyMatrix4(mirror); // rétroviseur central réglé pour le conducteur
       if (paint) g = refine(g, 0.055);
       else if (isGlass || /^(skin|piano|trim|seal)/i.test(mat.name)) g = refine(g, 0.09);
       const { of, box } = islands(g);
@@ -227,7 +266,9 @@ export class BodyPanels {
       const ix = g.index!.array;
       const sided = /^(LED|Lens|Projector|Lamp_Amber)$/i.test(mat.name);
       const bins = new Map<string, { t: Tri; tris: number[] }>();
+      const decor = box.map((b) => isDecor(mat.name, b));
       for (let k = 0; k < of.length; k++) {
+        if (decor[of[k]]) continue;
         c.set(0, 0, 0);
         let x0 = 9;
         let x1 = -9;
@@ -247,7 +288,8 @@ export class BodyPanels {
         const geo = subset(g, tris);
         let material: THREE.Material = mat;
         if (sided) {
-          const lm = mat.clone();
+          const lm = lampOf.get(mat.name + t.side) ?? mat.clone();
+          lampOf.set(mat.name + t.side, lm);
           lm.name = mat.name;
           material = lm;
           if (/^LED$/i.test(mat.name)) this.lamps.jour[t.side] = lm;
@@ -259,11 +301,12 @@ export class BodyPanels {
         mesh.name = m.name;
         mesh.castShadow = m.castShadow;
         mesh.receiveShadow = m.receiveShadow;
-        const hinge: PanelId | null = t.part === 'vitreG' ? 'porteG' : t.part === 'vitreD' ? 'porteD' : t.part === 'caisse' || t.part === 'parebrise' ? null : t.part;
+        const hinge: PanelId | Bumper | null = t.part === 'vitreG' ? 'porteG' : t.part === 'vitreD' ? 'porteD' : t.part === 'caisse' || t.part === 'parebrise' ? null : t.part;
         (hinge ? this.groups.get(hinge)! : this.holder).add(mesh);
-        if (t.part === 'vitreG' || t.part === 'vitreD') this.windows[hinge!] = mesh;
+        if (t.part === 'vitreG' || t.part === 'vitreD') this.windows[hinge as PanelId] = mesh;
         if (t.part === 'parebrise') this.windshield = mesh;
         if (/^Lens$/i.test(mat.name)) this.lens[t.side] = mesh;
+        if (t.part === 'bouclierAV' && /^LED$/i.test(mat.name)) this.strips.push({ mesh, lit: material });
         deform.add(geo, paint ? 1 : isGlass ? 0 : 0.55, { hood: t.part === 'capot', scratch: paint, gain: hinge && !paint && !outside.has(m) ? 1.3 : 1 }); // garnitures : poussées par la tôle, elles restent derrière elle
         this.meshes.push(mesh);
         if (outside.has(m)) this.exterior.push(mesh);
@@ -389,6 +432,22 @@ export class BodyPanels {
         w.position.set(0, -0.3 * p.glass, Math.sign(h.z) * 0.07 * p.glass);
         w.userData.gone = !p.glassOk;
       }
+    }
+    // boucliers : clips arrachés, ils pendent d'un côté, puis tombent et vivent leur vie sur la route
+    for (const [id, r] of [['bouclierAV', 'avant'], ['bouclierAR', 'arrière']] as const) {
+      const g = this.groups.get(id)!;
+      const [x, y, z] = BUMPER[r];
+      const free = this.v.loose.find((l) => l.id === id);
+      const hold = this.v.bumpers[r];
+      if (r === 'avant') for (const s of this.strips) s.mesh.material = free ? this.unlit : s.lit;
+      if (free) {
+        const t = free.body.translation();
+        const q = free.body.rotation();
+        g.matrix.compose(new THREE.Vector3(t.x, t.y, t.z), new THREE.Quaternion(q.x, q.y, q.z, q.w), new THREE.Vector3(1, 1, 1));
+        g.matrix.premultiply(this.inv.copy(this.root.matrixWorld).invert()).multiply(this.mr.makeTranslation(-x, -y, -z));
+      } else if (hold < 1) g.matrix.makeRotationX((1 - Math.max(hold, 0)) * 0.13).premultiply(this.m4.makeTranslation(x, y, 0.8)).multiply(this.mr.makeTranslation(-x, -y, -0.8));
+      else g.matrix.identity();
+      g.matrixWorldNeedsUpdate = true;
     }
     if (this.lens[0]) this.lens[0].userData.gone = !this.v.harness.beamL.ok;
     if (this.lens[1]) this.lens[1].userData.gone = !this.v.harness.beamR.ok;

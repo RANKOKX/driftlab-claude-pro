@@ -1,0 +1,271 @@
+/** Réglages du jeu : gardés dans le navigateur, appliqués aussitôt. */
+export interface Settings {
+  /** Préréglage choisi ; « perso » dès qu'une ligne d'image est changée à la main. */
+  quality: 'auto' | 'basse' | 'moyenne' | 'haute' | 'ultra' | 'perso';
+  /** Netteté : part de la définition de l'écran (0,5 à 1). */
+  sharpness: number;
+  /** 0 sans, 1 simples, 2 nettes, 3 très nettes. */
+  shadows: 0 | 1 | 2 | 3;
+  /** Distance d'affichage de la ville (m) et densité des détails (0 à 2). */
+  distance: number;
+  details: 0 | 1 | 2;
+  /** Voitures en circulation : 0 aucune, 1 peu, 2 normale, 3 dense. */
+  traffic: 0 | 1 | 2 | 3;
+  minimap: boolean;
+  /** Rétroviseurs calculés en vue intérieure. */
+  mirrors: boolean;
+  /** Retours visuels. */
+  arrows: boolean;
+  labels: boolean;
+  engineWindow: boolean;
+  smoke: number;
+  sparks: boolean;
+  shake: boolean;
+  studio: boolean;
+  /** Pièces du moteur : ralenties pour être lisibles, ou à leur vraie vitesse. */
+  slowParts: boolean;
+  /** Ralenti automatique pendant les essais de choc. */
+  crashSlow: boolean;
+  volume: number;
+  engineSound: number;
+  effectSound: number;
+  citySound: number;
+  steerSpeed: number;
+}
+
+export const DEFAULTS: Settings = {
+  quality: 'auto',
+  sharpness: 1,
+  shadows: 2,
+  distance: 1400,
+  details: 2,
+  traffic: 2,
+  minimap: true,
+  mirrors: true,
+  arrows: true,
+  labels: true,
+  engineWindow: true,
+  smoke: 1,
+  sparks: true,
+  shake: true,
+  studio: true,
+  slowParts: true,
+  crashSlow: true,
+  volume: 0.7,
+  engineSound: 1,
+  effectSound: 1,
+  citySound: 1,
+  steerSpeed: 1,
+};
+
+type Preset = Pick<Settings, 'sharpness' | 'shadows' | 'distance' | 'details' | 'mirrors'>;
+export const PRESETS: Record<'basse' | 'moyenne' | 'haute' | 'ultra', Preset> = {
+  basse: { sharpness: 0.65, shadows: 0, distance: 500, details: 0, mirrors: false },
+  moyenne: { sharpness: 0.8, shadows: 1, distance: 900, details: 1, mirrors: true },
+  haute: { sharpness: 1, shadows: 2, distance: 1400, details: 2, mirrors: true },
+  ultra: { sharpness: 1, shadows: 3, distance: 2600, details: 2, mirrors: true },
+};
+
+const KEY = 'driftlab-reglages';
+
+export function loadSettings(): Settings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>;
+    const s = { ...DEFAULTS };
+    // on ne garde que ce qui a encore le bon type : un vieux réglage ne peut pas casser le jeu
+    for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) if (typeof raw[k] === typeof DEFAULTS[k]) (s[k] as unknown) = raw[k];
+    return s;
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+function save(s: Settings): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    // navigation privée : les réglages durent le temps de la partie
+  }
+}
+
+type Bool = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
+type Num = { [K in keyof Settings]: Settings[K] extends number ? K : never }[keyof Settings];
+
+/** Menu de réglages (Échap) : image, retours visuels, vitesse des pièces, son, commandes. */
+export class SettingsMenu {
+  open = false;
+  private readonly el = document.createElement('aside');
+  private readonly sync: (() => void)[] = [];
+  private readonly auto = document.createElement('p');
+
+  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = []) {
+    this.el.id = 'settings';
+    this.el.setAttribute('role', 'dialog');
+    this.el.setAttribute('aria-label', 'Réglages');
+    const head = document.createElement('header');
+    const h = document.createElement('h2');
+    h.textContent = 'Réglages';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = 'Fermer';
+    close.append(Object.assign(document.createElement('kbd'), { textContent: 'Échap' }));
+    close.addEventListener('click', () => this.toggle(false));
+    head.append(h, close);
+    this.el.append(head);
+
+    this.section('Image');
+    this.choice('Qualité', 'quality', [['auto', 'Auto'], ['basse', 'Basse'], ['moyenne', 'Moyenne'], ['haute', 'Haute'], ['ultra', 'Ultra']], () => {
+      const q = this.s.quality;
+      if (q in PRESETS) Object.assign(this.s, PRESETS[q as keyof typeof PRESETS]);
+      if (q === 'auto') Object.assign(this.s, PRESETS.haute);
+    });
+    this.auto.className = 'hint';
+    this.el.append(this.auto);
+    const custom = (): void => void (this.s.quality = 'perso');
+    this.choice('Ombres', 'shadows', [[0, 'Sans'], [1, 'Simples'], [2, 'Nettes'], [3, 'Très nettes']], custom);
+    this.range('Netteté', 'sharpness', 0.5, 1, 0.05, (v) => `${Math.round(v * 100)} %`, custom);
+    this.range('Distance d’affichage', 'distance', 400, 3000, 100, (v) => `${v} m`, custom);
+    this.choice('Détails de la ville', 'details', [[0, 'Peu'], [1, 'Moyen'], [2, 'Tous']], custom);
+    this.toggleRow('Rétroviseurs en vue intérieure', 'mirrors', custom);
+
+    this.section('Ville');
+    this.choice('Circulation', 'traffic', [[0, 'Aucune'], [1, 'Calme'], [2, 'Normale'], [3, 'Dense']]);
+    this.toggleRow('Mini-carte en conduite', 'minimap');
+
+    this.section('Vitesse des pièces');
+    this.choice('Moteur, boîte et arbres', 'slowParts', [[true, 'Ralentis, lisibles'], [false, 'Vraie vitesse']]);
+    this.hint('À la vraie vitesse, le vilebrequin fait environ un quart de tour par image au ralenti, et plusieurs tours en accélérant : il devient flou, comme en vrai. Pour voir chaque explosion, garde les pièces ralenties ou appuie sur 9.');
+    this.toggleRow('Ralenti automatique pendant les crash-tests', 'crashSlow');
+
+    this.section('Retours visuels');
+    this.toggleRow('Flèches d’effort (poids, poussée, couples)', 'arrows');
+    this.toggleRow('Étiquettes des pièces en vue technique', 'labels');
+    this.toggleRow('Fond sombre d’atelier en vue technique', 'studio');
+    this.toggleRow('Fenêtre « moteur en direct » en conduite', 'engineWindow');
+    this.toggleRow('Étincelles', 'sparks');
+    this.toggleRow('Secousses de caméra', 'shake');
+    this.range('Fumée et poussière', 'smoke', 0, 1.5, 0.1, (v) => (v === 0 ? 'aucune' : `${Math.round(v * 100)} %`));
+
+    this.section('Son');
+    this.range('Volume général', 'volume', 0, 1, 0.05, (v) => (v === 0 ? 'coupé' : `${Math.round(v * 100)} %`));
+    this.range('Moteur', 'engineSound', 0, 1.5, 0.05, (v) => `${Math.round(v * 100)} %`);
+    this.range('Pneus, vent, chocs', 'effectSound', 0, 1.5, 0.05, (v) => `${Math.round(v * 100)} %`);
+    this.range('Ville : circulation, vagues', 'citySound', 0, 1.5, 0.05, (v) => (v === 0 ? 'coupé' : `${Math.round(v * 100)} %`));
+
+    this.section('Commandes');
+    this.range('Rapidité du volant au clavier', 'steerSpeed', 0.4, 2, 0.1, (v) => `${Math.round(v * 100)} %`);
+    this.hint('Une manette branchée marche toute seule : gâchettes pour accélérer et freiner, stick gauche pour tourner, A frein à main, gâchettes hautes pour les rapports, Y caméra, X vue technique.');
+
+    const foot = document.createElement('footer');
+    for (const a of actions) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = a.label;
+      b.addEventListener('click', () => {
+        a.run();
+        this.toggle(false);
+      });
+      foot.append(b);
+    }
+    const reset = document.createElement('button');
+    reset.type = 'button';
+    reset.textContent = 'Remettre les réglages d’origine';
+    reset.addEventListener('click', () => {
+      Object.assign(this.s, DEFAULTS);
+      this.changed();
+    });
+    foot.append(reset);
+    this.el.append(foot);
+    document.body.append(this.el);
+    this.sync.forEach((f) => f());
+  }
+
+  toggle(on = !this.open): void {
+    this.open = on;
+    this.el.classList.toggle('on', on);
+    if (on) this.sync.forEach((f) => f());
+    else this.canvas.focus();
+  }
+
+  /** Ce que fait le réglage automatique en ce moment. */
+  setAuto(text: string): void {
+    if (this.auto.textContent !== text) this.auto.textContent = text;
+  }
+
+  private changed(): void {
+    save(this.s);
+    this.sync.forEach((f) => f());
+    this.apply(this.s);
+  }
+
+  private section(title: string): void {
+    this.el.append(Object.assign(document.createElement('h3'), { textContent: title }));
+  }
+
+  private hint(text: string): void {
+    this.el.append(Object.assign(document.createElement('p'), { className: 'hint', textContent: text }));
+  }
+
+  private row(label: string): HTMLDivElement {
+    const r = document.createElement('div');
+    r.className = 'row';
+    r.append(Object.assign(document.createElement('span'), { textContent: label }));
+    this.el.append(r);
+    return r;
+  }
+
+  private choice<K extends keyof Settings>(label: string, key: K, options: [Settings[K], string][], also?: () => void): void {
+    const r = this.row(label);
+    const g = document.createElement('div');
+    g.className = 'choice';
+    g.setAttribute('role', 'group');
+    g.setAttribute('aria-label', label);
+    for (const [value, text] of options) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.addEventListener('click', () => {
+        this.s[key] = value;
+        also?.();
+        this.changed();
+      });
+      this.sync.push(() => b.setAttribute('aria-pressed', String(this.s[key] === value)));
+      g.append(b);
+    }
+    r.append(g);
+  }
+
+  private toggleRow(label: string, key: Bool, also?: () => void): void {
+    const l = document.createElement('label');
+    l.className = 'row';
+    const i = document.createElement('input');
+    i.type = 'checkbox';
+    i.addEventListener('change', () => {
+      this.s[key] = i.checked;
+      also?.();
+      this.changed();
+    });
+    this.sync.push(() => (i.checked = this.s[key]));
+    l.append(Object.assign(document.createElement('span'), { textContent: label }), i);
+    this.el.append(l);
+  }
+
+  private range(label: string, key: Num, min: number, max: number, step: number, text: (v: number) => string, also?: () => void): void {
+    const l = document.createElement('label');
+    l.className = 'row';
+    const i = document.createElement('input');
+    Object.assign(i, { type: 'range', min: String(min), max: String(max), step: String(step) });
+    const o = document.createElement('output');
+    i.addEventListener('input', () => {
+      (this.s[key] as number) = Number(i.value);
+      also?.();
+      this.changed();
+    });
+    this.sync.push(() => {
+      i.value = String(this.s[key]);
+      o.textContent = text(this.s[key]);
+    });
+    l.append(Object.assign(document.createElement('span'), { textContent: label }), i, o);
+    this.el.append(l);
+  }
+}
