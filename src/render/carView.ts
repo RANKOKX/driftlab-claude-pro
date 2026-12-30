@@ -1,13 +1,17 @@
 import * as THREE from 'three';
+import type { PanelId } from '../sim/body';
 import type { Corner } from '../sim/corner';
 import { clamp, smoothstep } from '../sim/math';
 import type { Vehicle } from '../sim/vehicle';
-import { Cockpit } from './cockpit';
+import type { CarConfig } from '../garage/config';
+import { TIRES, byId, type RimStyle } from '../garage/parts';
+import { Cockpit, stationOf, type Station } from './cockpit';
 import type { Materials } from './materials';
 import type { ModelResult } from './carModel';
 import { BodyPanels } from './bodyPanels';
 import { BodyTech } from './bodyTech';
 import { Deformer } from './deform';
+import { GenBody, dress } from './genBody';
 import { Linkages } from './linkages';
 import { buildBody, buildCabin } from './parts/bodyParts';
 import {
@@ -22,14 +26,19 @@ import {
   buildSpring,
   buildWishbone,
 } from './parts/suspensionParts';
-import { DISC_FACE_IN, DISC_FACE_OUT, buildBrake, buildRim, buildTireGeometry } from './parts/wheelParts';
+import { buildRimStyle } from './parts/rimStyles';
+import { DISC_FACE_IN, DISC_FACE_OUT, buildBrake, buildTireGeometry, type Tread } from './parts/wheelParts';
 import { cyl, merge } from './geo';
 import { buildFuelParts } from './parts/fuelParts';
 import { ARROWS, Focus, type System } from './focus';
-import { DIFF_Y, ENGINE_POS, Mechanics } from './mechanics';
+import type { MechView } from './mechShared';
+import { Mechanics } from './mechanics';
+import { ModularMechanics } from './modular/mechanics';
 import { Mirrors, innerGlass, innerTurn } from './mirrors';
+import { setMotif } from './motifs';
 import { wetPaint } from './wet';
 import { SeeThrough } from './seeThrough';
+import type { Shell } from './shell';
 import { createTechMaterials, type TechMaterials } from './techMaterials';
 import { TireShape } from './tireShape';
 
@@ -106,7 +115,7 @@ export class CarView {
   /** Poste de conduite vivant : le même dans les deux vues. */
   readonly cockpit: Cockpit;
   /** Coupe « voir à travers », commune à la conduite et à la vue technique. */
-  readonly see = new SeeThrough();
+  readonly see: SeeThrough;
   readonly links: Linkages;
   /** Roues arrachées : elles vivent dans le monde, plus dans la voiture. */
   readonly looseWheels = new THREE.Group();
@@ -125,10 +134,14 @@ export class CarView {
   private liquidMat: THREE.MeshPhysicalMaterial | null = null;
   readonly tech: TechMaterials;
   readonly focus: Focus;
-  readonly mech: Mechanics;
+  readonly mech: MechView;
   readonly deform: Deformer;
   readonly bodyTech: BodyTech;
-  panels: BodyPanels | null = null;
+  /** Position des commandes et du conducteur dans cette carrosserie. */
+  readonly desk: Station;
+  /** Caisse fabriquée d'après la configuration du garage ; `null` : modèle 3D d'origine. */
+  gen: GenBody | null = null;
+  panels: Shell | null = null;
   private readonly baseColors = new Map<THREE.Material, THREE.Color>();
   private lastChar = -1;
   private holeMarker: THREE.Mesh | null = null;
@@ -140,27 +153,33 @@ export class CarView {
   private readonly skins: { mesh: THREE.Mesh; mat: THREE.Material | THREE.Material[]; skin: boolean; trim: boolean }[] = [];
   private readonly interior: THREE.Mesh[] = [];
 
-  constructor(vehicle: Vehicle, materials: Materials) {
+  constructor(vehicle: Vehicle, materials: Materials, readonly config: CarConfig | null = null) {
     this.v = vehicle;
     this.m = materials;
-    this.cockpit = new Cockpit(materials);
+    const made = !!config && config.body !== 'origine';
+    this.see = new SeeThrough(vehicle.plan.reach);
+    this.desk = stationOf(vehicle.plan.cab);
+    this.cockpit = new Cockpit(materials, vehicle, this.desk, made ? config : null);
     this.eye = this.cockpit.eye.clone();
     this.mirrors = new Mirrors(this.root, this.eye, (mesh, mat) => {
       const skin = this.skins.find((q) => q.mesh === mesh);
       if (skin) skin.mat = mat;
       if (mesh.material !== this.tech.bodyXray) mesh.material = mat;
-    });
+    }, new THREE.Vector3(...vehicle.plan.at(0.12, 0.6, 0)));
     this.root.add(this.bodyGroup, this.cabinGroup, this.mechGroup, this.cockpit.group);
     this.mechGroup.add(this.drivelineGroup);
-    this.buildBody();
-    this.buildCabin();
+    if (!made) {
+      this.buildBody();
+      this.buildCabin();
+    }
     this.tech = createTechMaterials(materials);
     this.focus = new Focus(this.tech.dim);
-    this.mech = new Mechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup);
-    this.deform = new Deformer(vehicle.crash);
-    this.links = new Linkages(vehicle, materials, this.tech, this.focus, this.drivelineGroup, this.mech);
+    this.mech = vehicle.spec.layout ? new ModularMechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup, this.desk) : new Mechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup);
+    for (const o of this.mech.outer) this.root.add(o);
+    this.deform = new Deformer(vehicle.crash, vehicle.plan);
+    this.links = new Linkages(vehicle, materials, this.tech, this.focus, this.drivelineGroup, this.mech, this.desk);
     this.bodyTech = new BodyTech(vehicle, this.tech, this.focus, this.drivelineGroup, this.root, this.deform, this.mech);
-    this.buildFuelTank();
+    if (vehicle.thermal) this.buildFuelTank();
     this.buildCorners();
     this.focus.tag(this.cockpit.controls, ['direction']);
     const meshes = (g: THREE.Object3D): THREE.Mesh[] => {
@@ -171,6 +190,7 @@ export class CarView {
     for (const o of meshes(this.bodyGroup)) this.addSkin(o, true, false);
     for (const o of meshes(this.cockpit.trim)) this.addSkin(o, true, true);
     for (const o of meshes(this.cabinGroup)) this.addInterior(o);
+    if (made) this.attachMade(config);
     this.applyBody();
   }
 
@@ -307,13 +327,15 @@ export class CarView {
     if (Math.abs(c - this.lastChar) < 0.005) return;
     this.lastChar = c;
     const mats: THREE.Material[] = [this.m.paint];
+    if (this.gen) mats.push(this.gen.coats.paint, this.gen.coats.roof);
     if (this.modelRes) for (const mat of this.modelRes.materials) if (mat.name.endsWith('-paint')) mats.push(mat);
     for (const mat of mats) {
       const pm = mat as THREE.MeshPhysicalMaterial;
       if (!this.baseColors.has(mat)) this.baseColors.set(mat, pm.color.clone());
       pm.color.copy(this.baseColors.get(mat)!).lerp(new THREE.Color(0x0a0908), c * 0.88);
-      pm.roughness = 0.34 + c * 0.55;
-      pm.clearcoat = 1 - c * 0.9;
+      const [rough, coat] = [(pm.userData.rough as number | undefined) ?? 0.34, (pm.userData.coat as number | undefined) ?? 1];
+      pm.roughness = rough + c * (0.89 - rough);
+      pm.clearcoat = coat * (1 - c * 0.9);
     }
     this.tint();
   }
@@ -321,10 +343,14 @@ export class CarView {
   // ------------------------------------------------------------------ coins : suspension, freins, roues
   private buildCorners(): void {
     const { m, v } = this;
-    const tires = { front: buildTireGeometry(v.spec.front.tire), rear: buildTireGeometry(v.spec.rear.tire) };
-    const lite = { front: buildTireGeometry(v.spec.front.tire, 240, 44), rear: buildTireGeometry(v.spec.rear.tire, 240, 44) };
-    const rimF = buildRim(v.spec.front.tire.rimDiameter, v.spec.front.tire.rimWidth);
-    const rimR = buildRim(v.spec.rear.tire.rimDiameter, v.spec.rear.tire.rimWidth);
+    const tread: Tread = this.config ? byId(TIRES, this.config.tires).tread : 'sport';
+    const style: RimStyle = (this.config?.rims as RimStyle | undefined) ?? 'dix';
+    const tires = { front: buildTireGeometry(v.spec.front.tire, 576, 76, tread), rear: buildTireGeometry(v.spec.rear.tire, 576, 76, tread) };
+    const lite = { front: buildTireGeometry(v.spec.front.tire, 240, 44, tread), rear: buildTireGeometry(v.spec.rear.tire, 240, 44, tread) };
+    const rimF = buildRimStyle(style, v.spec.front.tire.rimDiameter, v.spec.front.tire.rimWidth);
+    const rimR = buildRimStyle(style, v.spec.rear.tire.rimDiameter, v.spec.rear.tire.rimWidth);
+    this.dressWheels();
+    const thick = (v.spec.diff.shaft ?? 0.027) / 0.027;
     const brakeF = buildBrake(v.spec.front.brake.discRadius);
     const brakeR = buildBrake(v.spec.rear.brake.discRadius);
     const spring = buildSpring();
@@ -389,7 +415,7 @@ export class CarView {
       steerPivot.add(hub);
       const br = idx < 2 ? brakeF : brakeR;
       const rimP = idx < 2 ? rimF : rimR;
-      this.calipers.push(this.focus.tag(mesh(br.caliperBody, m.caliper, hub, true), FR));
+      this.calipers.push(this.focus.tag(mesh(br.caliperBody, this.caliperMat, hub, true), FR));
       const padIn = this.focus.tag(mesh(br.padIn, this.tech.pad, hub), FR);
       const padOut = this.focus.tag(mesh(br.padOut, this.tech.pad, hub), FR);
       const k = (idx < 2 ? v.spec.front : v.spec.rear).brake.discRadius / 0.165;
@@ -407,8 +433,8 @@ export class CarView {
       this.focus.tag(mesh(br.hub, m.steel, spin), c.axle.driven ? ['freins', 'transmission'] : FR);
       const wheel = new THREE.Group();
       spin.add(wheel);
-      mesh(rimP.barrel, m.rimBarrel, wheel, true);
-      mesh(rimP.spokes, m.rim, wheel, true);
+      mesh(rimP.barrel, this.barrelMat, wheel, true);
+      mesh(rimP.spokes, this.rimMat, wheel, true);
       mesh(rimP.hardware, m.hardware, wheel);
       const tireMat = (c.side < 0 ? m.tireL : m.tireR).clone();
       const shape = new TireShape(c.axle.tire, tireMat);
@@ -465,6 +491,8 @@ export class CarView {
         const outer = mesh(hs.jointOuter, m.steel, holder);
         const bootIn = mesh(hs.boot, m.rubber, holder);
         const bootOut = mesh(hs.boot, m.rubber, holder);
+        for (const q of [inner, outer]) q.scale.set(thick, 1, thick);
+        shaft.scale.set(thick, 1, thick);
         cg.add(this.focus.tag(holder, ['transmission']));
         cv.shaft = { holder, shaft, inner, outer, bootIn, bootOut };
       }
@@ -485,6 +513,65 @@ export class CarView {
   }
 
   private readonly calipers: THREE.Mesh[] = [];
+  private caliperMat!: THREE.MeshStandardMaterial;
+  private rimMat!: THREE.Material;
+  private barrelMat!: THREE.Material;
+
+  /** Couleurs de jantes et d'étriers choisies au garage ; celles d'origine sinon. */
+  dressWheels(c: CarConfig | null = this.config): void {
+    const { m } = this;
+    if (!this.rimMat) {
+      const custom = !!c;
+      this.caliperMat = custom ? m.caliper.clone() : m.caliper;
+      this.rimMat = custom ? (c.rims === 'monobloc' ? m.carbon.clone() : m.rim.clone()) : m.rim;
+      this.barrelMat = custom ? (c.rims === 'monobloc' ? m.carbon.clone() : m.rimBarrel.clone()) : m.rimBarrel;
+    }
+    if (!c) return;
+    const chrome = c.rimColor === 'chrome';
+    const paint = (mat: THREE.Material, dark: number): void => {
+      const q = mat as THREE.MeshStandardMaterial;
+      if (c.rims === 'monobloc') return;
+      // jante laquée : une couleur nette, sans la texture de métal brut de la jante d'origine
+      q.map = q.normalMap = q.roughnessMap = q.metalnessMap = q.aoMap = null;
+      q.color.set(chrome ? '#e3e6ea' : c.rimColor || '#c9ccd1').multiplyScalar(dark);
+      const l = q.color.getHSL({ h: 0, s: 0, l: 0 }).l;
+      q.metalness = chrome ? 1 : l > 0.75 || l < 0.03 ? 0.15 : 0.72;
+      q.roughness = chrome ? 0.07 : 0.33;
+    };
+    paint(this.rimMat, 1);
+    paint(this.barrelMat, 0.72);
+    this.caliperMat.color.set(c.caliper);
+  }
+
+  /** Repeint la voiture sans la reconstruire : caisse, toit, cuir, vitres, jantes, étriers. */
+  recolor(c: CarConfig): void {
+    this.dressWheels(c);
+    this.gen?.recolor(c, this.m);
+    this.paintModel(c);
+    this.baseColors.clear();
+    this.lastChar = -1;
+  }
+
+  /** Peinture du modèle 3D d'origine : sa teinte de naissance, ou celle choisie au garage. */
+  private readonly ownPaint: { mat: THREE.MeshPhysicalMaterial; born: THREE.MeshPhysicalMaterial }[] = [];
+  private paintModel(c: CarConfig | null): void {
+    const { reach } = this.v.plan;
+    const centre = (id: PanelId): number => {
+      const q = this.v.panel(id).spec;
+      return q.hinge[0] + q.center[0];
+    };
+    for (const { mat, born } of this.ownPaint) {
+      const free = !c || (c.paint === '' && c.motif === '' && c.finish === 'metal' && !c.number);
+      if (free) {
+        for (const k of ['map', 'normalMap', 'roughnessMap', 'metalness', 'roughness', 'clearcoat', 'clearcoatRoughness', 'iridescence', 'envMapIntensity', 'specularIntensity'] as const) (mat[k] as unknown) = born[k];
+        mat.normalScale.copy(born.normalScale);
+        mat.color.copy(born.color);
+        mat.userData = {};
+        mat.needsUpdate = true;
+      } else dress(mat, c.paint || `#${born.color.getHexString()}`, c.finish, this.m);
+      setMotif(mat, { motif: c?.motif ?? '', second: c?.second ?? '', size: c?.motifSize ?? 1, number: c?.number ?? '' }, { front: reach.front, rear: -reach.rear, half: reach.side, ground: this.v.plan.at(0, -0.31, 0)[1], belt: this.v.plan.at(0, 0.3, 0)[1], door: centre('porteG'), hood: centre('capot') });
+    }
+  }
 
   /** Flèche d'effort (longueur ajustée à chaque image) : tige unité le long de Y + pointe. */
   private arrow(mat: THREE.Material, parent: THREE.Object3D): THREE.Group {
@@ -599,7 +686,8 @@ export class CarView {
 
     // demi-arbre (arrière) : du porte-satellites au moyeu, avec cardans et soufflets
     if (cv.shaft) {
-      const D = tmpA.set(0, DIFF_Y, 0.3);
+      const j = this.mech.joint(cv.index);
+      const D = tmpA.set(j.x - c.x, j.y, j.z * c.side);
       const H = tmpB.set(0, p.wheel[1], p.wheel[0] - 0.045);
       const dir = tmpC.subVectors(H, D);
       const len = dir.length();
@@ -609,7 +697,7 @@ export class CarView {
       s.holder.quaternion.setFromUnitVectors(Y_AXIS, dir);
       s.shaft.scale.y = Math.max(len - 0.12, 0.05);
       s.shaft.position.y = 0.06;
-      s.shaft.rotation.y = -(cv.index === 2 ? this.mech.clock.left : this.mech.clock.right); // même ralenti d'affichage que le pont
+      s.shaft.rotation.y = -this.mech.wheelAngle(cv.index); // même ralenti d'affichage que le pont
       s.inner.position.y = -0.02;
       s.outer.position.y = len - 0.07;
       s.bootIn.position.y = 0.03;
@@ -672,7 +760,7 @@ export class CarView {
     this.panels?.update();
     if (!this.panels) this.deform.update();
     this.bodyTech.update(dt, this.see.open || this.mode > 0 ? (this.focus.current ?? 'ensemble') : null);
-    if (!this.modelRes) return;
+    if (!this.modelRes && !this.gen) return;
     const peek = v.panels.some((p) => p.detached || p.angle > 0.04) || v.crash.absorbed > 4000;
     this.drivelineGroup.visible = this.mode >= 1 || this.see.open || peek;
     for (const s of this.skins) if (s.mesh.userData.gone !== undefined) s.mesh.visible = !!s.mesh.userData.base && !s.mesh.userData.gone;
@@ -727,7 +815,8 @@ export class CarView {
     const p = this.panels;
     if (!p?.windshield) return null;
     const named = (m: THREE.Mesh, re: RegExp): boolean => (Array.isArray(m.material) ? m.material : [m.material]).some((q) => re.test(q.name));
-    return { windshield: p.windshield, windows: p.meshes.filter((m) => m !== p.windshield && m.material === this.m.glass), wipers: p.meshes.filter((m) => named(m, /wiper/i)) };
+    const glass = this.gen?.coats.glass ?? this.m.glass;
+    return { windshield: p.windshield, windows: p.meshes.filter((m) => m !== p.windshield && m.material === glass), wipers: p.meshes.filter((m) => named(m, /wiper/i)) };
   }
 
   /** Position de l'œil du conducteur (monde). */
@@ -748,7 +837,7 @@ export class CarView {
     if (res.steering) res.steering.node.visible = false;
     this.bodyGroup.visible = false;
     // la caisse du modèle est découpée en panneaux mobiles et déformables
-    this.panels = new BodyPanels(res, this.v, this.deform, this.m.glass, this.root, new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.8, side: THREE.BackSide }), innerTurn(this.eye));
+    this.panels = new BodyPanels(res, this.v, this.deform, this.m.glass, this.root, new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.8, side: THREE.BackSide }), innerTurn(this.eye.clone().sub(new THREE.Vector3(this.v.plan.cab.dx, 0, 0))));
     const outside = new Set(this.panels.exterior);
     for (const mm of outside) {
       const names = (Array.isArray(mm.material) ? mm.material : [mm.material]).map((x) => x.name).join('/');
@@ -760,11 +849,28 @@ export class CarView {
       std.emissive?.setHex(0xff1a10);
       this.brakeLamps.push(std);
     }
+    for (const mat of res.materials) if (mat.name.endsWith('-paint')) this.ownPaint.push({ mat: mat as THREE.MeshPhysicalMaterial, born: (mat as THREE.MeshPhysicalMaterial).clone() });
+    this.paintModel(this.config);
     const coats = new Set<THREE.Material>();
     for (const mm of this.panels.meshes) for (const q of Array.isArray(mm.material) ? mm.material : [mm.material]) if ((q as THREE.MeshPhysicalMaterial).clearcoat > 0.5) coats.add(q);
     coats.forEach(wetPaint);
     this.buildMirrors();
     this.applyBody();
+  }
+
+  /** Carrosserie et habitacle fabriqués d'après la configuration : mêmes panneaux mobiles, même tôle déformable que le modèle d'origine. */
+  private attachMade(config: CarConfig): void {
+    const g = (this.gen = new GenBody(config, this.v, this.deform, this.m));
+    this.panels = g;
+    this.root.add(g.root);
+    for (const q of g.exterior) {
+      const n = (q.material as THREE.Material).name;
+      this.addSkin(q, /paint|vitre|pare-brise|lens|led|chrome|carbon|nid|maille/i.test(n), false);
+    }
+    for (const q of g.inside) this.addInterior(q);
+    this.brakeLamps.push(...g.brakeLamps);
+    [g.coats.paint, g.coats.roof].forEach(wetPaint);
+    this.buildMirrors();
   }
 
   /** Glaces du modèle (une par portière) et glace centrale posée sur sa coque. */
@@ -777,7 +883,8 @@ export class CarView {
         this.see.clip(this.mirrors.add(mesh, c, new V(-1, -0.05, c.z < 0 ? -0.1 : 0.13), 1.3, 0.9));
       }
     }
-    const glass = innerGlass(this.eye);
+    if (this.v.plan.open && !this.panels!.windshield) return;
+    const glass = innerGlass(this.eye, new THREE.Vector3(...this.v.plan.at(0.0005, 0.7255, 0)));
     const g = new THREE.Mesh(glass.geometry, this.m.chrome.clone());
     g.name = 'rétroviseur';
     this.root.add(g);
@@ -802,8 +909,8 @@ export class CarView {
   /** Répartit les pièces entre matière réelle, radiographie et invisible, selon la coupe et le mode. */
   private applyBody(): void {
     const { full, open } = this.see;
-    const model = this.modelRes;
-    this.calipers.forEach((c) => this.focus.setMaterial(c, this.technical ? this.tech.caliperGlass : this.m.caliper));
+    const model = this.modelRes ?? this.gen;
+    this.calipers.forEach((c) => this.focus.setMaterial(c, this.technical ? this.tech.caliperGlass : this.caliperMat));
     for (const s of this.skins) {
       const shown = s.trim ? this.mode < 2 : this.mode < 1;
       s.mesh.material = full ? this.tech.bodyXray : s.mat;
@@ -825,7 +932,9 @@ export class CarView {
 
   /** Vitres : fumées vues du dehors, presque claires vues du siège, noircies par un incendie. */
   private tint(): void {
-    this.m.glass.opacity = (0.38 + Math.max(this.lastChar, 0) * 0.4) * (this.inside ? 0.3 : 1);
+    const g = this.gen?.coats.glass;
+    if (g) g.opacity = Math.min((((g.userData.tint as number | undefined) ?? 0.4) + Math.max(this.lastChar, 0) * 0.4) * (this.inside ? 0.3 : 1), 0.97);
+    else this.m.glass.opacity = (0.38 + Math.max(this.lastChar, 0) * 0.4) * (this.inside ? 0.3 : 1);
   }
 
   /**
@@ -849,17 +958,42 @@ export class CarView {
   }
 
   /** Isole un système (vue technique) ; `null` : toutes les pièces en matière réelle. */
-  setFocus(sys: System | null): void {
+  setFocus(sys: System | null, also: System | null = null): void {
     // en gros plan, les pièces estompées et la carrosserie s'effacent davantage
     const close = sys !== null && sys !== 'ensemble' && sys !== 'chaine';
     this.tech.dim.uniforms.uE.value = close ? 0.075 : 0.13;
     this.tech.dim.uniforms.uB.value = close ? 0.0015 : 0.004;
     this.tech.bodyXray.uniforms.uE.value = sys === 'moteur' || sys === 'transmission' ? 0.12 : close ? 0.26 : 0.42;
-    this.focus.apply(sys);
+    this.focus.apply(sys, also);
   }
 
   get bodyMode(): BodyMode {
     return this.mode;
+  }
+
+  /** Libère la mémoire de la carte graphique : la voiture va être remplacée. Les matières communes à toutes les voitures restent. */
+  dispose(): void {
+    const shared = new Set<unknown>(Object.values(this.m).flat());
+    const mats = new Set<THREE.Material>();
+    const drop = (o: THREE.Object3D): void => {
+      const q = o as THREE.Mesh;
+      if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
+      if (!q.geometry) return;
+      q.geometry.dispose();
+      for (const x of Array.isArray(q.material) ? q.material : [q.material]) if (x && !shared.has(x)) mats.add(x);
+      if (q.userData.mat && !shared.has(q.userData.mat)) mats.add(q.userData.mat as THREE.Material);
+    };
+    this.root.traverse(drop);
+    this.looseWheels.traverse(drop);
+    for (const t of this.tireLod) {
+      t.fine.dispose();
+      t.lite.dispose();
+    }
+    for (const x of Object.values(this.tech)) if (!shared.has(x)) mats.add(x as THREE.Material);
+    mats.forEach((x) => x.dispose());
+    this.gen?.dispose();
+    this.root.removeFromParent();
+    this.looseWheels.removeFromParent();
   }
 }
 

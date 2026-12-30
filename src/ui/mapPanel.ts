@@ -15,6 +15,7 @@ const WHY: Record<string, string> = {
   parking: 'rampes serrées sur trois niveaux',
   port: 'conteneurs, grues et longs quais',
   essais: 'crash-tests, rampes, poteaux et cônes',
+  garage: 'choisir, créer et régler ses voitures',
 };
 
 /** Plan de la ville : on clique un lieu, ou n'importe quelle rue, et la voiture y est. Affiche aussi la mini-carte de conduite. */

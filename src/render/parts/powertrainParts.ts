@@ -239,11 +239,10 @@ export interface GearboxParts {
  * Boîte à 3 arbres. Origine = axe de l'arbre primaire (aligné sur le secondaire), x = 0 côté embrayage, la boîte s'étend vers -X.
  * L'entraxe constant impose somme des dents = constante ; le module de chaque paire en découle.
  */
-export function buildGearbox(spec: GearboxSpec): GearboxParts {
+export function buildGearbox(spec: GearboxSpec, dx = 0.058): GearboxParts {
   const Cd = 0.088;
   const w = 0.022;
   const x0 = -0.14;
-  const dx = 0.058;
   const gearX = spec.forwardPairs.map((_, k) => x0 - k * dx);
   const [nIn, nCs] = spec.inputStage;
   const m0 = (2 * Cd) / (nIn + nCs);
@@ -294,9 +293,8 @@ export interface DiffParts {
 }
 
 /** Pont arrière : origine = centre de couronne, axe latéral Z, pignon d'attaque vers +X. */
-export function buildDifferential(finalDrive: [number, number]): DiffParts {
+export function buildDifferential(finalDrive: [number, number], module = 0.0044): DiffParts {
   const [np, nr] = finalDrive;
-  const module = 0.0044;
   const rr = (nr * module) / 2;
   const ring = gearGeometry(nr, module, 0.022, rr - 0.03);
   const carrier = merge([cyl(0.075, 0.1, 'z', 32), cyl(0.082, 0.01, 'z', 32).translate(0, 0, 0.044), cyl(0.082, 0.01, 'z', 32).translate(0, 0, -0.044), cyl(0.0115, 0.16, 'y', 12)]);

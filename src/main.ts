@@ -7,11 +7,13 @@ import type { Place } from './city/layout';
 import { groundHeight, SEA_Y } from './city/layout';
 import { CityMap } from './city/map';
 import { Controls } from './input/controls';
+import { Force, type Feel } from './input/force';
+import { TouchPad } from './input/touch';
 import { AutoQuality } from './render/autoQuality';
-import { CarView, type BodyMode } from './render/carView';
-import { CameraRig } from './render/cameras';
+import type { BodyMode } from './render/carView';
+import { CameraRig, type TechShot } from './render/cameras';
 import { createMaterials } from './render/materials';
-import { exportAdjustments, loadCarModel, type FitTarget } from './render/carModel';
+import { exportAdjustments } from './render/carModel';
 import { CRASH_SITE, GameScene } from './render/scene';
 import { keepScreenColors } from './render/hdr';
 import { Pipeline } from './render/pipeline';
@@ -20,7 +22,6 @@ import { Rain } from './render/rain';
 import { Skies } from './render/skies';
 import type { WeatherName } from './render/weather';
 import { Surround } from './render/surround';
-import { Windshield } from './render/windshield';
 import { Shards } from './render/shards';
 import { ContactShadow } from './render/contactShadow';
 import { DriveFx } from './render/driveFx';
@@ -30,16 +31,30 @@ import { SkidMarks } from './render/skidMarks';
 import { ARROWS, SYSTEMS, type System } from './render/focus';
 import { LivePip } from './render/livePip';
 import { clamp } from './sim/math';
+import { MODES, type HybridMode } from './sim/powerManager';
 import { PHYSICS_DT, PhysicsWorld } from './sim/world';
-import { Vehicle, type DriveInputs } from './sim/vehicle';
+import type { DriveInputs } from './sim/vehicle';
+import { ORIGINAL, type CarConfig } from './garage/config';
+import { GarageRoom, ROOM } from './garage/room';
+import { GARAGE_PLACE, GarageSite } from './garage/site';
+import { GarageVisit, HOME } from './garage/visit';
+import { Ride, type Workshop } from './ride';
+import { GoogleDrive } from './save/google';
+import { Store } from './save/store';
 import { AuditPanel } from './ui/auditPanel';
+import { CloudBox } from './ui/cloudBox';
 import { DriveBar } from './ui/driveBar';
+import { PLAY, startEdition } from './ui/edition';
+import { GarageUi, type CatId } from './ui/garageUi';
 import { Hud } from './ui/hud';
+import { icon } from './ui/icons';
+import { Launch } from './ui/launch';
 import { MapPanel } from './ui/mapPanel';
+import { PlayHud } from './ui/play';
 import { SeeBar } from './ui/seeBar';
 import { SettingsMenu, loadSettings, type Settings } from './ui/settings';
-import { RATES, SHOTS, TechUi } from './ui/techUi';
-import { sportCoupe } from './vehicles/sportCoupe';
+import { RATES, TechUi, viewsOf } from './ui/techUi';
+import { WheelSetup } from './ui/wheelSetup';
 
 const SKIES: WeatherName[] = ['clair', 'nuageux', 'brume', 'pluie', 'orage'];
 
@@ -48,13 +63,32 @@ const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(
 async function boot(): Promise<void> {
   const canvas = document.getElementById('c') as HTMLCanvasElement;
   const loadMsg = document.getElementById('loadmsg')!;
+  const loadBar = document.querySelector<HTMLElement>('#loadbar i');
+  const load = async (text: string, part: number): Promise<void> => {
+    loadMsg.textContent = text;
+    if (loadBar) loadBar.style.width = `${Math.round(part * 100)}%`;
+    await nextFrame();
+  };
   try {
+    // menu de lancement d'abord : rien de lourd ne tourne, et la version choisie décide de ce qui sera fabriqué
+    const store = new Store();
+    const cloud = new GoogleDrive(store, `${import.meta.env.BASE_URL}google.json`);
+    void cloud.init();
+    const controls = new Controls();
+    const force = new Force(controls.wheel);
+    const wheelPage = new WheelSetup(controls.wheel, force, () => canvas.focus());
+    startEdition(await new Launch(cloud, store, () => wheelPage.show()).ask());
+
+    await load('Chargement de la physique…', 0.06);
     const physics = await PhysicsWorld.create();
     const gs = new GameScene(canvas);
-    loadMsg.textContent = 'Construction de la ville…';
-    await nextFrame();
+    await load('Construction de la ville…', 0.14);
     const city = new City(physics, gs.renderer, gs.sunDir);
     gs.scene.add(city.group);
+    const site = new GarageSite(city, physics);
+    const room = new GarageRoom(gs.renderer, physics);
+    gs.scene.add(room.group);
+    city.plan.places.push(GARAGE_PLACE);
     const pipe = new Pipeline(gs.renderer);
     const skies = (gs.skies = new Skies(gs, city.shadow, pipe));
     const rain = new Rain(city.shadow, skies.air);
@@ -63,12 +97,8 @@ async function boot(): Promise<void> {
     const sea = new Sea(gs.renderer, skies.air, skies.atmosphere, skies.clouds, city.uniforms.uDim);
     gs.scene.add(sea.mesh, sea.plain);
     gs.addProps(physics);
-    const vehicle = new Vehicle(sportCoupe, physics);
-    loadMsg.textContent = 'Génération des pneus, jantes, freins, suspensions, moteur et carrosserie…';
-    await nextFrame();
+    await load('Génération des pneus, jantes, freins, suspensions, moteur et carrosserie…', 0.42);
     const mats = createMaterials(gs.renderer.capabilities.getMaxAnisotropy());
-    const view = new CarView(vehicle, mats);
-    gs.scene.add(view.root, view.looseWheels);
     const contact = new ContactShadow();
     gs.scene.add(contact.group);
     const host = { renderer: gs.renderer, shade: city.shadow.uniforms, wind: skies.wind, heightAt: (x: number, z: number) => physics.terrain.height(x, z) };
@@ -78,52 +108,29 @@ async function boot(): Promise<void> {
     gs.scene.add(driveFx.group);
     const shards = new Shards();
     gs.scene.add(shards.mesh);
-    gs.addBeams(view.root);
     const skids = new SkidMarks();
     gs.scene.add(skids.mesh);
 
     const hud = new Hud();
-    // modèle 3D optionnel : déposé dans public/models/car (manifest.json + .glb), sinon la carrosserie procédurale reste en place
-    const f = vehicle.corners[0];
-    const r = vehicle.corners[2];
-    const target: FitTarget = {
-      wheelbase: sportCoupe.wheelbase,
-      frontX: f.x,
-      rearX: r.x,
-      wheelCenterY: -sportCoupe.cgHeight + (sportCoupe.front.tire.radius + sportCoupe.rear.tire.radius) / 2,
-      trackHalf: (sportCoupe.front.trackHalf + sportCoupe.rear.trackHalf) / 2,
-      wheelRadius: (sportCoupe.front.tire.radius + sportCoupe.rear.tire.radius) / 2,
-      length: sportCoupe.length,
-    };
-    let modelRes = null as Awaited<ReturnType<typeof loadCarModel>>;
-    try {
-      loadMsg.textContent = 'Recherche d’un modèle 3D de voiture…';
-      modelRes = await loadCarModel(`${import.meta.env.BASE_URL}models/car/`, target, mats);
-      if (modelRes) {
-        view.attachModel(modelRes);
-        const c = modelRes.manifest.credit;
-        if (c) hud.setCredit(`« ${c.title ?? 'Modèle 3D'} » par ${c.author ?? '?'} (${(c.source ?? '').replace(/^https?:\/\//, '')}), ${c.license ?? ''}, modifié`);
-      }
-    } catch (err) {
-      console.warn('[modèle 3D] échec du chargement, carrosserie procédurale conservée :', err);
-    }
+    const shop: Workshop = { physics, mats, skies, model: `${import.meta.env.BASE_URL}models/car/` };
+    await load('Assemblage de la voiture…', 0.6);
+    /** La voiture du moment. Elle change au garage : tout le reste du programme la lit ici. */
+    let ride = await Ride.build(shop, store.current).catch((err) => {
+      console.warn('[garage] voiture enregistrée illisible, retour à celle d’origine :', err);
+      return Ride.build(shop, ORIGINAL);
+    });
+    let { vehicle, view, windshield } = ride;
 
-    const panes = view.glazing;
-    const windshield = panes ? new Windshield(panes.windshield, panes.windows, panes.wipers, view.root, view.see, skies.air, mats.rubber, (m) => view.adopt(m, ['electricite', 'carrosserie'])) : null;
-
-    const controls = new Controls();
     const rig = new CameraRig(gs.camera, canvas, controls);
     // la caméra reste au-dessus du sol, et de l'eau
     rig.floor = (x, z) => (x < -575 ? Math.max(groundHeight(x, z), seaHeight(x, z, sea.t.value, sea.state.value) + 0.35) : groundHeight(x, z));
     rig.room = (from, dir, max) => physics.clearance(from, dir, max);
     const pip = new LivePip(pipe, gs.renderer, gs.scene, view);
     let drowned = false;
-    vehicle.sea = (x, z) => (x < -575 ? seaHeight(x, z, sea.t.value, sea.state.value) : -99);
     /** 1 à ciel ouvert, 0 si la voiture est sous un pont ou un toit. */
     let roof = 1;
     let roofAt = 0;
     const surround = new Surround(gs.renderer, view.root);
-    surround.collect();
     let rateIdx = 0;
     let tech: System | null = null;
     canvas.focus();
@@ -148,11 +155,15 @@ async function boot(): Promise<void> {
       q.set(r.x, r.y, r.z, r.w);
     };
     /** Dernier endroit choisi sur la carte : R y ramène. */
-    let home: Place = city.place('boulevard');
+    let home: Place = store.data.spot ?? city.place('boulevard');
+    /** L'image rejoint la physique d'un coup, sans glisser depuis l'endroit précédent. */
+    const sync = (): void => {
+      readBody(curP, curQ);
+      prevP.copy(curP);
+      prevQ.copy(curQ);
+    };
     vehicle.reset(home.x, home.z, home.yaw, home.y);
-    readBody(curP, curQ);
-    prevP.copy(curP);
-    prevQ.copy(curQ);
+    sync();
 
     let bodyMode: BodyMode = 0;
     /** Réglage « voir à travers » choisi en conduite, retrouvé en sortant de la vue technique. */
@@ -178,7 +189,7 @@ async function boot(): Promise<void> {
       if (sys) {
         if (from === null) view.setTechnical(true, 1);
         view.setFocus(sys);
-        rig.technical(SHOTS[sys], from === null);
+        rig.technical(ui3d.shots[sys], from === null);
         mood();
       } else {
         view.setTechnical(false, seeDrive);
@@ -209,11 +220,9 @@ async function boot(): Promise<void> {
         vehicle.launch(pole.x + 0.12, pole.z - 0.127 - 1.0 - s * lead * 0.6, 0, 0, s);
       } else {
         const s = (kind === 'wall' ? 56 : 8) / 3.6;
-        vehicle.launch(wall.x - 1.2 - 2.24 - s * lead, wall.z, 0, s);
+        vehicle.launch(wall.x - 1.2 - (vehicle.plan.reach.front - 0.18) - s * lead, wall.z, 0, s);
       }
-      readBody(curP, curQ);
-      prevP.copy(curP);
-      prevQ.copy(curQ);
+      sync();
       acc = 0;
       shards.reset();
       trial = { t: 0, hit: false };
@@ -226,13 +235,24 @@ async function boot(): Promise<void> {
       shards.reset();
       trial = null;
       if (!tech) rig.chase();
-      readBody(curP, curQ);
-      prevP.copy(curP);
-      prevQ.copy(curQ);
+      sync();
     };
-    const ui3d = new TechUi(view.mech, { menu: () => menu.toggle(), setTech, cycleRate, ignition: () => controls.tap('i'), zoom: (s) => rig.technical(s), night, isNight: () => gs.night, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle() }, canvas);
-    const bar = new DriveBar(vehicle, { night, isNight: () => gs.night, weather: nextWeather, weatherName: () => skies.weather.name, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle() }, canvas);
-    const audit = new AuditPanel(sportCoupe, canvas);
+    /** Caméra suivante. La caméra libre ne sert qu'aux essais. */
+    const nextCamera = (): void => {
+      if (tech) return setTech(null);
+      if (rig.mode === 4) return rig.chase();
+      do rig.next();
+      while (rig.mode === 3 && !PLAY.lab);
+    };
+    /** Bouton « Garage » : la voiture est amenée devant la porte, puis la visite commence. */
+    const toGarage = (): void => {
+      if (visit.active) return;
+      if (!site.offers(vehicle.ch.pos, vehicle.speed)) travel(GARAGE_PLACE);
+      visit.enter();
+    };
+    const ui3d = new TechUi({ menu: () => menu.toggle(), setTech, cycleRate, ignition: () => controls.tap('i'), zoom: (s) => rig.technical(s), night, isNight: () => gs.night, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle(), garage: () => toGarage() }, canvas);
+    const bar = new DriveBar(() => vehicle, { night, isNight: () => gs.night, weather: nextWeather, weatherName: () => skies.weather.name, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle(), garage: () => toGarage(), camera: () => nextCamera(), mode: () => nextMode(), modeName: () => modeName() }, canvas);
+    const audit = new AuditPanel(vehicle.spec, canvas);
     /** Pose la voiture quelque part : tout ce qui traînait de l'endroit précédent disparaît. */
     const travel = (p: Place, clean = true): void => {
       home = p;
@@ -246,9 +266,7 @@ async function boot(): Promise<void> {
         hud.reset();
       }
       trial = null;
-      readBody(curP, curQ);
-      prevP.copy(curP);
-      prevQ.copy(curQ);
+      sync();
       acc = 0;
       if (!tech) rig.chase();
     };
@@ -257,7 +275,6 @@ async function boot(): Promise<void> {
       travel(p);
       if (tech) setTech(null);
     }, canvas);
-    view.cockpit.drawMap = (c, w, h, v) => map.draw(c, w, h, v.ch.pos.x, v.ch.pos.z, Math.atan2(-v.ch.fwd.z, v.ch.fwd.x), 420);
     const seeBar = new SeeBar((x) => {
       view.see.target = x;
       if (!tech) seeDrive = x;
@@ -278,7 +295,7 @@ async function boot(): Promise<void> {
       city.life.wanted = [0, 14, 34, 58][s.traffic];
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
       pipe.options = { ao: d > 3 ? 0 : d > 0 && s.ao > 1 ? 1 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 1 ? (gs.renderer.getPixelRatio() > 1.4 ? 2 : 4) : 0, fxaa: s.edges > 0 };
-      skies.air.steps = d > 1 ? 0 : [0, 16, 28][s.volumes];
+      skies.air.steps = d > 1 || visit.inside ? 0 : [0, 16, 28][s.volumes];
       skies.clouds.quality([512, 768, 1024][s.volumes], [40, 52, 76][s.volumes], [64, 64, 100][s.volumes]);
       skies.haze(s.distance * (d > 2 ? 0.7 : 1));
       surround.enabled = s.reflections > 0 && d < 4;
@@ -297,10 +314,13 @@ async function boot(): Promise<void> {
       view.slowParts = s.slowParts;
       ARROWS.on = s.arrows;
       controls.steerSpeed = s.steerSpeed;
+      if (touch && touchSteer !== s.touchSteer) touch.steering((touchSteer = s.touchSteer));
+      if (play) play.drift.enabled = s.drift;
       document.body.classList.toggle('nolabels', !s.labels);
       menu.setAuto(s.quality === 'auto' ? 'Si l’image ralentit, le jeu allège d’abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.' : '');
     };
     let planarOn = true;
+    let touchSteer = '';
     /** Temps affiché, et secondes avant le suivant quand il est changeant. */
     let sky = '';
     let spell = 0;
@@ -317,37 +337,354 @@ async function boot(): Promise<void> {
       }
       skies.set(name, s.hour === 'nuit' ? skies.hour : s.hour, first);
     };
-    const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }]);
-    city.shadow.patch(view.root, 1);
+    const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }], new CloudBox(cloud).el, {
+      wheel: () => wheelPage.show(),
+      wheelState: () => (!controls.wheel.profile.steer ? 'non réglé' : !controls.wheel.profile.on ? 'désactivé' : controls.wheel.present ? 'branché' : 'débranché'),
+      version: () => (location.href = location.pathname),
+    });
+    const play = PLAY.lab ? null : new PlayHud();
+    /** Téléphone et tablette : commandes à l'écran. */
+    const touch = PLAY.touch
+      ? new TouchPad(
+          PLAY.edition === 'tablette',
+          [
+            { id: 'reglages', name: 'Réglages', act: () => menu.toggle() },
+            { id: 'garage', name: 'Garage', act: () => toGarage() },
+            { id: 'carte', name: 'Carte', act: () => maps.toggle() },
+            { id: 'camera', name: 'Caméra', act: () => nextCamera() },
+            { id: 'mecanique', name: 'Mécanique', act: () => setTech(tech ? null : 'ensemble'), on: () => tech !== null },
+            { id: 'refaire', name: 'Réparer', act: () => travel(home) },
+            { id: 'klaxon', name: 'Klaxon', act: () => undefined },
+            { id: 'phare', name: 'Phares', act: () => (vehicle.electrical.headlights = !vehicle.electrical.headlights), on: () => vehicle.electrical.headlights, extra: true },
+            { id: 'portiere', name: 'Portières', act: () => controls.tap('Minus'), on: () => vehicle.panels.some((p) => p.spec.id.startsWith('porte') && p.isOpen), extra: true },
+            { id: 'capot', name: 'Capot', act: () => vehicle.panels.find((p) => p.spec.id === 'capot')?.toggle(), on: () => !!vehicle.panels.find((p) => p.spec.id === 'capot')?.isOpen, extra: true },
+            { id: 'boite', name: 'Boîte manuelle', act: () => (vehicle.assisted = !vehicle.assisted), on: () => !vehicle.assisted, extra: true },
+            { id: 'energie', name: 'Mode hybride', act: () => (nextMode(), hud.notify(`Hybride : mode ${modeName() ?? 'auto'}`, 1800)), show: () => modeName() !== null, extra: true },
+            { id: 'demarrer', name: 'Moteur', act: () => controls.tap('i'), on: () => vehicle.engine.ignition, extra: true },
+          ],
+          (d) => controls.tap(d > 0 ? 'e' : 'f'),
+        )
+      : null;
+    if (touch) {
+      controls.touch = touch.state;
+      const r = document.createElement('div');
+      r.id = 'rotate';
+      r.append(icon('telephone', 74), 'Tourne ton téléphone à l’horizontale pour conduire');
+      document.body.append(r);
+    }
+    /** Branche la voiture du moment sur tout ce qui l'entoure : lumières, ombres, reflets, caméras, étiquettes, sons. */
+    const mount = (): void => {
+      ({ vehicle, view, windshield } = ride);
+      if (vehicle.power) vehicle.power.mode = energyMode;
+      gs.scene.add(view.root, view.looseWheels);
+      gs.attachBeams(view.root, vehicle.plan.lamps.head, vehicle.spec.cgHeight);
+      surround.collect(view.root);
+      city.shadow.patch(view.root, 1);
+      keepScreenColors(view.root);
+      vehicle.sea = (x, z) => (x < -575 ? seaHeight(x, z, sea.t.value, sea.state.value) : -99);
+      vehicle.onSnap = (p) => city.life.snap(p, vehicle);
+      view.cockpit.drawMap = (c, w, h, v) => map.draw(c, w, h, v.ch.pos.x, v.ch.pos.z, Math.atan2(-v.ch.fwd.z, v.ch.fwd.x), 420);
+      pip.attach(view);
+      ui3d.attach(vehicle, view.mech);
+      driveFx.tips = view.mech.tips;
+      rig.size = { long: vehicle.spec.length / 4.6, top: vehicle.plan.reach.top - 0.12 };
+      audit.setSpec(vehicle.spec);
+      const c = ride.model?.manifest.credit;
+      hud.setCredit(c ? `« ${c.title ?? 'Modèle 3D'} » par ${c.author ?? '?'} (${(c.source ?? '').replace(/^https?:\/\//, '')}), ${c.license ?? ''}, modifié` : '');
+    };
+    /** Hybride : ce que le conducteur a choisi, gardé d'une voiture à l'autre. */
+    let energyMode: HybridMode = 'auto';
+    const nextMode = (): void => {
+      energyMode = MODES[(MODES.indexOf(energyMode) + 1) % MODES.length];
+      if (vehicle.power) vehicle.power.mode = energyMode;
+    };
+    const modeName = (): string | null => (vehicle.power && vehicle.thermal ? { auto: 'auto', electrique: 'électrique', sport: 'sport', recharge: 'recharge' }[energyMode] : null);
+    /** Remplace la voiture, au même endroit. */
+    const swap = async (config: CarConfig): Promise<void> => {
+      const p = vehicle.ch.pos.clone();
+      const yaw = Math.atan2(-vehicle.ch.fwd.z, vehicle.ch.fwd.x);
+      const ground = p.y - vehicle.spec.cgHeight;
+      const sys = tech;
+      const next = await Ride.build(shop, config);
+      if (sys) setTech(null);
+      const old = ride;
+      ride = next;
+      mount();
+      applySettings(settings);
+      old.dispose();
+      if (visit.inside) vehicle.reset(ROOM.x, ROOM.z, 0, ROOM.y);
+      else vehicle.reset(p.x, p.z, yaw, ground);
+      for (const x of [skids, shards, fx, driveFx]) x.reset();
+      sync();
+      acc = 0;
+      if (visit.inside) {
+        surround.fix(room.env, room.level * 0.95);
+        // même point de vue pour une pièce ; recadrage pour une autre voiture
+        if (shown === 'accueil' || shown === 'caisse') look(shown);
+        else study(STUDY[shown] ?? null);
+        if (studied) view.see.value = 1;
+      } else if (sys) setTech(sys);
+      else rig.chase();
+    };
+
+    // ================================================================ garage
+    /** Ce que montre l'atelier en ce moment, et le système technique ouvert avec lui. */
+    let shown: CatId | 'accueil' = 'accueil';
+    let studied: System | null = null;
+    /** Moteur en marche dans l'atelier ? Et est-ce la pièce montrée qui l'a demandé, plutôt que le joueur ? */
+    let lively = false;
+    let byShow = false;
+    let kickAt = 0;
+    /** Systèmes techniques montrés avec certaines pièces : on voit ce que l'on choisit, en marche. */
+    const STUDY: Partial<Record<CatId | 'accueil', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
+    const study = (sys: System | null): void => {
+      if (sys === studied && sys === null) return;
+      studied = sys;
+      view.setTechnical(sys !== null, 0);
+      // la grosse batterie se choisit au même endroit que la petite : les deux se voient
+      view.setFocus(sys, sys === 'electricite' ? 'traction' : null);
+      contact.group.visible = sys === null;
+    };
+    const look = (cat: CatId | 'accueil'): void => {
+      const fromCabin = shown === 'interieur';
+      shown = cat;
+      const sys = STUDY[cat] ?? null;
+      study(sys);
+      // pour voir un moteur, une boîte ou un pont, autant qu'ils tournent
+      const spin = cat === 'moteur' || cat === 'electrique' || cat === 'boite';
+      if (spin && !lively) lively = byShow = true;
+      else if (!spin && byShow) lively = byShow = false;
+      const k = vehicle.spec.length * clamp(0.52 / ui.room, 1, 1.45);
+      const [cf, , cr] = vehicle.corners;
+      const wheelY = -vehicle.spec.cgHeight + vehicle.spec.front.tire.radius;
+      // une hybride à l'arrêt coupe son moteur : pour le montrer, on lui demande de le garder en marche
+      if (vehicle.power && vehicle.thermal) vehicle.power.mode = cat === 'moteur' || cat === 'boite' ? 'sport' : energyMode;
+      if (cat === 'interieur') return rig.cabin();
+      if (sys) {
+        // fenêtre étroite entre les panneaux : les vues d'ensemble prennent du recul, les gros plans restent
+        const s = ui3d.shots[sys];
+        return rig.technical({ ...s, dist: s.dist * (sys === 'moteur' || sys === 'transmission' ? 1 : clamp(0.52 / ui.room, 1, 1.55)) }, fromCabin);
+      }
+      const at: Partial<Record<CatId | 'accueil', TechShot>> = {
+        accueil: { target: [0.1, -0.12, 0], az: 36, el: 8, dist: 1.5 * k + 0.35 },
+        caisse: { target: [0, -0.12, 0], az: 40, el: 9, dist: 1.52 * k + 0.4 },
+        peinture: { target: [0, -0.1, 0], az: 58, el: 13, dist: 1.36 * k + 0.4 },
+        roue: { target: [cf.x, wheelY + 0.05, 0.6], az: 66, el: 5, dist: 3.1 },
+        style: { target: [cf.x * 0.8, wheelY + 0.25, 0], az: 24, el: 8, dist: 1.0 * k + 0.5 },
+        essai: { target: [(cf.x + cr.x) / 2, -0.1, 0], az: 90, el: 5, dist: 1.6 * k + 0.4 },
+      };
+      rig.technical(at[cat] ?? HOME(vehicle), fromCabin);
+    };
+    const indoors = (on: boolean): void => {
+      city.group.visible = sea.mesh.visible = sea.plain.visible = !on;
+      room.group.visible = on;
+      city.shadow.muted = on;
+      if (on) city.shadow.update(vehicle.ch.pos);
+      rig.box = on ? room.bounds : null;
+      skies.setIndoor(on ? { env: room.base } : null);
+      if (on) {
+        skies.lampLevel(1);
+        if (!room.env) room.capture(gs.scene, view.root);
+        skies.lampLevel(0);
+      } else {
+        surround.fix(null, 1);
+        planar.off();
+        sky = '';
+        weather(settings);
+      }
+      applySettings(settings);
+    };
+    /** Petite photo de la voiture, toujours sous le même angle : rendue et relue sans que l'écran change. */
+    const photo = (): string => {
+      const cam = gs.camera;
+      const keep = { p: cam.position.clone(), q: cam.quaternion.clone(), fov: cam.fov, see: view.see.value };
+      if (keep.see > 0.02 || rig.mode === 1) return '';
+      const L = vehicle.spec.length;
+      const d = 1.3 * L;
+      const o = vehicle.ch.pos;
+      cam.clearViewOffset();
+      cam.fov = 30;
+      cam.position.set(o.x + d * 0.78, o.y + 0.95, o.z + d * 0.66);
+      cam.lookAt(o.x + 0.02 * L, o.y - 0.02, o.z);
+      const wide = cam.aspect > 16 / 9;
+      if (!wide) cam.fov = (2 * 180 * Math.atan((Math.tan((15 * Math.PI) / 180) * 16) / 9 / cam.aspect)) / Math.PI;
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld();
+      pipe.toWorld.value.copy(cam.matrixWorld);
+      planar.off();
+      pipe.render(gs.scene, cam);
+      const c = document.createElement('canvas');
+      c.width = 320;
+      c.height = 180;
+      const [w, h] = [canvas.width, canvas.height];
+      const [sw, sh] = wide ? [(h * 16) / 9, h] : [w, (w * 9) / 16];
+      c.getContext('2d')!.drawImage(canvas, (w - sw) / 2, (h - sh) / 2, sw, sh, 0, 0, 320, 180);
+      cam.position.copy(keep.p);
+      cam.quaternion.copy(keep.q);
+      cam.fov = keep.fov;
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld();
+      return c.toDataURL('image/jpeg', 0.82);
+    };
+    const visit = new GarageVisit({
+      rig,
+      site,
+      room,
+      car: () => vehicle,
+      place: (x, z, yaw, y) => {
+        vehicle.reset(x, z, yaw, y);
+        for (const q of [fx, driveFx, skids, shards]) q.reset();
+        sync();
+        acc = 0;
+      },
+      indoors,
+      swap,
+      recolor: (c) => view.recolor(c),
+      study,
+      shot: (sys) => ui3d.shots[sys],
+      reveal: () => {
+        if (!studied) view.see.value = 1;
+      },
+      quiet: (on) => {
+        document.body.classList.toggle('visite', on);
+        if (on) {
+          if (tech) setTech(null);
+          maps.toggle(false);
+          audit.toggle(false);
+          menu.toggle(false);
+          rateIdx = 0;
+          trial = null;
+          bodyMode = 0;
+          view.setBodyMode(0);
+          view.see.target = 0;
+          if (vehicle.crash.total > 0) vehicle.repair();
+        } else view.see.target = seeDrive;
+      },
+      opened: () => {
+        shown = 'accueil';
+        lively = byShow = false;
+        ui.show(store.current);
+      },
+      closed: () => {
+        ui.hide();
+        lively = true; // on repart moteur en marche
+        byShow = false;
+      },
+      sound: (what) => sound.garage(what === 'porte' ? 'rideau' : what, what === 'neon' ? 0.45 : 0.7),
+    });
+    const ui = new GarageUi(
+      {
+        show: (c, fresh) => visit.show(c, fresh),
+        recolor: (c) => view.recolor(c),
+        look,
+        leave: () => visit.leave(),
+        ignition: () => {
+          lively = !vehicle.engine.ignition;
+          byShow = false;
+        },
+        rev: (on) => (visit.rev = on ? 0.55 : 0),
+        running: () => vehicle.engine.ignition,
+        busy: () => visit.busy,
+        photo,
+      },
+      store,
+      cloud,
+      canvas,
+      import.meta.env.BASE_URL,
+    );
+    const invite = document.createElement('button');
+    invite.id = 'gsign';
+    invite.type = 'button';
+    invite.append('Entrer dans le garage', Object.assign(document.createElement('kbd'), { textContent: 'Entrée' }));
+    invite.addEventListener('click', () => visit.enter());
+    document.body.append(invite);
+    /** Dernier endroit : noté toutes les quatre secondes, quand la voiture roule sur ses roues. */
+    let parkAt = 4;
+    const remember = (dt: number): void => {
+      if ((parkAt -= dt) > 0) return;
+      parkAt = 4;
+      const { pos: p, fwd } = vehicle.ch;
+      if (visit.active || vehicle.flotation.drowned || !vehicle.corners.every((c) => c.inContact) || vehicle.ch.up.y < 0.8) return;
+      const o = store.data.spot;
+      if (o && Math.hypot(o.x - p.x, o.z - p.z) < 1.5) return;
+      const y = Math.min(...vehicle.corners.map((c) => c.contact.y));
+      store.park({ id: 'ici', name: 'Dernier endroit', x: Math.round(p.x * 100) / 100, y: Math.round(y * 100) / 100, z: Math.round(p.z * 100) / 100, yaw: Math.round(Math.atan2(-fwd.z, fwd.x) * 1000) / 1000 });
+    };
     city.shadow.patch(city.life.group, 0.5);
     city.shadow.patch(gs.scene);
+    mount();
     keepScreenColors(gs.scene);
     applySettings(settings);
-    setTech('ensemble'); // on arrive sur la mécanique : « Conduire » (Entrée) pour prendre le volant
+    // version de développement : on arrive sur la mécanique, « Conduire » (Entrée) pour prendre le volant ; sinon, au volant tout de suite
+    setTech(PLAY.lab ? 'ensemble' : null);
+    /** General et mobile : accélérer suffit à lancer le moteur, au départ comme après un calage. */
+    let wakeAt = PLAY.lab ? Infinity : performance.now() + 600;
+    const wake = (now: number, gas: number): boolean => {
+      if (PLAY.lab || visit.active) return false;
+      const e = vehicle.engine;
+      const alive = vehicle.thermal && !vehicle.power?.ready ? e.running || e.starter : e.ignition;
+      const first = wakeAt > 0 && now > wakeAt && !e.ignition;
+      if (alive || e.dead || vehicle.fuel.exploded || !(gas > 0.15 || first) || now - wokeAt < 900) return false;
+      wokeAt = now;
+      wakeAt = -1;
+      return true;
+    };
+    let wokeAt = 0;
+    /** Ce que les mains sentent : couple de la colonne, chocs des roues avant, ABS, limiteur, perte d'adhérence. */
+    const loads = [0, 0];
+    const feel = (): Feel => {
+      let jolt = 0;
+      let slide = 0;
+      loads.forEach((was, i) => {
+        const c = vehicle.corners[i];
+        jolt = Math.max(jolt, Math.abs(c.fn - was));
+        loads[i] = c.fn;
+        if (Math.abs(vehicle.speed) > 5) slide = Math.max(slide, Math.abs(c.slipAngle));
+      });
+      const spin = Math.max(...vehicle.corners.map((c) => (c.slipSpeed > 3 ? Math.min(1, c.slipSpeed / 12) : 0)));
+      return {
+        torque: -vehicle.steering.columnTorque,
+        heavy: clamp((jolt - 700) / 5200, 0, 1) + clamp((slide - 0.16) / 0.25, 0, 0.35) + (vehicle.crash.total > 2000 ? 1 : 0),
+        fine: (vehicle.brakes.absActive.some(Boolean) ? 0.6 : 0) + (vehicle.engine.fuelCut ? 0.4 : 0) + 0.3 * spin,
+      };
+    };
 
     const frame = (now: number): void => {
       const raw = (now - last) / 1000;
       const dt = clamp(raw, 0, 0.05);
       last = now;
       if (settings.quality === 'auto' && auto.update(raw)) applySettings(settings);
-      const { drive, ui } = controls.update(dt, Math.abs(vehicle.speed));
-      if (ui.reset) travel(home);
-      if (ui.map) maps.toggle();
-      if (ui.camera) {
-        if (tech) setTech(null);
-        else if (rig.mode === 4) rig.chase();
-        else rig.next();
+      const { drive, ui: keys } = controls.update(dt, Math.abs(vehicle.speed), vehicle.steering.lock);
+      const near = !visit.active && !tech && site.offers(vehicle.ch.pos, vehicle.speed);
+      invite.classList.toggle('on', near && !menu.open && !maps.open);
+      if (near && keys.toggleTech) {
+        visit.enter();
+        keys.toggleTech = false;
+      } else if (!visit.active && !tech && site.holds(vehicle.ch.pos)) visit.enter();
+      if (visit.active) {
+        // au garage, seules quelques touches gardent un sens
+        if (visit.phase === 'dedans') {
+          if (keys.menu && !menu.open && !ui.back()) visit.leave();
+          else if (keys.menu && menu.open) menu.toggle(false);
+        } else if (keys.menu || keys.toggleTech) visit.skip();
+        for (const k of Object.keys(keys) as (keyof typeof keys)[]) (keys[k] as boolean | number) = typeof keys[k] === 'number' ? 0 : false;
       }
-      if (ui.menu) {
+      if (keys.reset) travel(home);
+      if (keys.map) maps.toggle();
+      if (keys.camera) nextCamera();
+      if (keys.menu) {
         if (maps.open) maps.toggle(false);
         else if (audit.open) audit.toggle(false);
         else menu.toggle();
       }
-      if (ui.toggleTech) setTech(tech ? null : 'ensemble');
-      if (ui.techStep) setTech(tech ? SYSTEMS[(SYSTEMS.indexOf(tech) + ui.techStep + SYSTEMS.length) % SYSTEMS.length] : 'ensemble');
-      if (ui.cycleRate) cycleRate();
-      if (ui.toggleNight) night();
-      if (ui.bodyMode && !tech) {
+      if (keys.toggleTech) setTech(tech ? null : 'ensemble');
+      if (keys.techStep) {
+        const list = SYSTEMS.filter((q) => viewsOf(vehicle).includes(q));
+        setTech(tech ? list[(list.indexOf(tech) + keys.techStep + list.length) % list.length] : 'ensemble');
+      }
+      if (keys.cycleRate) cycleRate();
+      if (keys.toggleNight) night();
+      if (keys.bodyMode && !tech) {
         // carrosserie → transparente → sans carrosserie → mécanique seule
         if (bodyMode === 0 && seeDrive < 1) seeDrive = 1;
         else {
@@ -357,13 +694,20 @@ async function boot(): Promise<void> {
         view.see.target = seeDrive;
         view.setBodyMode(bodyMode);
       }
-      if (ui.toggleAssist) vehicle.assisted = !vehicle.assisted;
-      if (ui.toggleSteerAssist) vehicle.steerAssist = !vehicle.steerAssist;
-      if (ui.toggleDebug) hud.toggleDebug();
-      if (ui.toggleHelp) hud.toggleHelp();
-      if (ui.toggleHood && !tech) view.toggleHood();
-      if (ui.toggleAbs) vehicle.brakes.absEnabled = !vehicle.brakes.absEnabled;
-      if (ui.biasDelta) vehicle.brakes.adjustBias(ui.biasDelta);
+      if (keys.toggleAssist) {
+        vehicle.assisted = !vehicle.assisted;
+        if (!PLAY.lab) hud.notify(vehicle.assisted ? 'Boîte automatique' : 'Boîte manuelle : à toi de passer les rapports', 2200);
+      }
+      if (keys.manual) vehicle.assisted = false;
+      // sans pédale d'embrayage, elle s'occupe d'elle-même
+      vehicle.autoClutch = controls.wheelNow ? !controls.wheel.profile.clutch : !PLAY.lab;
+      if (wake(now, drive.throttle)) drive.toggleIgnition = true;
+      if (keys.toggleSteerAssist) vehicle.steerAssist = !vehicle.steerAssist;
+      if (keys.toggleDebug) hud.toggleDebug();
+      if (keys.toggleHelp) hud.toggleHelp();
+      if (keys.toggleHood && !tech) view.toggleHood();
+      if (keys.toggleAbs) vehicle.brakes.absEnabled = !vehicle.brakes.absEnabled;
+      if (keys.biasDelta) vehicle.brakes.adjustBias(keys.biasDelta);
 
       // essai de choc : ralenti ×1/20 pendant que la tôle s'écrase, puis retour au temps réel
       if (trial) {
@@ -385,14 +729,25 @@ async function boot(): Promise<void> {
       }
       const rate = RATES[rateIdx];
       // menu ouvert : pause en roulant ; à l'arrêt le moteur continue, pour voir l'effet des réglages
-      const paused = (menu.open && Math.abs(vehicle.speed) > 0.8) || maps.open;
+      const paused = (menu.open && Math.abs(vehicle.speed) > 0.8) || maps.open || wheelPage.open;
       const simDt = paused ? 0 : dt * rate;
       acc += simDt;
-      let input: DriveInputs = menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : drive;
+      if (visit.active) {
+        // contact : la touche I et le bouton disent ce que l'on veut, l'atelier s'en charge
+        if (drive.toggleIgnition && visit.phase === 'dedans') {
+          lively = !lively;
+          byShow = false;
+        }
+        const late = now - kickAt > 700;
+        drive.toggleIgnition = late && !visit.busy && visit.phase !== 'entree' && lively !== vehicle.engine.ignition;
+        if (drive.toggleIgnition) kickAt = now;
+      }
+      let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : drive;
       let steps = 0;
       while (acc >= PHYSICS_DT && steps < 24) {
         prevP.copy(curP);
         prevQ.copy(curQ);
+        visit.pull();
         vehicle.step(PHYSICS_DT, input);
         physics.step();
         readBody(curP, curQ);
@@ -405,17 +760,26 @@ async function boot(): Promise<void> {
       const alpha = acc / PHYSICS_DT;
       pos.lerpVectors(prevP, curP, alpha);
       quat.slerpQuaternions(prevQ, curQ, alpha);
-      pip.visible = settings.engineWindow && tech === null && rig.mode === 0 && !hud.debugOn && !menu.open;
+      visit.update(dt);
+      const hall = visit.inside;
+      pip.visible = PLAY.lab && settings.engineWindow && tech === null && rig.mode === 0 && !hud.debugOn && !menu.open && !visit.active;
       view.night = gs.night;
       view.setDetail(gs.camera.position.distanceTo(pos), rig.mode === 1);
       view.update(pos, quat, simDt, rate, PHYSICS_DT - acc);
-      city.update(simDt, vehicle, pos, gs.camera);
-      gs.street.intensity = gs.night && !tech ? 46 : 0;
+      if (hall) {
+        room.update(dt);
+        skies.lampLevel(room.level);
+        surround.fix(room.env, room.level * 0.95);
+      } else {
+        city.update(simDt, vehicle, pos, gs.camera);
+        site.update(simDt, pos, city.uniforms.uDim.value);
+      }
+      gs.street.intensity = gs.night && !tech && !hall ? 46 : 0;
       if (gs.night) city.life.nearestLamp(pos.x, pos.z, gs.street.position);
       // sol sous la voiture : relevé aux pneus, sinon sous la caisse
       let low = Infinity;
       for (const c of vehicle.corners) if (c.inContact) low = Math.min(low, c.contact.y);
-      const floor = low < Infinity ? low : Math.max(city.floor(pos.x, pos.z), pos.y - 6);
+      const floor = hall ? ROOM.y : low < Infinity ? low : Math.max(city.floor(pos.x, pos.z), pos.y - 6);
       fx.ground = shards.ground = floor;
       contact.update(vehicle, pos, quat, floor);
       // tombée à l'eau ou sortie du monde
@@ -436,18 +800,23 @@ async function boot(): Promise<void> {
         bangs[i] = t.bang;
         t.bang = 0;
       });
-      driveFx.traffic(simDt, city.life.traffic.cars, physics.wet, gs.camera.position);
+      if (!hall) driveFx.traffic(simDt, city.life.traffic.cars, physics.wet, gs.camera.position);
       driveFx.update(simDt, vehicle, gs.camera, bangs);
       skids.update(simDt, vehicle);
       shards.update(simDt, vehicle);
       gs.updateBeams(vehicle);
       bar.update(dt);
-      maps.update(dt, vehicle, settings.minimap && tech === null && rig.mode !== 1 && !hud.debugOn);
+      remember(dt);
+      maps.update(dt, vehicle, settings.minimap && tech === null && rig.mode !== 1 && !hud.debugOn && !visit.active);
       rig.shake = settings.shake ? fx.shake : 0;
-      rig.shift = window.innerWidth > 900 ? 172 / window.innerWidth : 0; // recentre la voiture à gauche du panneau
+      rig.shift = visit.active ? (ui.open ? ui.shift : 0) : PLAY.lab && window.innerWidth > 900 ? 172 / window.innerWidth : 0; // recentre la voiture à côté des panneaux
       rig.update(dt, pos, quat, vehicle.ch.vel, eye);
+      visit.camera(gs.camera);
       hud.update(dt, vehicle, rig.name, bodyMode);
       seeBar.update(view.see.value);
+      play?.update(dt, simDt, vehicle, tech === null && !visit.active);
+      touch?.update(dt, tech === null && !visit.active && !menu.open && !maps.open, !vehicle.assisted && vehicle.gearbox.gearCount > 1);
+      if (!wheelPage.open) force.update(dt, controls.wheelNow && !paused && !visit.active ? feel() : null);
       audit.update();
       gs.followLamp(pos);
       ear.inside = rig.mode === 1;
@@ -459,15 +828,16 @@ async function boot(): Promise<void> {
         cityEar.right.set(1, 0, 0).applyQuaternion(gs.camera.quaternion);
         cityEar.inside = ear.inside;
         const m = city.mood(cityEar.pos.x, cityEar.pos.z);
-        sound.city.update(city.life.traffic.cars, cityEar, pos, m.town, m.shore, settings.citySound, rate);
+        const street = hall ? 0 : settings.citySound;
+        sound.city.update(city.life.traffic.cars, cityEar, pos, m.town, m.shore, street, rate);
         const w = skies.weather;
         const wash = vehicle.corners.reduce((a, c, i) => a + (c.inContact ? vehicle.tires[i].film : 0), 0) / 4;
-        sound.city.weather(paused ? 0 : w.now.rain, w.now.wind, roof, paused ? 0 : wash * Math.min(1, Math.abs(vehicle.speed) / 26) ** 1.3, Math.abs(vehicle.speed), ear.inside, settings.citySound);
-        while (w.thunder.length && w.thunder[0].in <= 0) sound.city.thunder(w.thunder.shift()!.power, ear.inside, settings.citySound);
+        sound.city.weather(paused || hall ? 0 : w.now.rain, w.now.wind, roof, paused || hall ? 0 : wash * Math.min(1, Math.abs(vehicle.speed) / 26) ** 1.3, Math.abs(vehicle.speed), ear.inside, street);
+        while (w.thunder.length && w.thunder[0].in <= 0) sound.city.thunder(w.thunder.shift()!.power, ear.inside, street);
       }
       view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech);
       gs.camera.updateMatrixWorld();
-      if (settings.weather === 'variable' && (spell -= simDt) < 0) {
+      if (settings.weather === 'variable' && !hall && (spell -= simDt) < 0) {
         // un temps en appelle un autre, sans sauter du grand soleil à l'orage
         const after: Record<WeatherName, WeatherName[]> = { clair: ['nuageux', 'nuageux', 'brume'], nuageux: ['clair', 'pluie', 'pluie'], brume: ['clair', 'nuageux'], pluie: ['orage', 'nuageux', 'brume'], orage: ['pluie', 'nuageux'] };
         const list = after[skies.weather.name];
@@ -475,19 +845,20 @@ async function boot(): Promise<void> {
         spell = 90 + Math.random() * 110;
       }
       skies.update(simDt, gs.camera);
-      physics.wet = skies.weather.wet;
+      physics.wet = hall ? 0 : skies.weather.wet;
+      const raining = hall ? 0 : skies.weather.now.rain;
       if ((roofAt -= dt) < 0) {
         roofAt = 0.3;
         roof = physics.clearance(eye.set(pos.x, pos.y + 1, pos.z), up, 30) > 29 ? 1 : 0;
       }
       gs.lightAir(skies.air.beams, skies.air.lamp.value);
-      rain.update(simDt, gs.renderer, skies.weather.now.rain, skies.weather.wet, skies.wind, gs.camera, pos, view.root);
-      if (tech && settings.studio) rain.group.visible = false; // en atelier, la pluie ne cache pas les pièces
+      rain.update(simDt, gs.renderer, raining, physics.wet, skies.wind, gs.camera, pos, view.root);
+      if ((tech && settings.studio) || hall) rain.group.visible = false; // en atelier, la pluie ne cache pas les pièces
       surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity);
       // capteur de pluie : petite ou grande vitesse d'essuyage
-      const falling = skies.weather.now.rain * roof;
+      const falling = raining * roof;
       vehicle.wipers = falling > 0.75 ? 2 : falling > 0.05 ? 1 : 0;
-      windshield?.update(simDt, vehicle.harness, skies.weather.now.rain, roof, vehicle.speed, !tech && bodyMode === 0 && view.see.value < 0.02 && vehicle.windshieldOk, bodyMode === 0);
+      windshield?.update(simDt, vehicle.harness, raining, roof, vehicle.speed, !tech && bodyMode === 0 && view.see.value < 0.02 && vehicle.windshieldOk, bodyMode === 0);
       // route détrempée : la scène s'y reflète, dans le plan des quatre roues
       const [fl, fr, rl, rr] = vehicle.corners;
       if (vehicle.corners.every((c) => c.inContact)) {
@@ -496,8 +867,11 @@ async function boot(): Promise<void> {
         flat.n.lerp(side, 0.25).normalize();
         flat.p.copy(fl.contact).add(fr.contact).add(rl.contact).add(rr.contact).multiplyScalar(0.25);
       }
-      sea.update(simDt, gs.camera, skies.weather.now.wind);
-      if (gs.camera.position.x < -470 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, shore, up, []);
+      if (!hall) sea.update(simDt, gs.camera, skies.weather.now.wind);
+      if (hall) {
+        if (settings.reflections > 0 && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);
+        else planar.off();
+      } else if (gs.camera.position.x < -470 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, shore, up, []);
       else if (skies.weather.wet > 0.12 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, flat.p, flat.n, bodyMode === 0 && view.see.value < 0.02 ? [view.mechGroup] : []);
       else planar.off();
       pipe.toWorld.value.copy(gs.camera.matrixWorld);
@@ -506,17 +880,29 @@ async function boot(): Promise<void> {
       LAST.uV.value.copy(gs.camera.matrixWorldInverse);
       LAST.uInvV.value.copy(gs.camera.matrixWorld);
       LAST.uVP.value.multiplyMatrices(gs.camera.projectionMatrix, gs.camera.matrixWorldInverse);
+      ui.update(vehicle.rpm);
       ui3d.update(dt, vehicle, gs.camera, view.root);
       pip.render(ui3d.pip);
       requestAnimationFrame(frame);
     };
-    vehicle.onSnap = (p) => city.life.snap(p, vehicle);
     gs.scene.onBeforeRender = (_r, _s, camera) => city.shadow.bind(camera);
     (window as unknown as Record<string, unknown>).driftlab = {
       THREE,
-      vehicle,
+      get vehicle() {
+        return vehicle;
+      },
       physics,
-      view,
+      get view() {
+        return view;
+      },
+      swap,
+      shop,
+      visit,
+      room,
+      site,
+      store,
+      cloud,
+      garage: ui,
       rig,
       setTech,
       skids,
@@ -537,13 +923,22 @@ async function boot(): Promise<void> {
       menu,
       audit,
       sound,
-      model: modelRes,
+      controls,
+      force,
+      wheelPage,
+      touch,
+      play,
+      get model() {
+        return ride.model;
+      },
       /** Après avoir déplacé model.pivot à la main (ex. driftlab.model.pivot.position.x += 0.02), affiche les valeurs à reporter dans manifest.json. */
-      adjustments: () => (modelRes ? exportAdjustments(modelRes) : null),
+      adjustments: () => (ride.model ? exportAdjustments(ride.model) : null),
     };
-    loadMsg.textContent = 'Préparation des matières et des lumières…';
-    await nextFrame();
-    await pipe.warm(gs.scene, gs.camera, (n, of) => (loadMsg.textContent = `Préparation des matières et des lumières… ${Math.round((100 * n) / Math.max(of, 1))} %`));
+    await load('Préparation des matières et des lumières…', 0.7);
+    await pipe.warm(gs.scene, gs.camera, (n, of) => {
+      if (loadBar) loadBar.style.width = `${Math.round(70 + (30 * n) / Math.max(of, 1))}%`;
+    });
+    controls.flush();
     last = performance.now();
     requestAnimationFrame((now) => {
       frame(now);

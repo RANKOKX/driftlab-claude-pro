@@ -1,11 +1,14 @@
 import { Matrix3, Matrix4, Quaternion, Vector3 } from 'three';
 import type { ChassisState } from './corner';
 import { MATTER, beamForce, crushForce, foldHalfLength, type Matter } from './materials';
+import { ORIGINAL_PLAN, type BodyPlan } from './bodyPlan';
 import { clamp } from './math';
 import { FLAT, type Prop, type Terrain } from './world';
 
 export type Region = 'avant' | 'arrière' | 'gauche' | 'droite' | 'toit' | 'capot' | 'coffre' | 'plancher';
-export type PanelId = 'porteG' | 'porteD' | 'capot' | 'coffre';
+export type PanelId = 'porteG' | 'porteD' | 'porteARG' | 'porteARD' | 'capot' | 'coffre';
+/** Portières (par opposition au capot et au coffre). */
+export const isDoor = (id: PanelId): boolean => id.startsWith('porte');
 
 /** Pièce de structure : elle s'écrase en accordéon (tube poussé en bout) ou plie (poutre poussée au milieu). */
 export interface Member {
@@ -49,18 +52,15 @@ export interface WheelContact {
 
 const mirror = (z: number): Region => (z < 0 ? 'gauche' : 'droite');
 
-/** Silhouette de la caisse en vue de dessus : avant et arrière arrondis (relevés sur le modèle 3D). */
-const frontX = (z: number): number => 2.22 - 0.5 * Math.pow(Math.min(Math.abs(z), 1), 3.5);
-const rearX = (z: number): number => -2.38 + 0.35 * Math.pow(Math.min(Math.abs(z), 1), 3.5);
-
-function buildMembers(): Member[] {
+function buildMembers(plan: BodyPlan): Member[] {
   const out: Member[] = [];
+  const at = (p: Member['a']): Member['a'] => plan.at(...p);
   const axial = (id: string, label: string, matter: Matter, b: number, t: number, a: Member['a'], z: Member['z'], region: Region, start: number, end = 9): void => {
-    out.push({ id, label, matter, b, t, kind: 'axial', a, z, region, start, end, force: crushForce(matter, b, t), fold: 2 * foldHalfLength(b, t) });
+    out.push({ id, label, matter, b, t, kind: 'axial', a: at(a), z: at(z), region, start, end, force: crushForce(matter, b, t) * plan.strength, fold: 2 * foldHalfLength(b, t) });
   };
   const beam = (id: string, label: string, matter: Matter, b: number, h: number, t: number, a: Member['a'], z: Member['z'], region: Region, start = 0.03): void => {
     const L = Math.hypot(a[0] - z[0], a[1] - z[1], a[2] - z[2]);
-    out.push({ id, label, matter, b, t, kind: 'poutre', a, z, region, start, end: 9, force: beamForce(matter, b, h, t, L), fold: 0.2 });
+    out.push({ id, label, matter, b, t, kind: 'poutre', a: at(a), z: at(z), region, start, end: 9, force: beamForce(matter, b, h, t, L) * plan.strength, fold: 0.2 });
   };
   const { hle, bore, tole } = MATTER;
   for (const s of [-1, 1]) {
@@ -73,45 +73,24 @@ function buildMembers(): Member[] {
     for (const [i, x] of [[1, 0.12], [2, -0.42]] as const) axial(`plancher${i}${c}`, 'Traverse de plancher', hle, 0.06, 0.0017, [x, -0.2, 0.86 * s], [x, -0.24, 0.16 * s], mirror(s), 0.07);
     beam(`bas${c}`, 'Bas de caisse', bore, 0.09, 0.07, 0.0012, [0.82, -0.26, 0.86 * s], [-0.95, -0.26, 0.86 * s], mirror(s), 0.04);
     beam(`barre${c}`, 'Barre de portière', bore, 0.034, 0.034, 0.0022, [0.6, 0.1, 0.86 * s], [-0.7, 0.0, 0.88 * s], mirror(s), 0.03);
-    beam(`pied${c}`, 'Pied milieu', bore, 0.07, 0.045, 0.0014, [-0.8, -0.24, 0.84 * s], [-0.72, 0.74, 0.58 * s], mirror(s), 0.03);
+    if (!plan.open) beam(`pied${c}`, 'Pied milieu', bore, 0.07, 0.045, 0.0014, [-0.8, -0.24, 0.84 * s], [-0.72, 0.74, 0.58 * s], mirror(s), 0.03);
     beam(`montant${c}`, 'Montant de pare-brise', bore, 0.045, 0.04, 0.0014, [0.68, 0.42, 0.72 * s], [-0.06, 0.78, 0.56 * s], 'toit', 0.02);
-    beam(`brancard${c}`, 'Arceau de toit', hle, 0.05, 0.04, 0.0014, [-0.06, 0.78, 0.56 * s], [-1.35, 0.66, 0.5 * s], 'toit', 0.02);
+    if (!plan.open) beam(`brancard${c}`, 'Arceau de toit', hle, 0.05, 0.04, 0.0014, [-0.06, 0.78, 0.56 * s], [-1.35, 0.66, 0.5 * s], 'toit', 0.02);
   }
-  axial('moteur', 'Moteur contre le tablier', hle, 0.11, 0.0036, [1.66, -0.05, 0], [1.42, -0.05, 0], 'avant', 0.52);
+  if (plan.engineFront) axial('moteur', 'Moteur contre le tablier', hle, 0.11, 0.0036, [1.66, -0.05, 0], [1.42, -0.05, 0], 'avant', 0.52);
   beam('traverse', 'Traverse de pare-chocs', bore, 0.09, 0.055, 0.0014, [2.1, -0.05, -0.62], [2.1, -0.05, 0.62], 'avant', 0.03);
   beam('traverseAR', 'Traverse arrière', hle, 0.08, 0.05, 0.0014, [-2.25, -0.05, -0.62], [-2.25, -0.05, 0.62], 'arrière', 0.03);
-  beam('pavillon', 'Traverse de toit', hle, 0.06, 0.03, 0.001, [-0.4, 0.8, -0.54], [-0.4, 0.8, 0.54], 'toit', 0.02);
+  if (!plan.open) beam('pavillon', 'Traverse de toit', hle, 0.06, 0.03, 0.001, [-0.4, 0.8, -0.54], [-0.4, 0.8, 0.54], 'toit', 0.02);
   return out;
 }
 
-const span = (a: number, b: number, n: number): number[] => Array.from({ length: n }, (_, i) => a + ((b - a) * i) / (n - 1));
-
-function buildNodes(members: Member[]): Node[] {
-  const out: Node[] = [];
-  const add = (x: number, y: number, z: number, region: Region, skin0: number, skin1: number, skinD: number, give: number, max: number, panel: PanelId | null = null): void => {
-    const n = region === 'avant' || region === 'arrière' ? new Vector3(region === 'avant' ? 1 : -1, 0, 1.6 * Math.sign(z) * Math.pow(Math.abs(z), 2.5)).normalize() : region === 'gauche' || region === 'droite' ? new Vector3(0, 0, Math.sign(z)) : null;
-    out.push({ p: new Vector3(x, y, z), out: n, region, skin0, skin1, skinD, give, max, panel, mem: [] });
-  };
-  // bouclier avant et arrière : peau en polypropylène sur mousse, elle encaisse un choc de parking sans marque
-  for (const z of span(-0.96, 0.96, 11)) {
-    for (const [y, dx] of [[-0.24, -0.06], [-0.04, 0], [0.14, -0.07], [0.29, -0.24]] as const) add(frontX(z) + dx, y, z, 'avant', dx === 0 ? 3600 : 1000, dx === 0 ? 0 : 1500, 0.3, dx === 0 ? 0.045 : 0.02, 0.72 + dx);
-    for (const [y, dx] of [[-0.22, 0.08], [0, 0], [0.19, 0.02], [0.37, 0.05]] as const) add(rearX(z) + dx, y, z, 'arrière', dx === 0 ? 3600 : 1000, dx === 0 ? 0 : 1400, 0.3, dx === 0 ? 0.045 : 0.02, 0.62 - dx);
-  }
-  // flancs : tôle de 0,7 mm
-  for (const s of [-1, 1])
-    for (const x of span(1.6, -1.95, 16)) {
-      const flare = 0.05 * Math.exp(-(((x + 1.36) / 0.42) ** 2)) + 0.02 * Math.exp(-(((x - 1.26) / 0.4) ** 2));
-      const door = x < 0.72 && x > -0.76;
-      const panel: PanelId | null = door ? (s < 0 ? 'porteG' : 'porteD') : null;
-      for (const [y, w] of [[-0.27, 0.93], [-0.05, 0.98], [0.17, 0.965], [0.35, 0.89]] as const) add(x, y, s * (w + flare), mirror(s), 800, 2600, 0.18, 0.008, 0.38, y > -0.2 ? panel : null);
-      if (x < 0.4 && x > -1.15) add(x, 0.6, s * 0.7, mirror(s), 700, 1500, 0.15, 0.006, 0.2, door ? panel : null);
-    }
-  for (const x of [-0.05, -0.42, -0.78, -1.15]) for (const z of [-0.5, 0, 0.5]) add(x, x < -1 ? 0.75 : 0.82, z, 'toit', 1500, 4000, 0.12, 0.012, 0.24);
-  for (const z of [-0.6, 0, 0.6]) add(0.35, 0.63, z, 'toit', 1200, 1500, 0.1, 0.006, 0.2);
-  for (const x of [0.85, 1.15, 1.45, 1.72]) for (const z of [-0.6, -0.2, 0.2, 0.6]) add(x, 0.43 - 0.1 * (x - 0.85), z, 'capot', 700, 1800, 0.12, 0.01, 0.2, Math.abs(z) < 0.5 ? 'capot' : null);
-  for (const x of [-1.6, -1.9, -2.15]) for (const z of [-0.45, 0, 0.45]) add(x, 0.6 - 0.16 * (-1.6 - x), z, 'coffre', 700, 1800, 0.12, 0.01, 0.2, 'coffre');
-  for (const z of [-0.8, 0, 0.8]) add(-2.1, 0.74, z, 'coffre', 500, 300, 0.1, 0.02, 0.15);
-  for (const x of [1.85, 1.0, 0, -1.0, -1.95]) for (const z of [-0.6, 0, 0.6]) add(x, -0.31, z, 'plancher', 14000, 26000, 0.08, 0.006, 0.09);
+function buildNodes(members: Member[], plan: BodyPlan): Node[] {
+  const out: Node[] = plan.skin().map((q) => {
+    const [x, y, z] = q.p;
+    const { region } = q;
+    const n = region === 'avant' || region === 'arrière' ? new Vector3(region === 'avant' ? 1 : -1, 0, 1.6 * Math.sign(z) * Math.pow(Math.min(Math.abs(z) / (plan.reach.side - 0.12), 1), 2.5)).normalize() : region === 'gauche' || region === 'droite' ? new Vector3(0, 0, Math.sign(z)) : null;
+    return { p: new Vector3(x, y, z), out: n, region, skin0: q.skin0, skin1: q.skin1, skinD: q.skinD, give: q.give, max: q.max, panel: q.panel, mem: [] };
+  });
 
   // chaque pièce de structure s'appuie sur les points de peau proches de son axe
   for (const m of members) {
@@ -200,8 +179,8 @@ const SUB = 8; // sous-pas du choc : 1 920 calculs par seconde
  * et entraîne ses voisins. C'est cette résistance, et elle seule, qui freine la voiture pendant le choc.
  */
 export class CrashBody {
-  readonly members = buildMembers();
-  readonly nodes = buildNodes(this.members);
+  readonly members: Member[];
+  readonly nodes: Node[];
   /** Déplacement définitif de chaque point (repère châssis, m). */
   readonly u: Float64Array;
   readonly crush: Float64Array;
@@ -230,13 +209,25 @@ export class CrashBody {
   private readonly railR: number[];
   private readonly deep = new Float64Array(3);
 
-  constructor() {
+  constructor(readonly plan: BodyPlan = ORIGINAL_PLAN) {
+    this.members = buildMembers(plan);
+    this.nodes = buildNodes(this.members, plan);
     const n = this.nodes.length;
     this.u = new Float64Array(3 * n);
     this.crush = new Float64Array(n);
     this.scratch = new Float64Array(n);
     this.force = new Float64Array(n);
-    const rails = (r: Region): number[] => this.nodes.map((q, i) => (q.region === r && Math.abs(q.p.y + 0.02) < 0.03 && Math.abs(Math.abs(q.p.z) - 0.48) < 0.12 ? i : -1)).filter((i) => i >= 0);
+    // bouts des longerons : les points de bouclier les plus proches de chacun
+    const rails = (r: Region): number[] => {
+      const ends = this.members.filter((m) => m.kind === 'axial' && m.id.startsWith(r === 'avant' ? 'crashbox' : 'longeronAR'));
+      const near = (m: Member): number[] =>
+        this.nodes
+          .map((q, i) => ({ i, d: q.region === r ? Math.hypot(q.p.y - m.a[1], q.p.z - m.a[2]) : Infinity }))
+          .sort((a, b) => a.d - b.d)
+          .slice(0, 2)
+          .map((q) => q.i);
+      return ends.flatMap(near);
+    };
     this.railF = rails('avant');
     this.railR = rails('arrière');
     this.links = this.nodes.map((a, i) => {
@@ -384,10 +375,12 @@ export class CrashBody {
     this.snapped.length = 0;
     // boîtes englobantes (axes du monde) de la caisse et de chaque roue : presque tout le décor voisin est écarté ici
     const m = 0.06 + speed * dt;
-    const ex = 2.42 * Math.abs(ch.fwd.x) + 0.92 * Math.abs(ch.up.x) + 1.1 * Math.abs(ch.right.x) + m;
-    const ey = 2.42 * Math.abs(ch.fwd.y) + 0.92 * Math.abs(ch.up.y) + 1.1 * Math.abs(ch.right.y) + m;
-    const ez = 2.42 * Math.abs(ch.fwd.z) + 0.92 * Math.abs(ch.up.z) + 1.1 * Math.abs(ch.right.z) + m;
-    const low = 2.4 * Math.abs(ch.fwd.y) + 1.05 * Math.abs(ch.right.y) + (ch.up.y > 0 ? 0.33 : 0.92) * Math.abs(ch.up.y);
+    const { side, top } = this.plan.reach;
+    const long = Math.max(this.plan.reach.front, this.plan.reach.rear);
+    const ex = long * Math.abs(ch.fwd.x) + top * Math.abs(ch.up.x) + side * Math.abs(ch.right.x) + m;
+    const ey = long * Math.abs(ch.fwd.y) + top * Math.abs(ch.up.y) + side * Math.abs(ch.right.y) + m;
+    const ez = long * Math.abs(ch.fwd.z) + top * Math.abs(ch.up.z) + side * Math.abs(ch.right.z) + m;
+    const low = long * Math.abs(ch.fwd.y) + side * Math.abs(ch.right.y) + (ch.up.y > 0 ? this.plan.reach.low : top) * Math.abs(ch.up.y);
     const near: { p: Prop; body: boolean; wheels: number }[] = [];
     for (const p of props) {
       const t = p.body ? p.body.translation() : p.pos;

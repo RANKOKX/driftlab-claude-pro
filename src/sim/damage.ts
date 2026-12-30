@@ -40,8 +40,8 @@ export class DamageState {
   }
 
   /** Surrégime mécanique (rétrogradage trop court : les roues emballent le moteur au-delà du rupteur) : soupapes et bielles souffrent. */
-  onOverrev(dt: number, rpm: number): void {
-    const x = Math.max(0, rpm - 8300) / 1500;
+  onOverrev(dt: number, rpm: number, limit = 8300): void {
+    const x = Math.max(0, rpm - limit) / (0.18 * limit);
     this.engine = Math.max(0, this.engine - 0.6 * x * x * dt);
   }
 

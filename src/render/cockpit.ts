@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp } from '../sim/math';
+import type { Cab } from '../sim/bodyPlan';
 import type { Vehicle } from '../sim/vehicle';
 import { SHIFT_TRAVEL, SHIFT_Z } from './shiftGate';
 import { DIAL_START, DIAL_SWEEP, FONT, ICONS, canvasTex, dialFace } from '../ui/cluster';
@@ -19,6 +20,32 @@ export const LEVER_BASE = v3(-0.03, -0.075, 0);
 const SHIFT_PIVOT = -0.176;
 const SHIFT_ARM = 0.076;
 export const HANDBRAKE = v3(-0.36, -0.1, 0.045);
+
+/** Position des commandes dans une carrosserie donnée (repère châssis). */
+export interface Station {
+  cab: Cab;
+  /** Décalage latéral du conducteur (m) : l'habitacle est plus ou moins large que celui d'origine. */
+  dz: number;
+  wheel: { hub: THREE.Vector3; tilt: number; radius: number };
+  pedal: typeof PEDAL;
+  lever: THREE.Vector3;
+  handbrake: THREE.Vector3;
+  eye: THREE.Vector3;
+}
+export function stationOf(cab: Cab): Station {
+  const { dx, dy, k } = cab;
+  const dz = -0.36 * (k - 1);
+  const move = (p: THREE.Vector3, z = 0): THREE.Vector3 => v3(p.x + dx, p.y + dy, p.z + z);
+  return {
+    cab,
+    dz,
+    wheel: { ...WHEEL, hub: move(WHEEL.hub, dz) },
+    pedal: { x: PEDAL.x + dx, pivot: PEDAL.pivot + dy, rod: PEDAL.rod + dy, pad: PEDAL.pad + dy, clutchZ: PEDAL.clutchZ + dz, brakeZ: PEDAL.brakeZ + dz, gasZ: PEDAL.gasZ + dz, gasPivot: PEDAL.gasPivot + dy },
+    lever: move(LEVER_BASE),
+    handbrake: move(HANDBRAKE),
+    eye: v3(...cab.eye),
+  };
+}
 
 /** Oriente un groupe face au conducteur : x local vers la droite, y vers le haut, z vers le conducteur. */
 export function facing(g: THREE.Object3D, p: THREE.Vector3, tilt: number, yaw = 0): void {
@@ -85,6 +112,16 @@ function dashSkin(u0: number, u1: number, nu: number, nz: number, out = 0): THRE
   return g;
 }
 
+/** Rapport affiché : chiffre, ou lettre d'un sélecteur. */
+export function gearLetter(v: Vehicle): string {
+  const g = v.gearbox;
+  if (g.gear === 0 && !g.isShifting) return 'N';
+  if (g.targetGear < 0) return 'R';
+  if (g.kind === 'reducteur' || g.kind === 'cvt') return 'D';
+  if (g.isShifting && !g.powershift) return '·';
+  return g.kind === 'automatique' || (g.kind === 'double' && v.assisted) ? `D${g.targetGear}` : `${g.gear}`;
+}
+
 interface Dial {
   needle: THREE.Object3D;
   value: number;
@@ -116,7 +153,9 @@ export class Cockpit {
   readonly pedals: THREE.Group[] = [];
   readonly lever = new THREE.Group();
   readonly handbrake = new THREE.Group();
-  readonly eye = DRIVER_EYE.clone();
+  readonly eye: THREE.Vector3;
+  /** Régime, vitesse et réserve affichés à fond de cadran. */
+  private readonly top: { rpm: number; speed: number; kW: number };
   private readonly dials: Dial[] = [];
   private readonly lamps: Lamp[] = [];
   private readonly faces: THREE.MeshStandardMaterial[] = [];
@@ -132,11 +171,22 @@ export class Cockpit {
   /** Dessin de l'écran central (carte de la ville) ; sinon, l'état des pneus. */
   drawMap: ((c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle) => void) | null = null;
 
-  constructor(m: Materials) {
+  /** @param look cuirs choisis au garage ; `null` : ceux d'origine. */
+  constructor(m: Materials, v: Vehicle, desk: Station, look: { leather: string; accent: string } | null = null) {
+    this.eye = desk.eye.clone();
+    const thermal = v.thermal;
+    const p = v.power;
+    const lim = v.spec.engine.limiterRpm;
+    const maxRpm = v.spec.layout ? Math.max(5, Math.ceil((lim + 500) / 1000)) : 9;
+    const kW = (thermal ? 0 : 1) * Math.ceil((p?.units.reduce((s, u) => s + u.motors.length * u.motors[0].spec.power, 0) ?? 0) / 5e4) * 50;
+    const watts = Math.max(...v.spec.engine.torqueCurve.map(([r, t]) => (r * t * Math.PI) / 30)) * (thermal ? 1 : 0) + (p ? Math.min(p.battery.spec.power, p.units.reduce((s, u) => s + u.motors.length * u.motors[0].spec.power, 0)) : 0);
+    const vMax = 3.6 * Math.cbrt((2 * 0.85 * watts) / (1.2 * v.spec.aero.cdA));
+    const speed = !v.spec.layout || vMax < 270 ? 280 : vMax < 350 ? 360 : 440;
+    this.top = { rpm: maxRpm * 1000, speed, kW };
     // cuir : le grain vient du relief, la couleur est unie
     const hide = (color: number): THREE.MeshStandardMaterial => Object.assign(m.leather.clone(), { map: null, color: new THREE.Color(color), side: THREE.DoubleSide });
-    const soft = hide(0x26272b);
-    const tan = hide(0x8a4f2c);
+    const soft = hide(look ? new THREE.Color(look.leather).lerp(new THREE.Color(0x1c1d21), 0.45).getHex() : 0x26272b);
+    const tan = hide(look ? new THREE.Color(look.accent).getHex() : 0x8a4f2c);
     const dark = new THREE.MeshStandardMaterial({ color: 0x1b1d21, roughness: 0.62, metalness: 0.05, side: THREE.DoubleSide });
     const piano = new THREE.MeshPhysicalMaterial({ color: 0x07080a, roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.05 });
     const alu = m.steel.clone();
@@ -258,12 +308,15 @@ export class Cockpit {
       this.dials.push({ needle: n, value: 0, read, rate });
     };
     const fr = (x: number): string => `${Math.round(x)}`;
-    dial(0, 0, 0.066, dialFace(512, { max: 9, major: 1, minor: 0.25, red: 7.3, text: fr, title: 'tr/min × 1000' }), (q) => (q.engine.ignition ? q.rpm / 9000 : 0), 22);
-    dial(-0.127, -0.004, 0.054, dialFace(512, { max: 280, major: 40, minor: 10, text: fr, title: 'km/h' }), (q) => (Math.abs(q.drivenWheelSpeed) * 3.6) / 280, 9);
-    dial(0.096, 0.032, 0.027, dialFace(256, { max: 1, major: 0.5, minor: 0.25, text: (x) => (x === 0 ? '0' : x === 1 ? '1' : '½'), title: 'ESSENCE', small: true }), (q) => this.fuelSender(q), 0.35);
+    if (thermal) dial(0, 0, 0.066, dialFace(512, { max: maxRpm, major: 1, minor: 0.25, red: v.spec.layout ? (lim - 250) / 1000 : 7.3, text: fr, title: 'tr/min × 1000' }), (q) => (q.engine.ignition ? q.rpm / this.top.rpm : 0), 22);
+    else dial(0, 0, 0.066, dialFace(512, { max: kW, major: kW > 400 ? 100 : 50, minor: kW > 400 ? 25 : 10, text: fr, title: 'kW' }), (q) => (q.power ? Math.abs(q.power.power) / 1000 / Math.max(this.top.kW, 1) : 0), 12);
+    dial(-0.127, -0.004, 0.054, dialFace(512, { max: speed, major: 40, minor: 10, text: fr, title: 'km/h' }), (q) => (Math.abs(q.drivenWheelSpeed) * 3.6) / this.top.speed, 9);
+    dial(0.096, 0.032, 0.027, dialFace(256, { max: 1, major: 0.5, minor: 0.25, text: (x) => (x === 0 ? '0' : x === 1 ? '1' : '½'), title: !thermal ? 'BATTERIE' : v.spec.engine.diesel ? 'GAZOLE' : 'ESSENCE', small: true }), (q) => (thermal ? this.fuelSender(q) : q.power!.battery.soc), 0.35);
     dial(0.152, 0.032, 0.027, dialFace(256, { max: 90, major: 30, minor: 15, red: 70, text: (x) => `${x + 40}`, title: 'EAU °C', small: true }), (q) => (q.cooling.water - 40) / 90, 1.5);
-    dial(0.096, -0.034, 0.027, dialFace(256, { max: 6, major: 2, minor: 1, text: fr, title: 'HUILE bar', small: true }), (q) => q.cooling.oilBar / 6, 5);
-    dial(0.152, -0.034, 0.027, dialFace(256, { max: 8, major: 4, minor: 1, text: (x) => `${x + 8}`, title: 'VOLTS', small: true }), (q) => (q.electrical.voltage - 8) / 8, 6);
+    if (thermal) dial(0.096, -0.034, 0.027, dialFace(256, { max: 6, major: 2, minor: 1, text: fr, title: 'HUILE bar', small: true }), (q) => q.cooling.oilBar / 6, 5);
+    else dial(0.096, -0.034, 0.027, dialFace(256, { max: 160, major: 80, minor: 40, red: 140, text: fr, title: 'MOTEUR °C', small: true }), (q) => q.power!.units[0].motors[0].winding / 160, 1.5);
+    if (thermal && p) dial(0.152, -0.034, 0.027, dialFace(256, { max: 100, major: 50, minor: 25, text: fr, title: 'BATTERIE %', small: true }), (q) => q.power!.battery.soc, 1);
+    else dial(0.152, -0.034, 0.027, dialFace(256, { max: 8, major: 4, minor: 1, text: (x) => `${x + 8}`, title: 'VOLTS', small: true }), (q) => (q.electrical.voltage - 8) / 8, 6);
 
     const paper = (w: number, h: number): { c: CanvasRenderingContext2D; t: THREE.CanvasTexture; m: THREE.MeshBasicMaterial } => {
       let c!: CanvasRenderingContext2D;
@@ -292,10 +345,10 @@ export class Cockpit {
     lamp('droite', 0.052, 0.062, G, (q) => q.harness.relay && (q.harness.rightOn || q.harness.hazard));
     lamp('phares', -0.18, 0.05, G, (q) => q.harness.get('phareD').I > 0.5);
     lamp('batterie', -0.184, -0.056, R, (q) => run(q) && q.electrical.chargeWarning);
-    lamp('huile', -0.062, -0.058, R, (q) => run(q) && q.cooling.oilBar < 0.4);
-    lamp('moteur', -0.046, -0.058, O, (q) => run(q) && (q.damage.engine < 0.85 || q.engine.plugs.some((p) => !p) || !q.engine.running));
+    lamp('huile', -0.062, -0.058, R, (q) => run(q) && thermal && q.cooling.oilBar < 0.4 && (!q.power || q.engine.running));
+    lamp('moteur', -0.046, -0.058, O, (q) => run(q) && thermal && (q.damage.engine < 0.85 || q.engine.plugs.some((x) => !x) || (!q.engine.running && !q.power)));
     lamp('eau', 0.046, -0.058, R, (q) => run(q) && q.cooling.water > 112);
-    lamp('essence', 0.062, -0.058, O, (q) => run(q) && q.fuel.volumeL < 7);
+    lamp('essence', 0.062, -0.058, O, (q) => run(q) && (thermal ? q.fuel.volumeL < 7 : q.power!.battery.soc < 0.1));
     lamp('abs', 0.124, 0.0, O, (q) => run(q) && (!q.brakes.absEnabled || !q.brakes.absPowered || (q.brakes.absActive.some(Boolean) && this.t % 0.2 < 0.1)));
     lamp('frein', 0.108, 0.0, R, (q) => run(q) && (q.handbrakeEff > 0.05 || q.brakes.failFront || q.brakes.failRear));
     lamp('pneu', 0.14, 0.0, O, (q) => run(q) && q.tires.some((p) => p.pressureBar < 1.7));
@@ -405,9 +458,14 @@ export class Cockpit {
       this.controls.add(g);
     };
     pedal(PEDAL.clutchZ, PEDAL.pivot, 0.068, 0.052);
+    this.pedals[0].visible = v.gearbox.hasPedal;
     pedal(PEDAL.brakeZ, PEDAL.pivot, 0.072, 0.052);
     pedal(PEDAL.gasZ, PEDAL.gasPivot, 0.048, 0.12, true);
     put(cyl(0.007, 0.16, 'z', 16).translate(PEDAL.x, PEDAL.pivot, -0.442), m.steel, this.controls);
+    // habitacle plus ou moins large que celui d'origine : planche à ses cotes, commandes du conducteur devant son siège
+    this.group.position.set(desk.cab.dx, desk.cab.dy, 0);
+    this.trim.scale.z = desk.cab.k;
+    for (const o of this.controls.children) if (o.position.z < -0.1 || (o as THREE.Mesh).isMesh) o.position.z += desk.dz;
     // tout sauf le volant : inutile de le dessiner vu du dehors, à travers les vitres teintées
     for (const o of [...this.controls.children]) if (o !== this.wheel) this.fine.add(o);
     this.controls.add(this.fine);
@@ -480,7 +538,8 @@ export class Cockpit {
       c.textBaseline = 'middle';
       c.textAlign = 'left';
       c.font = `800 82px ${FONT}`;
-      c.fillText(g.isShifting ? '·' : g.gear === 0 ? 'N' : g.gear === -1 ? 'R' : `${g.gear}`, 16, 60);
+      c.fillText(gearLetter(v), 16, 60);
+      void g;
       c.font = `600 34px ${FONT}`;
       c.textAlign = 'right';
       c.fillText(`${(this.odometer / 1000).toFixed(1).replace('.', ',')} km`, 306, 34);
@@ -533,7 +592,7 @@ export class Cockpit {
       c.textAlign = 'center';
       c.fillStyle = '#9aa4b2';
       c.font = `500 18px ${FONT}`;
-      c.fillText(`${v.cooling.water.toFixed(0)} °C · ${v.fuel.volumeL.toFixed(0)} L`, x0, 334);
+      c.fillText(`${v.cooling.water.toFixed(0)} °C · ${[v.thermal ? `${v.fuel.volumeL.toFixed(0)} L` : '', v.power ? `${(100 * v.power.battery.soc).toFixed(0)} %` : ''].filter(Boolean).join(' · ')}`, x0, 334);
     }
     t.needsUpdate = true;
   }

@@ -1,4 +1,6 @@
+import type { TouchSteer } from '../input/touch';
 import type { Hour, WeatherName } from '../render/weather';
+import { EDITIONS, PLAY } from './edition';
 
 /** Réglages du jeu : gardés dans le navigateur, appliqués aussitôt. */
 export interface Settings {
@@ -48,6 +50,10 @@ export interface Settings {
   effectSound: number;
   citySound: number;
   steerSpeed: number;
+  /** Commandes à l'écran : façon de tourner. */
+  touchSteer: TouchSteer;
+  /** Version General et mobile : compteur de dérapage. */
+  drift: boolean;
 }
 
 export const DEFAULTS: Settings = {
@@ -81,6 +87,8 @@ export const DEFAULTS: Settings = {
   effectSound: 1,
   citySound: 1,
   steerSpeed: 1,
+  touchSteer: 'fleches',
+  drift: true,
 };
 
 type Preset = Pick<Settings, 'sharpness' | 'shadows' | 'distance' | 'details' | 'mirrors' | 'ao' | 'bloom' | 'edges' | 'reflections' | 'volumes' | 'gpuParticles'>;
@@ -91,23 +99,32 @@ export const PRESETS: Record<'basse' | 'moyenne' | 'haute' | 'ultra', Preset> = 
   ultra: { sharpness: 1, shadows: 3, distance: 2600, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 2, gpuParticles: true },
 };
 
-const KEY = 'driftlab-reglages';
+/** Chaque genre d'appareil garde ses réglages : essayer la version mobile sur un ordinateur ne change pas ceux du PC. */
+const key = (): string => (PLAY.touch ? `driftlab-reglages-${PLAY.edition}` : 'driftlab-reglages');
+/** Départ de chaque version : un téléphone n'a pas la carte graphique d'un PC, et General montre d'abord la route. */
+const defaults = (): Settings => {
+  const s = { ...DEFAULTS };
+  if (!PLAY.lab) Object.assign(s, { engineWindow: false, arrows: false });
+  if (PLAY.edition === 'telephone') Object.assign(s, PRESETS.basse, { quality: 'auto', sharpness: 0.75, shadows: 1, distance: 600, reflections: 0, traffic: 1, mirrors: false, touchSteer: 'fleches' });
+  if (PLAY.edition === 'tablette') Object.assign(s, PRESETS.moyenne, { quality: 'auto', sharpness: 0.85, traffic: 1, touchSteer: 'volant' });
+  return s;
+};
 
 export function loadSettings(): Settings {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>;
-    const s = { ...DEFAULTS };
+    const raw = JSON.parse(localStorage.getItem(key()) ?? '{}') as Partial<Settings>;
+    const s = defaults();
     // on ne garde que ce qui a encore le bon type : un vieux réglage ne peut pas casser le jeu
     for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) if (typeof raw[k] === typeof DEFAULTS[k]) (s[k] as unknown) = raw[k];
     return s;
   } catch {
-    return { ...DEFAULTS };
+    return defaults();
   }
 }
 
 function save(s: Settings): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    localStorage.setItem(key(), JSON.stringify(s));
   } catch {
     // navigation privée : les réglages durent le temps de la partie
   }
@@ -123,7 +140,8 @@ export class SettingsMenu {
   private readonly sync: (() => void)[] = [];
   private readonly auto = document.createElement('p');
 
-  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = []) {
+  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void } = {}) {
+    const { lab, touch } = PLAY;
     this.el.id = 'settings';
     this.el.setAttribute('role', 'dialog');
     this.el.setAttribute('aria-label', 'Réglages');
@@ -142,7 +160,7 @@ export class SettingsMenu {
     this.choice('Qualité', 'quality', [['auto', 'Auto'], ['basse', 'Basse'], ['moyenne', 'Moyenne'], ['haute', 'Haute'], ['ultra', 'Ultra']], () => {
       const q = this.s.quality;
       if (q in PRESETS) Object.assign(this.s, PRESETS[q as keyof typeof PRESETS]);
-      if (q === 'auto') Object.assign(this.s, PRESETS.haute);
+      if (q === 'auto') Object.assign(this.s, touch ? { ...defaults(), ...this.keepPlay() } : PRESETS.haute);
     });
     this.auto.className = 'hint';
     this.el.append(this.auto);
@@ -168,16 +186,17 @@ export class SettingsMenu {
     this.choice('Circulation', 'traffic', [[0, 'Aucune'], [1, 'Calme'], [2, 'Normale'], [3, 'Dense']]);
     this.toggleRow('Mini-carte en conduite', 'minimap');
 
-    this.section('Vitesse des pièces');
-    this.choice('Moteur, boîte et arbres', 'slowParts', [[true, 'Ralentis, lisibles'], [false, 'Vraie vitesse']]);
-    this.hint('À la vraie vitesse, le vilebrequin fait environ un quart de tour par image au ralenti, et plusieurs tours en accélérant : il devient flou, comme en vrai. Pour voir chaque explosion, garde les pièces ralenties ou appuie sur 9.');
-    this.toggleRow('Ralenti automatique pendant les crash-tests', 'crashSlow');
+    if (lab) this.section('Vitesse des pièces');
+    if (lab) this.choice('Moteur, boîte et arbres', 'slowParts', [[true, 'Ralentis, lisibles'], [false, 'Vraie vitesse']]);
+    if (lab) this.hint('À la vraie vitesse, le vilebrequin fait environ un quart de tour par image au ralenti, et plusieurs tours en accélérant : il devient flou, comme en vrai. Pour voir chaque explosion, garde les pièces ralenties ou appuie sur 9.');
+    if (lab) this.toggleRow('Ralenti automatique pendant les crash-tests', 'crashSlow');
 
     this.section('Retours visuels');
-    this.toggleRow('Flèches d’effort (poids, poussée, couples)', 'arrows');
-    this.toggleRow('Étiquettes des pièces en vue technique', 'labels');
-    this.toggleRow('Fond sombre d’atelier en vue technique', 'studio');
-    this.toggleRow('Fenêtre « moteur en direct » en conduite', 'engineWindow');
+    if (lab) this.toggleRow('Flèches d’effort (poids, poussée, couples)', 'arrows');
+    this.toggleRow(lab ? 'Étiquettes des pièces en vue technique' : 'Noms des pièces en vue mécanique', 'labels');
+    if (lab) this.toggleRow('Fond sombre d’atelier en vue technique', 'studio');
+    if (lab) this.toggleRow('Fenêtre « moteur en direct » en conduite', 'engineWindow');
+    if (!lab) this.toggleRow('Score de dérapage', 'drift');
     this.toggleRow('Étincelles', 'sparks');
     this.toggleRow('Secousses de caméra', 'shake');
     this.range('Fumée et poussière', 'smoke', 0, 1.5, 0.1, (v) => (v === 0 ? 'aucune' : `${Math.round(v * 100)} %`));
@@ -189,8 +208,37 @@ export class SettingsMenu {
     this.range('Ville : circulation, vagues', 'citySound', 0, 1.5, 0.05, (v) => (v === 0 ? 'coupé' : `${Math.round(v * 100)} %`));
 
     this.section('Commandes');
-    this.range('Rapidité du volant au clavier', 'steerSpeed', 0.4, 2, 0.1, (v) => `${Math.round(v * 100)} %`);
-    this.hint('Une manette branchée marche toute seule : gâchettes pour accélérer et freiner, stick gauche pour tourner, A frein à main, gâchettes hautes pour les rapports, Y caméra, X vue technique.');
+    if (touch) this.choice('Tourner avec', 'touchSteer', [['fleches', 'Flèches'], ['volant', 'Volant'], ['incliner', 'Inclinaison']]);
+    else this.range('Rapidité du volant au clavier', 'steerSpeed', 0.4, 2, 0.1, (v) => `${Math.round(v * 100)} %`);
+    if (more.wheel && !touch) {
+      const r = this.row('Volant, pédales et boîte');
+      const say = document.createElement('output');
+      say.style.width = 'auto';
+      this.sync.push(() => (say.textContent = more.wheelState?.() ?? ''));
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Régler';
+      b.addEventListener('click', () => {
+        this.toggle(false);
+        more.wheel!();
+      });
+      r.append(say, b);
+    }
+    if (!touch) this.hint('Une manette branchée marche toute seule : gâchettes pour accélérer et freiner, stick gauche pour tourner, A frein à main, gâchettes hautes pour les rapports, Y caméra, X vue technique.');
+
+    if (cloud) {
+      this.section('Sauvegarde');
+      this.el.append(cloud);
+    }
+    if (more.version) {
+      this.section('Version du jeu');
+      const r = this.row(EDITIONS[PLAY.edition].short);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Changer de version';
+      b.addEventListener('click', more.version);
+      r.append(b);
+    }
 
     const foot = document.createElement('footer');
     for (const a of actions) {
@@ -207,13 +255,19 @@ export class SettingsMenu {
     reset.type = 'button';
     reset.textContent = 'Remettre les réglages d’origine';
     reset.addEventListener('click', () => {
-      Object.assign(this.s, DEFAULTS);
+      Object.assign(this.s, defaults());
       this.changed();
     });
     foot.append(reset);
     this.el.append(foot);
     document.body.append(this.el);
     this.sync.forEach((f) => f());
+  }
+
+  /** Choix de jeu à garder quand on revient à la qualité automatique. */
+  private keepPlay(): Partial<Settings> {
+    const { weather, hour, smoke, sparks, shake, volume, engineSound, effectSound, citySound, traffic, minimap, touchSteer, drift, labels } = this.s;
+    return { weather, hour, smoke, sparks, shake, volume, engineSound, effectSound, citySound, traffic, minimap, touchSteer, drift, labels };
   }
 
   toggle(on = !this.open): void {

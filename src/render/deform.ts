@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ORIGINAL_PLAN, type BodyPlan } from '../sim/bodyPlan';
 import type { CrashBody } from '../sim/body';
 
 const K = 8; // points de tôle qui influencent un sommet
@@ -29,14 +30,22 @@ export class Deformer {
   private version = 0;
   private readonly near: { j: number; d: number }[][];
 
-  constructor(private readonly crash: CrashBody) {
+  /** Charnière et longueur du capot : il se cabre en son milieu quand l'avant recule. */
+  private readonly hood: [number, number];
+  private readonly nose: number;
+
+  constructor(private readonly crash: CrashBody, plan: BodyPlan = ORIGINAL_PLAN) {
+    const cap = plan.panels.find((p) => p.id === 'capot');
+    this.hood = cap ? [cap.hinge[0], 2 * cap.half[0]] : [0.64, 1.3];
+    this.nose = plan.at(1.6, 0, 0)[0];
     const N = crash.nodes;
     this.strain = new Float64Array(N.length);
     this.near = N.map((a, i) =>
       N.map((b, j) => ({ j, d: a.p.distanceTo(b.p) }))
         .filter((q) => q.j !== i && q.d < 0.36)
         .sort((p, q) => p.d - q.d)
-        .slice(0, 10),
+        .slice(0, 10)
+        .map((q) => ({ j: q.j, d: Math.max(q.d, 0.05) })), // deux points presque confondus ne font pas un pli infini
     );
   }
 
@@ -140,7 +149,7 @@ export class Deformer {
     let front = 0;
     let nf = 0;
     c.nodes.forEach((n, i) => {
-      if (n.region === 'capot' && n.p.x > 1.6) {
+      if (n.region === 'capot' && n.p.x > this.nose) {
         front -= u[3 * i];
         nf++;
       }
@@ -194,7 +203,7 @@ export class Deformer {
         let py = y + uy + off * it.normal[3 * i + 1];
         if (it.hood && arch > 0.004) {
           any = true;
-          const s = Math.max(0, Math.min((x - 0.64) / 1.3, 1));
+          const s = Math.max(0, Math.min((x - this.hood[0]) / this.hood[1], 1));
           py += arch * Math.pow(Math.sin(Math.PI * Math.pow(s, 0.85)), 1.6) * (1 - 0.25 * Math.abs(z));
         }
         P[3 * i] = x + ux + off * it.normal[3 * i];

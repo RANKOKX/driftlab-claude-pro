@@ -77,12 +77,16 @@ export class TireState {
   private readonly cSurf: number; // J/K, premier millimètre de gomme
   private readonly cCore: number;
   private readonly rr: number;
+  private readonly temps: Table;
+  private readonly wear: number;
 
   constructor(private readonly spec: TireSpec) {
     this.area = 2 * Math.PI * spec.radius * spec.width;
     this.cSurf = this.area * 0.001 * RUBBER_RHO * RUBBER_CP;
     this.cCore = this.area * 0.009 * RUBBER_RHO * RUBBER_CP;
     this.rr = spec.rollingResistance;
+    this.temps = spec.compound?.temps ?? TIRE_MU_TEMP;
+    this.wear = spec.compound?.wear ?? 1;
     this.rimRadius = (spec.rimDiameter * 0.0254) / 2 + 0.008;
     this.sidewall = spec.radius - this.rimRadius;
     this.volume = Math.PI * (spec.radius ** 2 - this.rimRadius ** 2) * spec.width * 0.85;
@@ -176,7 +180,7 @@ export class TireState {
     const p = (bar - 2.4) / 1.0;
     const air = 1 - 0.05 * clamp(p * p, 0, 1);
     const limp = 0.45 + 0.55 * smoothstep(0.1, 1.5, bar);
-    return interp(TIRE_MU_TEMP, this.surfC) * air * limp * (0.8 + 0.2 * smoothstep(0, 1.2, this.treadMm)) * (0.7 + 0.3 * this.carcass);
+    return interp(this.temps, this.surfC) * air * limp * (0.8 + 0.2 * smoothstep(0, 1.2, this.treadMm)) * (0.7 + 0.3 * this.carcass);
   }
 
   update(dt: number, i: TireHeatInput): void {
@@ -198,7 +202,7 @@ export class TireState {
     if (this.carcass <= 0) return;
     // gomme : usée jusqu'à la toile, ou cuite, elle éclate
     const hot = 1 + 1.5 * smoothstep(120, 220, this.surfC);
-    this.treadMm = Math.max(0, this.treadMm - (i.slipPower * dt * 1e-6 * WEAR_MM_PER_MJ_M2 * hot) / this.area);
+    this.treadMm = Math.max(0, this.treadMm - (i.slipPower * dt * 1e-6 * WEAR_MM_PER_MJ_M2 * hot * this.wear) / this.area);
     if (!this.burst && (this.treadMm <= 0 || this.flankC > 165)) this.blowout();
     // rouler à plat cisaille les flancs entre la jante et la route : environ 600 m à vitesse modérée, moins si le pneu brûle
     const x = defl / this.sidewall;
@@ -207,9 +211,19 @@ export class TireState {
       const rate = (v * (x - 0.45) * 1.8 * (1 + smoothstep(110, 200, this.flankC) * 2) + i.slipPower * 1.2e-4) / 620;
       this.carcass = Math.max(0, this.carcass - rate * dt);
       // des lambeaux se détachent par paliers
-      if (Math.floor(this.carcass * 8) !== Math.floor(before * 8)) this.bang = Math.max(this.bang, 0.35);
+      if (Math.ceil(this.carcass * 8) !== Math.ceil(before * 8)) this.bang = Math.max(this.bang, 0.35);
       if (this.carcass <= 0) this.bang = 1;
     }
+  }
+
+  /** Sculptures qui restent pour évacuer l'eau (mm), et adhérence propre à cette gomme sur le sol rencontré. */
+  get grooves(): number {
+    return this.treadMm * (this.spec.compound?.grooves ?? 1);
+  }
+  suits(hard: boolean, waterMm: number): number {
+    const c = this.spec.compound;
+    if (!c) return 1;
+    return hard ? 1 + (c.wet - 1) * Math.min(1, waterMm / 0.35) : c.loose;
   }
 
   /** Débit massique par l'orifice : sonique tant que la pression dépasse environ 1,9 fois l'atmosphère, puis de plus en plus lent. */

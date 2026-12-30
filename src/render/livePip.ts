@@ -11,16 +11,27 @@ export class LivePip {
   private readonly cam = new THREE.PerspectiveCamera(32, 1.6, 0.05, 20);
   private readonly eye = new THREE.Vector3();
   private readonly look = new THREE.Vector3();
+  private readonly tmp = new THREE.Vector3();
   private readonly size = new THREE.Vector2();
   private readonly back = new THREE.Color();
   private image: THREE.WebGLRenderTarget | null = null;
 
-  constructor(private readonly pipe: Pipeline, private readonly r: THREE.WebGLRenderer, private readonly scene: THREE.Scene, private readonly view: CarView) {
+  constructor(private readonly pipe: Pipeline, private readonly r: THREE.WebGLRenderer, private readonly scene: THREE.Scene, private view: CarView) {
     this.cam.layers.set(LAYER);
-    view.mech.engine.traverse((o) => o.layers.enable(LAYER));
+    this.attach(view);
     scene.traverse((o) => {
       if ((o as THREE.Light).isLight) o.layers.enable(LAYER);
     });
+  }
+
+  /** Vise le moteur de cette voiture, du côté où il est ouvert. */
+  attach(view: CarView): void {
+    this.view = view;
+    view.mech.engine.traverse((o) => o.layers.enable(LAYER));
+    const at = view.mech.engine.position;
+    const turned = Math.abs(view.mech.engine.rotation.y) > 0.1;
+    this.look.set(at.x - 0.02, at.y + 0.14, at.z);
+    this.eye.copy(this.look).add(turned ? new THREE.Vector3(-1.15, 0.62, 0.62) : new THREE.Vector3(0.72, 0.52, 1.12));
   }
 
   render(frame: HTMLElement): void {
@@ -29,12 +40,10 @@ export class LivePip {
     const b = frame.getBoundingClientRect();
     if (b.width < 10) return;
     const { r, cam } = this;
-    this.eye.set(1.75, 0.42, 1.12);
-    this.look.set(1.03, -0.1, 0);
     const root = this.view.root;
     cam.up.set(0, 1, 0).applyQuaternion(root.quaternion);
-    cam.position.copy(root.localToWorld(this.eye));
-    cam.lookAt(root.localToWorld(this.look));
+    cam.position.copy(root.localToWorld(this.tmp.copy(this.eye)));
+    cam.lookAt(root.localToWorld(this.tmp.copy(this.look)));
     cam.aspect = b.width / b.height;
     cam.updateProjectionMatrix();
     r.getSize(this.size);

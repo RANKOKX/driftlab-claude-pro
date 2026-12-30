@@ -38,9 +38,13 @@ export class CameraRig {
   private readonly shot = { t: new THREE.Vector3(0, -0.1, 0), az: 40, el: 22, dist: 5 };
   private readonly goal = { t: new THREE.Vector3(0, -0.1, 0), az: 40, el: 22, dist: 5 };
   private techYaw = 0;
+  /** Taille de la voiture suivie : longueur par rapport à celle d'origine, hauteur au-dessus de son centre de gravité. */
+  size = { long: 1, top: 0.8 };
   /** Décalage horizontal de l'image (fraction de largeur) pour laisser la place au panneau. */
   shift = 0;
   private drag = false;
+  /** Doigts (ou souris) posés sur l'image. */
+  private readonly fingers = new Map<number, { x: number; y: number }>();
   private readonly lastCar = new THREE.Vector3();
   private initialised = false;
   private readonly t1 = new THREE.Vector3();
@@ -50,6 +54,8 @@ export class CameraRig {
   /** Hauteur du sol, et longueur libre dans une direction : la caméra ne passe ni sous terre ni dans un immeuble. */
   floor: (x: number, z: number) => number = () => 0;
   room: (from: THREE.Vector3, dir: THREE.Vector3, max: number) => number = (_f, _d, max) => max;
+  /** Pièce fermée où la caméra doit rester (garage). */
+  box: THREE.Box3 | null = null;
 
   constructor(private readonly camera: THREE.PerspectiveCamera, dom: HTMLElement, private readonly controls: Controls) {
     this.orbit = new OrbitControls(camera, dom);
@@ -60,6 +66,7 @@ export class CameraRig {
     this.orbit.enabled = false;
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
+      this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (e.button === 2) this.rmb = true;
       if (e.button === 0) this.drag = true;
     });
@@ -72,20 +79,39 @@ export class CameraRig {
       },
       { passive: false },
     );
-    window.addEventListener('pointerup', (e) => {
+    const lift = (e: PointerEvent): void => {
+      this.fingers.delete(e.pointerId);
       if (e.button === 2) this.rmb = false;
-      if (e.button === 0) this.drag = false;
-    });
+      if (e.button === 0 || e.type === 'pointercancel') this.drag = this.fingers.size > 0;
+    };
+    window.addEventListener('pointerup', lift);
+    window.addEventListener('pointercancel', lift);
     window.addEventListener('pointermove', (e) => {
+      const f = this.fingers.get(e.pointerId);
+      if (!f) return;
+      const spread = (): number => {
+        const [a, b] = [...this.fingers.values()];
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      };
+      // deux doigts : on s'éloigne ou on s'approche
+      const pinch = this.fingers.size === 2 && this.mode === 4 ? spread() : 0;
+      const dx = e.clientX - f.x;
+      const dy = e.clientY - f.y;
+      f.x = e.clientX;
+      f.y = e.clientY;
+      if (pinch) {
+        this.goal.dist = clamp((this.goal.dist * pinch) / Math.max(spread(), 20), 0.45, 14);
+        return;
+      }
       if (this.mode === 4 && this.drag) {
-        this.goal.az += e.movementX * 0.35;
-        this.goal.el = clamp(this.goal.el + e.movementY * 0.3, -35, 86);
+        this.goal.az += dx * 0.35;
+        this.goal.el = clamp(this.goal.el + dy * 0.3, -35, 86);
       } else if (this.mode === 1 && this.drag) {
-        this.headYaw = clamp(this.headYaw - e.movementX * 0.004, -2.2, 2.2);
-        this.headPitch = clamp(this.headPitch - e.movementY * 0.004, -0.9, 0.9);
+        this.headYaw = clamp(this.headYaw - dx * 0.004, -2.2, 2.2);
+        this.headPitch = clamp(this.headPitch - dy * 0.004, -0.9, 0.9);
       } else if (this.mode === 3 && this.rmb) {
-        this.freeYaw -= e.movementX * 0.0035;
-        this.freePitch = clamp(this.freePitch - e.movementY * 0.0035, -1.5, 1.5);
+        this.freeYaw -= dx * 0.0035;
+        this.freePitch = clamp(this.freePitch - dy * 0.0035, -1.5, 1.5);
       }
     });
   }
@@ -109,6 +135,14 @@ export class CameraRig {
       this.shot.el = this.goal.el;
       this.shot.dist = this.goal.dist;
     }
+  }
+
+  /** S'assoit à la place du conducteur. */
+  cabin(): void {
+    this.mode = 1;
+    this.orbit.enabled = false;
+    this.headYaw = this.headPitch = 0;
+    this.camera.clearViewOffset();
   }
 
   /** Revient à la caméra de poursuite. */
@@ -151,8 +185,8 @@ export class CameraRig {
       if (speed > 4) target = carYaw + angleDiff(Math.atan2(-carVel.z, carVel.x), carYaw) * 0.45 * smoothstep(4, 12, speed);
       if (!this.initialised) this.yaw = target;
       this.yaw += angleDiff(target, this.yaw) * (1 - Math.exp(-3.4 * dt));
-      const dist = 5.9 + speed * 0.025;
-      const desired = this.t2.set(carPos.x - Math.cos(this.yaw) * dist, carPos.y + 1.75, carPos.z + Math.sin(this.yaw) * dist);
+      const dist = 5.9 * (0.35 + 0.65 * this.size.long) + speed * 0.025;
+      const desired = this.t2.set(carPos.x - Math.cos(this.yaw) * dist, carPos.y + 0.95 + this.size.top, carPos.z + Math.sin(this.yaw) * dist);
       desired.y = Math.max(desired.y, this.floor(desired.x, desired.z) + 0.6);
       if (!this.initialised) {
         this.pos.copy(desired);
@@ -177,7 +211,7 @@ export class CameraRig {
       cam.fov = 50;
       if (!this.initialised) {
         this.orbit.target.copy(carPos).add(new THREE.Vector3(0, 0.3, 0));
-        cam.position.copy(carPos).add(new THREE.Vector3(4.2, 1.8, 3.6));
+        cam.position.copy(carPos).add(new THREE.Vector3(4.2 * this.size.long, 1.0 + this.size.top, 3.6 * this.size.long));
         this.lastCar.copy(carPos);
         this.initialised = true;
       }
@@ -208,7 +242,8 @@ export class CameraRig {
       const up = this.t2.set(0, 1, 0);
       const target = this.look.copy(s.t).applyAxisAngle(up, this.techYaw).add(carPos);
       this.pos.set(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)).applyAxisAngle(up, this.techYaw).multiplyScalar(s.dist).add(target);
-      this.pos.y = Math.max(this.pos.y, Math.min(this.floor(this.pos.x, this.pos.z), carPos.y) + 0.06);
+      if (this.box) this.box.clampPoint(this.pos, this.pos);
+      else this.pos.y = Math.max(this.pos.y, Math.min(this.floor(this.pos.x, this.pos.z), carPos.y) + 0.06);
       cam.position.copy(this.pos);
       cam.lookAt(target);
       const w = window.innerWidth;

@@ -1,15 +1,18 @@
 import * as THREE from 'three';
-import type { Mechanics } from '../render/mechanics';
+import type { MechView } from '../render/mechShared';
+import { ModularMechanics } from '../render/modular/mechanics';
 import { SYSTEMS, type System } from '../render/focus';
 import type { TechShot } from '../render/cameras';
 import type { Vehicle } from '../sim/vehicle';
-import { SYSTEM_TITLES, TechPanel, type PanelActions } from './techPanel';
+import { PLAY } from './edition';
+import { SYSTEM_TITLES, TechPanel, systemsOf, type PanelActions } from './techPanel';
 
 /** Cadrages : la moitié droite des carters est retirée, on regarde donc la mécanique depuis la droite. */
 export const SHOTS: Record<System, TechShot> = {
   ensemble: { target: [0.05, -0.12, 0], az: 48, el: 26, dist: 6.6 },
   chaine: { target: [-0.12, -0.2, 0], az: 82, el: 20, dist: 6 },
   moteur: { target: [1.03, -0.12, 0], az: 72, el: 7, dist: 1.4 },
+  traction: { target: [0, -0.15, 0], az: 52, el: 34, dist: 5 },
   carburant: { target: [-0.35, -0.2, 0], az: 128, el: 34, dist: 4.9 },
   electricite: { target: [-0.05, -0.05, 0], az: 50, el: 36, dist: 5.9 },
   refroidissement: { target: [1.52, -0.1, 0], az: 62, el: 24, dist: 2.7 },
@@ -20,7 +23,39 @@ export const SHOTS: Record<System, TechShot> = {
   chassis: { target: [0, -0.2, 0], az: 40, el: 32, dist: 6.4 },
 };
 
+/** Cadrages d'une voiture du garage : ils suivent la place réelle du moteur, de la boîte et des batteries. */
+export function shotsOf(v: Vehicle, mech: MechView): Record<System, TechShot> {
+  if (!(mech instanceof ModularMechanics)) return SHOTS;
+  const k = v.spec.length / 4.6;
+  const { reach } = v.plan;
+  const mid = (reach.front - reach.rear) / 2;
+  const at = mech.at;
+  const xF = v.corners[0].x;
+  const p = (q: THREE.Vector3, dy = 0): [number, number, number] => [q.x, q.y + dy, q.z * 0.5];
+  const across = Math.abs(mech.engine.rotation.y) > 0.1;
+  const out = { ...SHOTS };
+  const wide = (s: TechShot, x = mid): TechShot => ({ ...s, target: [x, s.target[1], s.target[2]], dist: s.dist * k });
+  for (const s of ['ensemble', 'chaine', 'carburant', 'electricite', 'chassis', 'carrosserie', 'traction'] as const) out[s] = wide(SHOTS[s]);
+  if (mech.unit) {
+    const b = mech.ports.block;
+    const big = Math.max(1, (v.spec.layout?.length ?? 0.45) / 0.45);
+    out.moteur = { target: [mech.engine.position.x, b.y + 0.02, across ? mech.engine.position.z : 0], az: across ? 158 : 74, el: across ? 24 : 10, dist: 1.35 * Math.pow(big, 0.8) };
+  }
+  const g = at.gearbox?.(2) ?? at.diffR ?? at.diffF ?? at.motors[0]?.at;
+  if (g) out.transmission = { target: p(g, -0.06), az: across ? 150 : 98, el: 26, dist: at.gearbox ? 2 : 2.4 };
+  out.freins = { ...SHOTS.freins, target: [xF - 0.5, SHOTS.freins.target[1], 0.1], dist: SHOTS.freins.dist * k };
+  out.direction = { ...SHOTS.direction, target: [xF - 0.54, SHOTS.direction.target[1], -0.2] };
+  out.refroidissement = mech.unit && mech.engine.position.x > 0 ? { ...SHOTS.refroidissement, target: [xF + 0.26, -0.1, 0] } : { ...SHOTS.refroidissement, target: [mid, -0.1, 0], dist: 5.4 * k };
+  return out;
+}
+
+/** Version General : quelques vues, pour regarder tourner la mécanique sans tableau de bord. */
+const PLAY_TABS: System[] = ['ensemble', 'moteur', 'traction', 'transmission', 'freins', 'direction', 'chassis'];
+/** Vues que cette voiture propose dans la version en cours. */
+export const viewsOf = (v: Vehicle): System[] => systemsOf(v).filter((s) => PLAY.lab || PLAY_TABS.includes(s));
+
 export const RATES = [1, 0.25, 0.05];
+const LOOK = (): string => (PLAY.lab ? 'Vue technique' : 'Vue mécanique');
 const RATE_TEXT = ['Temps réel', 'Ralenti ×1/4', 'Ralenti ×1/20'];
 
 export interface TechActions extends PanelActions {
@@ -64,8 +99,12 @@ export class TechUi {
   private readonly p = new THREE.Vector3();
   private acc = 1;
   private zoomed = -1;
+  private mech!: MechView;
+  private car!: Vehicle;
+  /** Cadrages de la voiture en cours. */
+  shots: Record<System, TechShot> = SHOTS;
 
-  constructor(private readonly mech: Mechanics, act: TechActions, canvas: HTMLCanvasElement) {
+  constructor(private readonly act: TechActions, private readonly canvas: HTMLCanvasElement) {
     const btn = (b: HTMLButtonElement, text: string, on: () => void): HTMLButtonElement => {
       b.type = 'button';
       b.textContent = text;
@@ -85,7 +124,7 @@ export class TechUi {
       this.bar.append(b);
     }
     this.toggle.id = 'techtoggle';
-    btn(this.toggle, 'Vue technique', () => act.setTech(this.sys ? null : 'ensemble'));
+    btn(this.toggle, LOOK(), () => act.setTech(this.sys ? null : 'ensemble'));
     this.rate.id = 'ratebtn';
     btn(this.rate, RATE_TEXT[0], () => act.cycleRate());
     this.start.id = 'startbtn';
@@ -105,6 +144,22 @@ export class TechUi {
     this.pip.title = 'Ouvrir la vue technique du moteur';
     this.pip.append(this.pipText);
     document.body.append(this.layer, this.bar, right, this.panel.el, this.note, this.pip);
+  }
+
+  /** Nouvelle voiture : onglets, étiquettes et cadrages repartent de ses pièces. */
+  attach(v: Vehicle, mech: MechView): void {
+    const { act, canvas } = this;
+    this.mech = mech;
+    this.car = v;
+    this.shots = shotsOf(v, mech);
+    this.panel.setCar(v);
+    for (const t of this.tags) for (const o of [t.el, t.line, t.dot]) o.remove();
+    this.tags.length = 0;
+    const has = viewsOf(v);
+    for (const [s, b] of this.tabs) b.style.display = has.includes(s) ? '' : 'none';
+    this.tabs.get('chaine')!.textContent = !v.thermal ? 'Batterie → roues' : v.power ? 'Énergie → roues' : v.spec.engine.diesel ? 'Gazole → roues' : 'Essence → roues';
+    this.tabs.get('refroidissement')!.textContent = v.thermal ? 'Eau et huile' : 'Refroidissement';
+    this.pip.style.display = v.thermal ? '' : 'none';
     mech.labels.forEach((l, idx) => {
       const el = document.createElement('button');
       el.className = 'tag';
@@ -116,7 +171,7 @@ export class TechUi {
         el,
         () => {
           if (l.goto) return act.setTech(l.goto);
-          const base = SHOTS[this.sys ?? 'ensemble'];
+          const base = this.shots[this.sys ?? 'ensemble'];
           if (this.zoomed === idx) {
             this.zoomed = -1;
             return act.zoom(base);
@@ -146,7 +201,7 @@ export class TechUi {
     this.zoomed = -1;
     this.tags.forEach((t) => (t.x = 0));
     document.body.classList.toggle('tech', sys !== null);
-    this.toggle.textContent = sys ? 'Conduire' : 'Vue technique';
+    this.toggle.textContent = sys ? 'Conduire' : LOOK();
     this.toggle.append(Object.assign(document.createElement('kbd'), { textContent: 'Entrée' }));
     for (const [k, b] of this.tabs) b.setAttribute('aria-pressed', String(k === sys));
     if (sys) this.panel.show(sys);
@@ -169,10 +224,10 @@ export class TechUi {
     const text = this.acc > 0.1;
     if (text) {
       this.acc = 0;
-      this.start.textContent = v.engine.ignition ? 'Couper le contact' : 'Démarrer le moteur';
+      this.start.textContent = v.engine.ignition ? 'Couper le contact' : v.thermal ? 'Démarrer le moteur' : 'Mettre le contact';
       this.start.append(Object.assign(document.createElement('kbd'), { textContent: 'I' }));
       const n = Math.round(1 / this.mech.clock.k);
-      const slow = n > 1 && v.engine.omega > 1;
+      const slow = n > 1 && (v.engine.omega > 1 || Math.abs(v.speed) > 0.3);
       this.note.textContent = slow ? `Pièces tournantes affichées ${n} fois plus lentement que le régime réel, pour qu’on les voie` : '';
       this.note.style.display = this.sys && slow ? '' : 'none';
       this.pipText.textContent = v.engine.omega > 1 ? `Moteur en direct · ${Math.round(v.rpm)} tr/min · ralenti ×1/${Math.max(n, 1)}` : 'Moteur en direct · arrêté';
@@ -215,8 +270,8 @@ export class TechUi {
     const maxX = Math.max(...items.map((i) => i.ax));
     cols.forEach((col, side) => {
       col.sort((a, b) => a.t.sy - b.t.sy);
-      const top = 124;
-      const bottom = H - 190;
+      const top = PLAY.touch ? 66 : 124;
+      const bottom = H - (PLAY.touch ? 72 : PLAY.lab ? 190 : 100);
       let y = top;
       const ys = col.map((i) => {
         const yy = Math.max(y, i.t.sy - i.t.h / 2);

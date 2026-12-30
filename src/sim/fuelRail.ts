@@ -10,6 +10,8 @@ const P_ATM = 101325;
  */
 export class FuelRail {
   p: number; // Pa, absolue
+  /** Pression du collecteur (Pa) : sur un moteur suralimenté le régulateur s'y réfère, pour garder le même écart de part et d'autre de l'injecteur. */
+  ref = P_ATM;
   /** Tension aux bornes de la pompe (V) et présence de liquide à la crépine : fournies par le circuit électrique et le réservoir. */
   volts = 12.5;
   wet = true;
@@ -38,11 +40,12 @@ export class FuelRail {
     // pompe volumétrique : le débit croît avec la tension et baisse avec la contre-pression
     this.pumpFlow = this.wet && this.volts > 4 ? s.pumpFlow * Math.max(0, u - (this.p - P_ATM) / s.pumpStall) : 0;
     this.p += (this.pumpFlow * h - outKg / s.density) / s.compliance;
-    this.p = clamp(this.p, P_ATM, P_ATM + s.pressure); // régulateur : le surplus retourne au réservoir
+    this.p = clamp(this.p, P_ATM, Math.max(this.ref, P_ATM) + s.pressure); // régulateur : le surplus retourne au réservoir
   }
 
   reset(): void {
     this.p = P_ATM + this.spec.pressure;
+    this.ref = P_ATM;
     this.volts = 12.5;
     this.wet = true;
   }

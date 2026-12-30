@@ -3,7 +3,7 @@ import type { AxleSpec, SusHardpoints } from '../vehicles/types';
 import { GRAVITY, TAU, clamp, wrap } from './math';
 import { SuspensionGeometry, makePose } from './suspensionGeometry';
 import { pneumaticTrail } from './steering';
-import { SURFACES, wetGrip, type Surface } from './surfaces';
+import { HARD, SURFACES, wetGrip, type Surface } from './surfaces';
 import { relaxationFactor, tireForces } from './tire';
 import type { TireState } from './tireState';
 
@@ -301,9 +301,9 @@ export class Corner {
         this.kf += a * (kappaSS - this.kf);
         this.sf += a * (slipSS - this.sf);
         this.water = hit.water ?? 0;
-        const wet = wetGrip(this.surface, this.water, Math.abs(vx), air ? air.pressureBar : 2.4, air ? air.treadMm : 7);
+        const wet = wetGrip(this.surface, this.water, Math.abs(vx), air ? air.pressureBar : 2.4, air ? air.grooves : 7);
         this.float = wet.lift;
-        const F = tireForces(t, fn, this.kf, this.sf, surface * this.gripScale * s.mu * wet.mu, air ? air.softness : 1);
+        const F = tireForces(t, fn, this.kf, this.sf, surface * this.gripScale * s.mu * wet.mu * (air ? air.suits(HARD[this.surface], this.water) : 1), air ? air.softness : 1);
         fx = F.fx;
         fy = F.fy;
         this.sigma = F.sigma;

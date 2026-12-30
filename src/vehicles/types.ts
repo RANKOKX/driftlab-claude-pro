@@ -1,9 +1,59 @@
 // Description purement "données" d'un véhicule : tout ce qui est physique est ici, rien n'est codé en dur dans le simulateur.
 
+import type { BodyPlan } from '../sim/bodyPlan';
 import type { FuelSpec } from '../sim/fuel';
+
+/** Disposition des cylindres : elle fixe la forme du bloc et du vilebrequin ; la physique des gaz est la même pour chacun. */
+export interface EngineLayout {
+  kind: 'ligne' | 'v' | 'plat' | 'w';
+  /** Axe de chaque cylindre (° depuis la verticale, + vers la gauche de la voiture). */
+  axis: number[];
+  /** Place de chaque cylindre le long du vilebrequin (0 = avant du moteur), en nombre d'entraxes. */
+  row: number[];
+}
+
+/** Turbo ou compresseur mécanique. */
+export interface BoostSpec {
+  kind: 'turbo' | 'compresseur';
+  count: number; // nombre de turbos (en parallèle)
+  maxRatio: number; // pression visée / pression atmosphérique
+  /** Au-dessus de ce régime (tr/min), le calculateur réduit la pression de cette part. */
+  taper: number;
+  taperFrom: number;
+  wheel: number; // m, rayon de la roue de compresseur
+  flow: number; // turbo : kg/s maximal par roue à 420 m/s ; compresseur : m³ par tour
+  inertia: number; // kg·m² par arbre
+  maxU: number; // m/s, vitesse limite en bout de pale
+  turbineArea: number; // m², section de l'ensemble des turbines
+  gate: number; // section de la soupape de décharge grande ouverte / section des turbines
+  /** Turbine à géométrie variable : les ailettes s'ouvrent, tous les gaz passent toujours par la roue (diesel). */
+  vanes?: boolean;
+  etaT: number;
+  cooler: number; // efficacité de l'échangeur (0..1)
+  volume: number; // m³ entre compresseur et papillon
+  ratio: number; // compresseur : tours de rotor par tour de vilebrequin
+}
+
+/** Moteur diesel : injection directe à très haute pression dans l'air que la compression a rendu brûlant. */
+export interface DieselSpec {
+  /** Gazole injecté par cylindre et par cycle à pleine charge (kg), selon le régime. */
+  fuelMap: [number, number][];
+  /** Début d'injection (° avant PMH) selon le régime. */
+  timing: [number, number][];
+  /** Richesse à ne pas dépasser, sinon il fume (air / carburant relatif). */
+  smokeLambda: number;
+  /** Temps de mélange du jet avec l'air (s) à 1 000 bar : c'est lui qui limite la vitesse de combustion. */
+  mixing: number;
+  /** Énergie déposée par injection pilote avant la principale (part de la quantité). */
+  pilot: number;
+}
 
 export interface EngineSpec {
   cylinders: number;
+  /** Absent : moteur à essence en ligne et atmosphérique. */
+  layout?: EngineLayout;
+  boost?: BoostSpec;
+  diesel?: DieselSpec;
   bore: number; // m
   stroke: number; // m
   rodLength: number; // m (entraxe bielle)
@@ -40,11 +90,15 @@ export interface InjectionSpec {
   pumpStall: number; // Pa, pression qui arrête la pompe sous 12,5 V
   compliance: number; // m³/Pa, souplesse de la conduite et de l'amortisseur de rampe
   density: number; // kg/m³
+  /** Injection directe : le carburant entre dans le cylindre, pas dans le conduit ; en s'évaporant il refroidit l'air. */
+  direct?: boolean;
 }
 
 export interface EngineThermoSpec {
   intakeValve: ValveSpec;
   exhaustValve: ValveSpec;
+  /** Arbre à cames d'admission à calage variable : retard (° de cycle) à faible charge, pour ne pas ravaler les gaz brûlés au ralenti. */
+  camShift?: number;
   runner: { length: number; area: number; portVolume: number; lossCoeff: number };
   plenumVolume: number; // m³
   throttle: { bore: number; cd: number; minAngleDeg: number; pedalExponent: number; leakArea: number; iacMaxArea: number };
@@ -58,7 +112,16 @@ export interface EngineThermoSpec {
   spark: { map: [number, number][]; lightLoadGain: number };
 }
 
+/** Famille de boîte : elle décide de la façon dont le couple passe d'un rapport à l'autre. */
+export type GearboxKind = 'manuelle' | 'sequentielle' | 'double' | 'automatique' | 'cvt' | 'reducteur';
+
 export interface GearboxSpec {
+  /** Absent : boîte manuelle. */
+  kind?: GearboxKind;
+  /** Convertisseur de couple hydraulique (boîte automatique) : multiplication à l'arrêt et capacité (N·m par (rad/s)²). */
+  converter?: { stall: number; capacity: number };
+  /** Variation continue : rapport le plus court et le plus long. */
+  span?: [number, number];
   /** Étage d'entrée à prise constante : [dents du pignon de l'arbre primaire, dents du pignon du contre-arbre] (rapport 1 : 28/28). */
   inputStage: [number, number];
   /** Boîte à 3 arbres (primaire et secondaire alignés, contre-arbre décalé) : [dents du pignon du contre-arbre, dents du pignon de l'arbre secondaire] ; rapport = secondaire / contre-arbre. */
@@ -79,7 +142,55 @@ export interface ClutchSpec {
   biteEnd: number; // course où il est complètement débrayé
 }
 
+/** Qui entraîne quoi : part du couple mécanique envoyée à l'avant (1 = traction, 0 = propulsion) et verrouillage entre les deux ponts. */
+export interface DriveSpec {
+  front: number;
+  /** Couple maximal que l'embrayage central peut faire passer d'un pont à l'autre (N·m), et sa progressivité (N·m par rad/s d'écart). */
+  lock: number;
+  gain: number;
+}
+
+export type MotorKind = 'aimants' | 'asynchrone' | 'axial';
+/** Où le moteur électrique est monté : bout de vilebrequin, entrée de boîte, pont avant, pont arrière. */
+export type MotorPlace = 'vilebrequin' | 'boite' | 'avant' | 'arriere';
+
+export interface MotorSpec {
+  place: MotorPlace;
+  /** 2 : un moteur par roue, couples indépendants. */
+  count: 1 | 2;
+  kind: MotorKind;
+  torque: number; // N·m par moteur, sur l'arbre du rotor
+  power: number; // W par moteur
+  maxRpm: number;
+  ratio: number; // tours de rotor par tour de roue (ou de vilebrequin / d'arbre primaire)
+  inertia: number; // kg·m² par rotor
+  mass: number; // kg par moteur, réducteur et onduleur compris
+}
+
+export type Chemistry = 'NMC' | 'LFP' | 'solide' | 'NiMH' | 'supercondensateur';
+
+/** Batterie haute tension : elle alimente les moteurs électriques. */
+export interface HvBatterySpec {
+  chemistry: Chemistry;
+  kWh: number;
+  volts: number; // tension nominale
+  power: number; // W, décharge maximale
+  charge: number; // W, charge maximale (freinage récupératif, borne)
+  mass: number;
+}
+
+export interface ElectricSpec {
+  motors: MotorSpec[];
+  battery: HvBatterySpec;
+  /** Décélération pied levé (m/s²) obtenue par la récupération. */
+  lift: number;
+  /** Le moteur thermique n'est relié à aucune roue : il ne fait que produire du courant. */
+  series?: boolean;
+}
+
 export interface DiffSpec {
+  /** Diamètre des demi-arbres (m) : plus gros pour un moteur coupleux. */
+  shaft?: number;
   type: 'open' | 'lsd';
   preload: number; // N·m
   powerRamp: number; // fraction du couple d'entrée verrouillée en accélération
@@ -133,6 +244,18 @@ export interface TireSpec {
   rollingResistance: number; // coefficient
   wheelInertia: number; // kg·m² (roue + pneu + disque + demi-arbre)
   unsprungMass: number; // kg par coin
+  /** Absent : gomme sport de la voiture d'origine. */
+  compound?: Compound;
+}
+
+/** Gomme et sculptures : ce qui distingue un pneu pluie d'un pneu de course à dimensions égales. */
+export interface Compound {
+  /** Adhérence relative selon la température de surface (°C). */
+  temps: [number, number][];
+  wear: number; // usure relative
+  grooves: number; // eau évacuée par les sculptures : 0 = lisse, 1 = route
+  wet: number; // adhérence relative sur un film d'eau
+  loose: number; // adhérence relative sur terre, herbe, sable et gravier
 }
 
 /** Frein d'une roue : disque ventilé + étrier à pistons hydrauliques. */
@@ -163,6 +286,10 @@ export interface BrakeSystemSpec {
   absSlipApply: number; // en dessous, il ré-applique
   absReleaseRate: number; // Pa/s, vitesse de baisse de pression par l'électrovanne d'échappement
   absApplyRate: number; // Pa/s, vitesse de remontée (admission, plus lente)
+  /** ABS moderne : les deux roues arrière reçoivent la même pression, celle de la roue qui adhère le moins (la voiture reste droite). */
+  selectLow?: boolean;
+  /** Seuils de glissement propres à l'essieu arrière [relâche, ré-applique] : plus bas, il garde sa tenue latérale. */
+  absRear?: [number, number];
 }
 
 export interface AxleSpec {
@@ -207,6 +334,26 @@ export interface ElectricalSpec {
   ecuMinV: number; // sous cette tension le calculateur décroche (coupure d'injection et d'allumage)
 }
 
+/** Où sont posés les organes (repère châssis) : la même place sert au calcul des masses et au dessin. */
+export interface PowerLayout {
+  /** Moteur en long devant avec arbre de transmission, en long au centre avec boîte-pont, ou en travers devant. */
+  kind: 'long' | 'central' | 'transversal' | 'aucun';
+  crank: [number, number, number];
+  /** Entraxe des cylindres et longueur du bloc (m). */
+  pitch: number;
+  length: number;
+  /** Volant moteur : abscisse (moteur en long) ou écart à gauche de l'axe (moteur en travers). */
+  flywheel: number;
+  /** Taille du volant moteur, de l'embrayage et de la cloche (1 = 34 cm de diamètre) : petits sur une supercar au moteur posé bas. */
+  bell?: number;
+  /** Hauteur des ponts avant et arrière. */
+  diffF: number;
+  diffR: number;
+  /** Batterie haute tension : centre et dimensions. */
+  hv: { at: [number, number, number]; size: [number, number, number]; floor: boolean } | null;
+  aux: [number, number, number];
+}
+
 export interface CarSpec {
   name: string;
   mass: number; // masse totale (kg)
@@ -228,6 +375,18 @@ export interface CarSpec {
   brakeSystem: BrakeSystemSpec;
   fuel: FuelSpec;
   electrical: ElectricalSpec;
+  /** Absent : propulsion mécanique. */
+  drive?: DriveSpec;
+  electric?: ElectricSpec;
+  /** false : voiture tout électrique, sans moteur thermique. */
+  thermal?: boolean;
+  /** Antipatinage : glissement toléré des roues motrices (0,1 = route, 0,25 = sport) ; absent : aucun. */
+  traction?: number;
+  /** Correcteur de trajectoire : écart de lacet toléré avant de freiner une roue (rad/s) ; absent : aucun. */
+  stability?: number;
+  layout?: PowerLayout;
+  /** Carrosserie : peau, portières, structure ; absent : le coupé d'origine. */
+  plan?: BodyPlan;
   /** Enveloppe de collision du châssis dans le repère CG (m). */
   hull: { front: number; rear: number; halfWidth: number };
   aero: { cdA: number; clA: number; rho: number };

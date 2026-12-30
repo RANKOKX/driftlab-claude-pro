@@ -46,11 +46,15 @@ export class Shards {
   }
 
   update(dt: number, v: Vehicle): void {
-    this.watch(v, 'L', v.harness.beamL.ok, [1.9, 0.2, -0.7], [0.2, 0.15, 0.2], 45);
-    this.watch(v, 'R', v.harness.beamR.ok, [1.9, 0.2, 0.7], [0.2, 0.15, 0.2], 45);
-    this.watch(v, 'G', v.panel('porteG').glassOk, [-0.15, 0.6, -0.72], [0.9, 0.25, 0.1], 130);
-    this.watch(v, 'D', v.panel('porteD').glassOk, [-0.15, 0.6, 0.72], [0.9, 0.25, 0.1], 130);
-    this.watch(v, 'A', v.harness.turnL[1].ok && v.harness.turnR[1].ok, [-2.3, 0.29, 0], [0.1, 0.1, 1.6], 50);
+    const { head, tail } = v.plan.lamps;
+    this.watch(v, 'L', v.harness.beamL.ok, [head[0] + 0.1, head[1], -head[2]], [0.2, 0.15, 0.2], 45);
+    this.watch(v, 'R', v.harness.beamR.ok, [head[0] + 0.1, head[1], head[2]], [0.2, 0.15, 0.2], 45);
+    for (const p of v.panels) {
+      if (!p.spec.id.startsWith('porte')) continue;
+      const { hinge: h, arm } = p.spec;
+      this.watch(v, p.spec.id, p.glassOk, [h[0] + arm[0] * 0.55, v.plan.at(0, 0.6, 0)[1], h[2] * 0.8], [Math.abs(arm[0]) * 0.65, 0.25, 0.1], 130);
+    }
+    this.watch(v, 'A', v.harness.turnL[1].ok && v.harness.turnR[1].ok, [tail[0] - 0.03, tail[1], 0], [0.1, 0.1, 2 * tail[2] + 0.5], 50);
     if (!this.moving) return;
     this.moving = false;
     this.p.forEach((s, i) => {

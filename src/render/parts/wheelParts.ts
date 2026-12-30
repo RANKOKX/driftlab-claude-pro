@@ -8,8 +8,54 @@ import { smoothstep } from '../../sim/math';
 const TAU = Math.PI * 2;
 const fract = (x: number): number => x - Math.floor(x);
 
+export type Tread = 'eco' | 'route' | 'sport' | 'semi' | 'slick' | 'pluie' | 'hiver' | 'boue';
+
+/** Autres sculptures du catalogue : rainures (positions, largeur, profondeur) puis entailles en travers. */
+function otherTread(p: Tread, theta: number, w: number, halfWidth: number): number {
+  const s = w / halfWidth;
+  const aw = Math.abs(s);
+  const turn = theta / TAU;
+  let cut = 0;
+  const groove = (at: number, half: number, deep: number): void => {
+    const d = Math.abs(aw - at) * halfWidth;
+    if (d < half * 1.5) cut = Math.max(cut, deep * (1 - smoothstep(half * 0.6, half * 1.5, d)));
+  };
+  const slot = (n: number, slant: number, open: number, deep: number, from: number, to: number, shift = 0): void => {
+    if (aw < from || aw > to) return;
+    const ph = fract(turn * n + slant * aw + shift);
+    if (ph < open) cut = Math.max(cut, deep * Math.pow(Math.sin((Math.PI * ph) / open), 0.45) * smoothstep(from, from + 0.04, aw));
+  };
+  const half = s > 0 ? 0.5 : 0;
+  if (p === 'eco') {
+    for (const g of [0.2, 0.52, 0.8]) groove(g, 0.0028, 0.0062);
+    slot(76, 0.5, 0.16, 0.0042, 0.56, 0.96, half);
+  } else if (p === 'route') {
+    for (const g of [0.17, 0.52]) groove(g, 0.0042, 0.0078);
+    slot(62, 0.8, 0.22, 0.0062, 0.56, 0.98, half);
+    slot(62, -0.7, 0.15, 0.005, 0.2, 0.5, half);
+  } else if (p === 'semi') {
+    groove(0.22, 0.0036, 0.006);
+    slot(18, 1.1, 0.1, 0.0056, 0.3, 0.88, half);
+  } else if (p === 'pluie') {
+    groove(0, 0.0075, 0.0086);
+    slot(26, 1.5, 0.36, 0.0084, 0.05, 1, half);
+    groove(0.56, 0.0042, 0.008);
+  } else if (p === 'hiver') {
+    for (const g of [0.12, 0.46, 0.76]) groove(g + 0.02 * Math.sin(theta * 60), 0.0036, 0.0088);
+    slot(66, 0.9, 0.26, 0.008, 0.14, 1, half);
+    slot(330, 0.35, 0.3, 0.0022, 0, 1);
+  } else if (p === 'boue') {
+    // pavés en quinconce, crampons d'épaule plus écartés
+    slot(30, 0.55, 0.36, 0.0135, 0.02, 0.56, half);
+    slot(24, 0.12, 0.44, 0.0145, 0.52, 1.02, half + 0.2);
+    groove(0.54 + 0.05 * Math.sin(theta * 30), 0.0052, 0.0125);
+  }
+  return cut;
+}
+
 /** Profondeur de sculpture (m) à l'angle θ et à la position latérale w : rainures longitudinales + lamelles en V. */
-export function treadCut(theta: number, w: number, halfWidth: number): number {
+export function treadCut(theta: number, w: number, halfWidth: number, pattern: Tread = 'sport'): number {
+  if (pattern !== 'sport') return otherTread(pattern, theta, w, halfWidth);
   const aw = Math.abs(w) / halfWidth;
   if (aw > 0.87) return 0;
   const inside = 1 - smoothstep(0.78, 0.87, aw);
@@ -30,7 +76,7 @@ export function treadCut(theta: number, w: number, halfWidth: number): number {
  * géométrie de sculpture (rainures et lamelles taillées dans la bande de roulement).
  * UV : u = fraction de circonférence, v = position le long de la section (0 = bourrelet intérieur, 1 = bourrelet extérieur).
  */
-export function buildTireGeometry(t: TireSpec, seg = 576, prof = 76): THREE.BufferGeometry {
+export function buildTireGeometry(t: TireSpec, seg = 576, prof = 76, pattern: Tread = 'sport'): THREE.BufferGeometry {
   const Wh = t.width / 2;
   const rr = (t.rimDiameter * 0.0254) / 2;
   const R = t.radius;
@@ -64,7 +110,7 @@ export function buildTireGeometry(t: TireSpec, seg = 576, prof = 76): THREE.Buff
       const w = sect[j].x;
       let r = sect[j].y;
       // sculpture sur la bande de roulement (uniquement près de la couronne)
-      if (r > R - 0.02) r -= treadCut(th, w, Wh);
+      if (r > R - 0.02) r -= treadCut(th, w, Wh, pattern);
       // nervure de protection de jante sur les flancs
       let ww = w;
       const aw = Math.abs(w);

@@ -128,15 +128,20 @@ export class GameScene {
   skies: Skies | null = null;
 
   /** Faisceaux des deux phares, portés par la voiture : leur lumière est le flux calculé de chaque ampoule. */
-  addBeams(root: THREE.Object3D): void {
-    for (const z of [-0.7, 0.7]) {
-      const s = new THREE.SpotLight(0xffe9c6, 0, 90, 0.52, 1, 1.7);
-      s.position.set(2.05, 0.2, z);
-      s.target.position.set(20, -0.55, z * 1.6);
+  /** Accroche les deux faisceaux aux phares d'une voiture. Les mêmes lampes servent à toutes : en créer ferait recompiler les matières. */
+  attachBeams(root: THREE.Object3D, head: readonly [number, number, number], ground: number): void {
+    this.head = head;
+    this.drop = ground;
+    if (!this.beams.length) for (let i = 0; i < 2; i++) this.beams.push(new THREE.SpotLight(0xffe9c6, 0, 90, 0.52, 1, 1.7));
+    this.beams.forEach((s, i) => {
+      const z = i ? head[2] : -head[2];
+      s.position.set(head[0] + 0.25, head[1], z);
+      s.target.position.set(20, -ground - 0.05, z * 1.6);
       root.add(s, s.target);
-      this.beams.push(s);
-    }
+    });
   }
+  private head: readonly [number, number, number] = [1.8, 0.2, 0.7];
+  private drop = 0.5;
 
   updateBeams(v: Vehicle): void {
     this.beams.forEach((s, i) => {
@@ -144,10 +149,11 @@ export class GameScene {
       s.intensity = (150 * b.flux) / 1500;
       // la lampe reste toujours déclarée : l'ajouter à l'allumage obligerait la carte graphique à recompiler tous les matériaux (saccade)
       if (s.intensity < 0.2) return;
-      const z = i ? 0.7 : -0.7;
-      const u = v.crash.dispAt(this.t1.set(1.85, 0.2, z), this.t2); // optique enfoncée : le faisceau part de travers
-      s.position.set(2.05 + u.x, 0.2 + u.y, z + u.z);
-      s.target.position.set(20, -0.55 + 14 * u.y - 6 * u.x, z * 1.6 + 30 * u.z);
+      const [hx, hy, hz] = this.head;
+      const z = i ? hz : -hz;
+      const u = v.crash.dispAt(this.t1.set(hx + 0.05, hy, z), this.t2); // optique enfoncée : le faisceau part de travers
+      s.position.set(hx + 0.25 + u.x, hy + u.y, z + u.z);
+      s.target.position.set(20, -this.drop - 0.05 + 14 * u.y - 6 * u.x, z * 1.6 + 30 * u.z);
     });
   }
   /** Copie les phares et le lampadaire pour la brume et la pluie. */

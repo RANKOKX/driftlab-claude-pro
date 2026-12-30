@@ -35,6 +35,14 @@ export interface BrakeInputs {
   manifoldLoad: number; // 0 = papillon fermé (vide maximal) .. 1 = pleine charge (pas de vide)
   /** Décélération longitudinale mesurée (m/s², > 0 en freinant) : l'accéléromètre de l'ABS borne la chute de la vitesse de référence. */
   longDecel?: number;
+  /** Part du freinage de chaque essieu déjà assurée par les moteurs électriques (0..1) : l'hydraulique fait le reste. */
+  regenFront?: number;
+  regenRear?: number;
+  /** Vitesse de référence imposée (m/s) quand les quatre roues sont motrices et peuvent toutes patiner. */
+  roadSpeed?: number;
+  /** Correcteur de trajectoire : pression ajoutée à chaque roue par la pompe (Pa) et part de la pression du conducteur conservée. */
+  extra?: readonly number[];
+  ease?: readonly number[];
 }
 
 /**
@@ -129,22 +137,22 @@ export class BrakeSystem {
 
     this.pedalForce = clamp(inp.brake, 0, 1) * s.maxPedalForce;
     this.mcPressure = this.masterPressure(this.pedalForce, this.vacuum);
-    const tF = this.failFront ? 0 : this.mcPressure * 2 * this.biasFront;
-    const tR = this.failRear ? 0 : this.mcPressure * 2 * (1 - this.biasFront);
+    const tF = this.failFront ? 0 : this.mcPressure * 2 * this.biasFront * (1 - (inp.regenFront ?? 0));
+    const tR = this.failRear ? 0 : this.mcPressure * 2 * (1 - this.biasFront) * (1 - (inp.regenRear ?? 0));
     this.lineF += (tF - this.lineF) * (1 - Math.exp(-dt / (tF > this.lineF ? s.lineLagApply : s.lineLagRelease)));
     this.lineR += (tR - this.lineR) * (1 - Math.exp(-dt / (tR > this.lineR ? s.lineLagApply : s.lineLagRelease)));
 
     // vitesse de référence ABS : roue la plus rapide, qui ne peut baisser que de la décélération réellement mesurée
     // (sans accéléromètre : plafonnée à 1,2 g, ce qui sous-estime la vitesse réelle quand toutes les roues glissent)
     // Les roues avant ne sont pas motrices : elles seules peuvent relever la référence (les roues arrière peuvent patiner sous le moteur).
-    const fastest = Math.max(Math.abs(wheels[0].omega * wheels[0].radius), Math.abs(wheels[1].omega * wheels[1].radius));
+    const fastest = inp.roadSpeed ?? Math.max(Math.abs(wheels[0].omega * wheels[0].radius), Math.abs(wheels[1].omega * wheels[1].radius));
     // freins relâchés, les roues tournent à la vitesse de la voiture : la référence doit les rejoindre, sinon l'ABS resterait ouvert
     const freeing = Math.max(this.wheelP[0], this.wheelP[1]) < 6e5;
     const decay = (inp.longDecel !== undefined ? clamp(inp.longDecel, 0, 15) : 12) + (freeing ? 14 : 0);
     this.vRef = Math.max(fastest, this.vRef - decay * dt);
 
     for (let i = 0; i < 4; i++) {
-      const line = i < 2 ? this.lineF : this.lineR;
+      const line = (i < 2 ? this.lineF : this.lineR) * (inp.ease?.[i] ?? 1) + (inp.extra?.[i] ?? 0);
       const w = wheels[i];
       const vw = Math.abs(w.omega * w.radius);
       const decel = (w.omega - this.prevOmega[i]) / dt;
@@ -152,12 +160,13 @@ export class BrakeSystem {
       let p = this.wheelP[i];
       if (this.absEnabled && this.absPowered && this.vRef > 1.6 && line > 3e5) {
         const slip = (this.vRef - vw) / this.vRef;
+        const [release, apply] = (i > 1 && s.absRear) || [s.absSlipRelease, s.absSlipApply];
         const decelLimit = -22 / Math.max(w.radius, 0.2); // rad/s² : décélération de roue impossible pour un pneu qui adhère
         const plunging = decel < decelLimit; // la roue s'effondre : on relâche avant qu'elle se bloque, ou on maintient si elle glisse encore peu
-        if (slip > s.absSlipRelease || (plunging && slip > s.absSlipApply)) {
+        if (slip > release || (plunging && slip > apply)) {
           p -= s.absReleaseRate * dt; // relâchement (électrovanne d'échappement)
           this.absTimer[i] = 0.18;
-        } else if (slip < s.absSlipApply && !plunging) {
+        } else if (slip < apply && !plunging) {
           p += s.absApplyRate * dt; // ré-application progressive (électrovanne d'admission)
         }
         p = Math.min(p, line);
@@ -167,6 +176,11 @@ export class BrakeSystem {
       this.absTimer[i] = Math.max(0, this.absTimer[i] - dt);
       this.absActive[i] = this.absTimer[i] > 0;
       this.wheelP[i] = clamp(p, 0, Math.max(line, 0));
+    }
+
+    if (s.selectLow && this.absEnabled && this.absPowered && (this.absActive[2] || this.absActive[3])) {
+      const low = Math.min(this.wheelP[2], this.wheelP[3]);
+      for (const i of [2, 3]) this.wheelP[i] = Math.min(this.wheelP[i], low + (inp.extra?.[i] ?? 0) + 4e5);
     }
 
     for (let i = 0; i < 4; i++) {

@@ -6,7 +6,9 @@ import type { Vehicle } from '../sim/vehicle';
 import type { Deformer } from './deform';
 import { FlowLine, curveOf, tubeOf, type Focus, type System, type Tag } from './focus';
 import { box, cyl, merge, setUV, v3 } from './geo';
-import type { Mechanics } from './mechanics';
+import { EXPOSURE } from './hdr';
+import type { MechView } from './mechShared';
+import { Mechanics } from './mechanics';
 import type { TechMaterials } from './techMaterials';
 
 type P3 = [number, number, number];
@@ -26,7 +28,7 @@ interface Beam {
   e2: THREE.Vector3;
 }
 
-export const FUSEBOX: P3 = [1.5, 0.0, 0.54];
+const FUSEBOX: P3 = [1.5, 0.0, 0.54];
 
 /**
  * Pièces ajoutées à la vue technique : structure de la caisse (elle plie sous le choc), faisceau électrique complet avec sa boîte à fusibles,
@@ -44,10 +46,15 @@ export class BodyTech {
   private readonly hoses: { flow: FlowLine; mat: THREE.MeshStandardMaterial; hot: boolean }[] = [];
   private readonly coreMat: THREE.MeshStandardMaterial;
 
-  constructor(private readonly v: Vehicle, tech: TechMaterials, focus: Focus, parent: THREE.Object3D, lampParent: THREE.Object3D, deform: Deformer, mech: Mechanics) {
+  constructor(private readonly v: Vehicle, tech: TechMaterials, focus: Focus, parent: THREE.Object3D, lampParent: THREE.Object3D, deform: Deformer, mech: MechView) {
     const labels = mech.labels;
+    const plan = v.plan;
+    const own = mech instanceof Mechanics;
+    /** Point relevé sur la voiture d'origine → même endroit de cette carrosserie. */
+    const A = (p: P3): P3 => plan.at(...p);
+    const fanAt = A([1.885, -0.06, 0]);
     for (const g of mech.onBody) deform.add(g, 0);
-    this.carried = [...mech.carried, { g: this.fan, p: new THREE.Vector3(1.885, -0.06, 0) }];
+    this.carried = [...mech.carried, { g: this.fan, p: new THREE.Vector3(...fanAt) }];
     const add = (geo: THREE.BufferGeometry, mat: THREE.Material, tags: Tag[], hide = false, to = parent): THREE.Mesh => {
       const m = new THREE.Mesh(geo, mat);
       to.add(focus.tag(m, tags, hide));
@@ -65,7 +72,7 @@ export class BodyTech {
 
     // ------------------------------------------------------------ faisceau
     const EL: System[] = ['electricite'];
-    const [fx, fy, fz] = FUSEBOX;
+    const [fx, fy, fz] = A(FUSEBOX);
     const boxG = merge([box(0.15, 0.045, 0.1, fx, fy - 0.03, fz), box(0.156, 0.008, 0.106, fx, fy - 0.008, fz)]);
     add(setUV(boxG, 6), tech.plastic, EL);
     deform.add(boxG, 0);
@@ -75,7 +82,15 @@ export class BodyTech {
     const pump = v.spec.fuel;
     const px = pump.tank.cx + pump.pickup.x;
     const py = pump.tank.cy + pump.tank.ly / 2 + 0.045;
-    const o = (dx: number, dz: number): P3 => [fx + dx, fy - 0.005, fz + dz];
+    const own3 = new Set<P3>();
+    // départs de la boîte à fusibles et point de la pompe : déjà dans le repère de cette voiture
+    const o = (dx: number, dz: number): P3 => {
+      const p: P3 = [fx + dx, fy - 0.005, fz + dz];
+      own3.add(p);
+      return p;
+    };
+    const pumpAt: P3 = [px, py, pump.tank.cz + pump.pickup.z];
+    own3.add(pumpAt);
     const routes: [CircuitId, number, P3[]][] = [
       ['phareG', Y, [o(0.05, -0.03), [1.7, 0.09, 0.45], [1.79, 0.11, 0], [1.74, 0.13, -0.5], [1.79, 0.2, -0.68]]],
       ['phareD', Y, [o(0.05, 0.03), [1.66, 0.1, 0.62], [1.79, 0.2, 0.68]]],
@@ -85,7 +100,7 @@ export class BodyTech {
       ['clignG', 0xff9a2e, [o(-0.05, -0.03), [0.85, 0.24, 0.5], [0.72, 0.22, 0], [0.7, 0.1, -0.72], [0.55, -0.25, -0.81], [-0.9, -0.25, -0.81], [-1.35, 0.2, -0.74], [-2.15, 0.29, -0.84]]],
       ['clignD', 0xff9a2e, [o(-0.05, 0.04), [0.75, 0.04, 0.8], [0.57, -0.235, 0.83], [-0.9, -0.235, 0.83], [-1.37, 0.22, 0.77], [-2.15, 0.29, 0.84]]],
       ['calculateur', G, [o(0.03, -0.04), [1.6, 0.03, 0.1], [1.66, 0.0, -0.2], [1.72, -0.13, -0.28]]],
-      ['pompe', B, [o(-0.03, -0.04), [0.95, -0.3, 0.5], [0.4, -0.35, 0.27], [-0.9, -0.35, 0.27], [-1.45, -0.18, 0.12], [px, py, pump.tank.cz + pump.pickup.z]]],
+      ['pompe', B, [o(-0.03, -0.04), [0.95, -0.3, 0.5], [0.4, -0.35, 0.27], [-0.9, -0.35, 0.27], ...(own ? [[-1.45, -0.18, 0.12] as P3] : []), pumpAt]],
       ['ventilateur', B, [o(0.05, -0.01), [1.72, 0.05, 0.36], [1.85, -0.03, 0.12], [1.86, -0.05, 0.02]]],
       ['vitres', B, [o(-0.04, 0.0), [0.78, 0.16, 0.7], [0.68, 0.12, 0.84], [0.2, 0.02, 0.87], [-0.05, 0.0, 0.87]]],
       ['abs', B, [o(-0.02, -0.03), [1.35, 0.13, 0.3], [1.32, 0.12, -0.3], [1.36, 0.02, -0.52]]],
@@ -93,7 +108,7 @@ export class BodyTech {
       ['bord', G, [o(-0.045, -0.02), [0.85, 0.22, 0.4], [0.66, 0.26, 0.1], [0.42, 0.3, -0.34]]],
     ];
     const wire = (id: CircuitId, color: number, pts: P3[], flowOn = true): void => {
-      const c = curveOf(...pts);
+      const c = curveOf(...pts.map((p) => (own3.has(p) ? p : A(p))));
       const r = 0.0026 + 0.0016 * Math.sqrt(v.harness.get(id).mm2);
       const mat = plain(color, 0.55, 0);
       const geo = tubeOf(c, r, Math.ceil(c.getLength() / 0.035));
@@ -104,22 +119,24 @@ export class BodyTech {
       parent.add(focus.tag(fl.mesh, EL, true));
       this.wires.push({ flow: fl, id, mat, color: new THREE.Color(color) });
     };
-    for (const [id, color, pts] of routes) wire(id, color, pts);
+    for (const [id, color, pts] of routes) if (id !== 'pompe' || v.thermal) wire(id, color, pts);
     wire('vitres', B, [[0.72, 0.18, 0.7], [0.7, 0.24, 0], [0.68, 0.12, -0.84], [0.2, 0.02, -0.87], [-0.05, 0.0, -0.87]]);
     wire('clignG', 0xff9a2e, [[1.74, 0.13, -0.5], [1.8, 0.14, -0.7], [1.86, 0.17, -0.74]]);
     wire('clignD', 0xff9a2e, [o(0.05, 0.02), [1.7, 0.08, 0.66], [1.86, 0.17, 0.74]]);
-    const feed = curveOf([1.815, -0.045, 0.385], [1.76, 0.03, 0.44], [1.62, 0.03, 0.5], o(0.06, -0.02));
+    const plus: P3 = own ? [1.815, -0.045, 0.385] : [v.spec.layout!.aux[0] + 0.095, v.spec.layout!.aux[1] + 0.115, v.spec.layout!.aux[2] + 0.055];
+    const feed = own ? curveOf(plus, [1.76, 0.03, 0.44], [1.62, 0.03, 0.5], o(0.06, -0.02)) : curveOf(plus, [(plus[0] + fx) / 2, Math.max(plus[1], fy) + 0.05, (plus[2] + fz) / 2], o(0.02, -0.03));
     const fg = tubeOf(feed, 0.007, 30);
     add(fg, tech.cablePlus, EL);
     deform.add(fg, 0);
     this.feed = new FlowLine(feed, 0.055, 0.011, tech.current);
     parent.add(focus.tag(this.feed.mesh, EL, true));
     // moteur d'essuie-glaces : carcasse, réducteur, et la manivelle qui mène les deux balais
-    const wiper = merge([cyl(0.03, 0.1, 'z', 20).translate(0.84, 0.34, 0.13), box(0.055, 0.04, 0.06, 0.84, 0.345, 0.055)]);
+    const [wx, wy] = own ? [0.84, 0.34] : A([0.84, 0.345, 0.1]);
+    const wiper = merge([cyl(0.03, 0.1, 'z', 20).translate(wx, wy, 0.13), box(0.055, 0.04, 0.06, wx, wy + 0.005, 0.055)]);
     add(setUV(wiper, 6), tech.castAlu, EL);
     deform.add(wiper, 0);
     this.crank = add(merge([box(0.012, 0.008, 0.05, 0, 0, 0.02), cyl(0.006, 0.02, 'y', 10).translate(0, 0.008, 0.04)]), tech.cut, EL);
-    this.crank.position.set(0.84, 0.37, 0.055);
+    this.crank.position.set(wx, wy + 0.03, 0.055);
     // fusibles : une lame de couleur par circuit, noire quand elle a fondu
     v.harness.circuits.forEach((c, i) => {
       const mat = plain(c.fuse <= 5 ? 0xd9a066 : c.fuse <= 7.5 ? 0x9a5b34 : c.fuse <= 10 ? 0xe0443a : c.fuse <= 15 ? 0x3f8fe0 : c.fuse <= 25 ? 0xe8e8e8 : c.fuse <= 30 ? 0x3fbf6a : 0xf08a24, 0.4, 0);
@@ -130,37 +147,39 @@ export class BodyTech {
     });
 
     // ------------------------------------------------------------ ampoules (visibles aussi en conduite)
-    const tex = haloTexture();
     const bulb = (p: P3, color: number, size: number, level: () => number, ok: () => boolean = () => true): void => {
       const mat = new THREE.MeshBasicMaterial({ color: 0x222222, toneMapped: false });
       const m = new THREE.Mesh(new THREE.SphereGeometry(0.013, 14, 10), mat);
       m.position.set(...p);
-      const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+      const halo = new THREE.Sprite(haloMaterial(color, Math.sign(p[0])));
       halo.position.set(p[0] + Math.sign(p[0]) * (p[0] > 0 ? 0.13 : 0.05), p[1], p[2]);
       lampParent.add(m, halo);
       this.bulbs.push({ mesh: m, p: m.position.clone(), h: halo.position.clone(), ok, mat, halo, level, color: new THREE.Color(color), size });
     };
     const h = v.harness;
     const lum = (b: Filament): number => b.flux / b.lumens;
-    for (const [z, beam, turn] of [[-0.7, h.beamL, h.turnL], [0.7, h.beamR, h.turnR]] as const) {
-      bulb([1.8, 0.2, z], 0xffedc8, 0.75, () => lum(beam), () => beam.ok);
-      bulb([1.86, 0.17, z * 1.06], 0xff8a14, 0.42, () => lum(turn[0]), () => turn[0].ok);
-      bulb([-2.13, 0.295, z * 1.24], 0xff8a14, 0.42, () => lum(turn[1]), () => turn[1].ok);
-      bulb([-2.27, 0.295, z * 0.75], 0xff1c10, 0.42, () => clamp(h.get('stop').V / 13, 0, 1.2) + 0.22 * clamp(h.get('arriere').V / 13, 0, 1.2));
+    const lp = plan.lamps;
+    const on = (p: P3, s: number): P3 => [p[0], p[1], s * Math.abs(p[2])];
+    for (const [s, beam, turn] of [[-1, h.beamL, h.turnL], [1, h.beamR, h.turnR]] as const) {
+      bulb(on(lp.head, s), 0xffedc8, 0.75, () => lum(beam), () => beam.ok);
+      bulb(on(lp.turnF, s), 0xff8a14, 0.42, () => lum(turn[0]), () => turn[0].ok);
+      bulb(on(lp.turnR, s), 0xff8a14, 0.42, () => lum(turn[1]), () => turn[1].ok);
+      bulb(on(lp.tail, s), 0xff1c10, 0.42, () => clamp(h.get('stop').V / 13, 0, 1.2) + 0.22 * clamp(h.get('arriere').V / 13, 0, 1.2));
     }
 
     // ------------------------------------------------------------ radiateur, ventilateur, durites
     const RE: System[] = ['refroidissement'];
     this.coreMat = plain(0x9aa7b5, 0.6, 0.4);
-    const fins = merge([box(0.028, 0.32, 0.6, 1.94, -0.07, 0), ...Array.from({ length: 15 }, (_, i) => box(0.034, 0.006, 0.6, 1.94, -0.07 - 0.15 + i * 0.0214, 0))]);
-    const tanks = merge([box(0.045, 0.34, 0.05, 1.94, -0.07, -0.325), box(0.045, 0.34, 0.05, 1.94, -0.07, 0.325)]);
+    const [rx, ry] = A([1.94, -0.07, 0]);
+    const fins = merge([box(0.028, 0.32, 0.6, rx, ry, 0), ...Array.from({ length: 15 }, (_, i) => box(0.034, 0.006, 0.6, rx, ry - 0.15 + i * 0.0214, 0))]);
+    const tanks = merge([box(0.045, 0.34, 0.05, rx, ry, -0.325), box(0.045, 0.34, 0.05, rx, ry, 0.325)]);
     add(setUV(fins, 4), this.coreMat, RE);
     add(setUV(tanks, 4), tech.plastic, RE);
     deform.add(fins, 0.3);
     deform.add(tanks, 0);
     const blades = merge([cyl(0.035, 0.03, 'x', 20), ...Array.from({ length: 7 }, (_, i) => box(0.006, 0.12, 0.045, 0, 0.09, 0).rotateY(0.5).rotateX((i * Math.PI * 2) / 7))]);
     add(setUV(blades, 4), tech.darkAlu, [...RE, 'electricite'], false, this.fan);
-    this.fan.position.set(1.885, -0.06, 0);
+    this.fan.position.set(...fanAt);
     parent.add(this.fan);
     const hose = (hot: boolean, pts: P3[]): void => {
       const c = curveOf(...pts);
@@ -172,16 +191,37 @@ export class BodyTech {
       parent.add(focus.tag(fl.mesh, RE, true));
       this.hoses.push({ flow: fl, mat, hot });
     };
-    hose(true, [[1.27, 0.02, -0.06], [1.45, 0.08, -0.16], [1.7, 0.08, -0.3], [1.9, 0.05, -0.325]]);
-    hose(false, [[1.9, -0.2, 0.325], [1.7, -0.22, 0.24], [1.5, -0.1, 0.1], [1.33, -0.09, 0.0], [1.285, -0.13, -0.03]]);
+    const hv = v.spec.layout?.hv;
+    let hotAt: P3 = [1.6, 0.09, -0.24];
+    let coldAt: P3 = [1.6, -0.25, 0.16];
+    if (own) {
+      hose(true, [[1.27, 0.02, -0.06], [1.45, 0.08, -0.16], [1.7, 0.08, -0.3], [1.9, 0.05, -0.325]]);
+      hose(false, [[1.9, -0.2, 0.325], [1.7, -0.22, 0.24], [1.5, -0.1, 0.1], [1.33, -0.09, 0.0], [1.285, -0.13, -0.03]]);
+    } else {
+      // circuit d'eau : bloc, ou batterie et moteurs électriques d'une voiture sans thermique ; long s'il vient de l'arrière
+      const [a, b]: [P3, P3] = mech.ports.coolant ? [mech.ports.coolant[0].toArray() as P3, mech.ports.coolant[1].toArray() as P3] : hv ? [[hv.at[0] + hv.size[0] / 2, hv.at[1], hv.at[2] - hv.size[2] * 0.35], [hv.at[0] + hv.size[0] / 2, hv.at[1] - 0.02, hv.at[2] + hv.size[2] * 0.35]] : [[rx - 0.6, ry, -0.2], [rx - 0.6, ry, 0.2]];
+      const fl = 0.09 - plan.reach.low;
+      const path = (p: P3, z: number, dy: number): P3[] => {
+        const far = rx - p[0] > 1.3;
+        const end: P3 = [rx - 0.03, ry + dy, Math.sign(z) * 0.325];
+        return far ? [p, [p[0] + 0.12, (p[1] + fl) / 2, p[2] * 0.5 + z * 0.5], [p[0] + 0.3, fl, z], [(p[0] + rx) / 2, fl, z], [rx - 0.35, fl + 0.04, z], [rx - 0.12, ry + dy * 0.6, end[2]], end] : [p, [p[0] + (rx - p[0]) * 0.35, (p[1] + end[1]) / 2 + 0.04, p[2] * 0.6 + end[2] * 0.4], [p[0] + (rx - p[0]) * 0.75, end[1], end[2] * 0.95], end];
+      };
+      const hot = path(a, -0.42, 0.12);
+      const cold = path(b, 0.42, -0.13);
+      hose(true, hot);
+      hose(false, cold.reverse());
+      hotAt = hot[Math.floor(hot.length / 2)];
+      coldAt = cold[Math.floor(cold.length / 2)];
+    }
 
     // ------------------------------------------------------------ étiquettes
-    const mem = (id: string): Member => v.crash.members.find((m) => m.id === id)!;
+    const mem = (id: string): Member | undefined => v.crash.members.find((m) => m.id === id);
     const crushText = (m: Member): string => {
       const c = v.crash.memberCrush(m);
       return c > 0.01 ? `${m.kind === 'axial' ? 'écrasé' : 'plié'} de ${f(c * 100)} cm` : `${m.matter.name}, ${f(m.t * 1000, 1)}\u00a0mm`;
     };
-    const at = (p: P3) => (): THREE.Vector3 => this.tmp.set(...p).add(v.crash.dispAt(this.tmp2.set(...p), this.tmp3));
+    const near = (p: P3) => (): THREE.Vector3 => this.tmp.set(...p).add(v.crash.dispAt(this.tmp2.set(...p), this.tmp3));
+    const at = (p: P3) => near(A(p));
     const T: System[] = ['carrosserie'];
     for (const [id, p] of [
       ['traverse', [2.1, -0.05, 0]],
@@ -195,24 +235,25 @@ export class BodyTech {
       ['longeronARG', [-1.7, -0.08, -0.5]],
     ] as [string, P3][]) {
       const m = mem(id);
-      labels.push({ title: m.label, tabs: T, at: at(p), value: () => crushText(m) });
+      if (m) labels.push({ title: m.label, tabs: T, at: at(p), value: () => crushText(m) });
     }
     labels.push(
       { title: 'Radiateur', tabs: RE, at: at([1.94, 0.05, -0.15]), value: () => (v.cooling.leak > 0.001 ? `⚠ percé, reste ${f(v.cooling.volume, 1)} L` : `${f(v.cooling.rejected / 1000, 1)} kW évacués`) },
       { title: 'Ventilateur', tabs: RE, at: at([1.88, -0.06, 0.12]), value: () => (v.harness.fanOmega > 5 ? `${f(v.harness.fanOmega * 9.55)} tr/min` : 'arrêté') },
-      { title: 'Durite chaude', tabs: RE, at: at([1.6, 0.09, -0.24]), value: () => `${f(v.cooling.water)} °C` },
-      { title: 'Durite froide', tabs: RE, at: at([1.6, -0.25, 0.16]), value: () => `${f(v.cooling.water - (v.cooling.rejected > 100 ? Math.min(12, v.cooling.rejected / 2500) : 0))} °C` },
-      { title: 'Bloc moteur', tabs: RE, at: v3(1.05, -0.1, 0.12), value: () => `${f(v.cooling.block)} °C` },
-      { title: 'Huile', tabs: RE, at: v3(1.05, -0.4, 0.1), value: () => `${f(v.cooling.oil)} °C · ${f(v.cooling.oilBar, 1)} bar` },
+      { title: 'Durite chaude', tabs: RE, at: near(hotAt), value: () => `${f(v.cooling.water)} °C` },
+      { title: 'Durite froide', tabs: RE, at: near(coldAt), value: () => `${f(v.cooling.water - (v.cooling.rejected > 100 ? Math.min(12, v.cooling.rejected / 2500) : 0))} °C` },
+      ...(v.thermal ? [{ title: 'Bloc moteur', tabs: RE, at: mech.ports.block, value: () => `${f(v.cooling.block)} °C` },
+      { title: 'Huile', tabs: RE, at: mech.ports.sump, value: () => `${f(v.cooling.oil)} °C · ${f(v.cooling.oilBar, 1)} bar` }] : []),
       { title: 'Boîte à fusibles', tabs: EL, at: at(FUSEBOX), value: () => `${f(h.total)} A` },
     );
     const lamp = (id: CircuitId, title: string, p: P3): void => {
       labels.push({ title, tabs: EL, at: at(p), value: () => this.circuitText(id) });
     };
-    lamp('phareG', 'Phare gauche', [1.84, 0.2, -0.7]);
-    lamp('phareD', 'Phare droit', [1.84, 0.2, 0.7]);
-    lamp('stop', 'Feux stop', [-2.28, 0.29, -0.3]);
-    lamp('clignG', 'Clignotant gauche', [-2.15, 0.29, -0.84]);
+    const spot = (id: CircuitId, title: string, p: P3): void => void labels.push({ title, tabs: EL, at: near(p), value: () => this.circuitText(id) });
+    spot('phareG', 'Phare gauche', on(lp.head, -1));
+    spot('phareD', 'Phare droit', on(lp.head, 1));
+    spot('stop', 'Feux stop', on(lp.tail, -1));
+    spot('clignG', 'Clignotant gauche', on(lp.turnR, -1));
     lamp('vitres', 'Lève-vitre', [-0.05, 0.0, 0.87]);
     lamp('essuie', 'Moteur d’essuie-glaces', [0.84, 0.36, 0.09]);
   }
@@ -345,7 +386,7 @@ export class BodyTech {
     }
     this.fan.rotation.x += Math.min(h.fanOmega, 9) * dt;
     if (sys === 'refroidissement' || sys === 'ensemble') {
-      const flow = v.cooling.volume > 0.5 ? clamp(v.rpm / 3000, 0, 2) : 0;
+      const flow = v.cooling.volume > 0.5 ? (v.thermal ? clamp(v.rpm / 3000, 0, 2) : v.engine.ignition ? 0.35 + clamp(Math.abs(v.power?.power ?? 0) / 1.5e5, 0, 1.2) : 0) : 0;
       for (const s of this.hoses) s.flow.update(flow * v.cooling.thermostat * 0.5 * dt + flow * 0.03 * dt, flow > 0.02);
       const t = clamp((v.cooling.water - 60) / 65, 0, 1);
       this.coreMat.emissive.setRGB(0.45 * t * t, 0.04, 0.1 * (1 - t));
@@ -353,16 +394,35 @@ export class BodyTech {
   }
 }
 
-function haloTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d')!;
-  const r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  r.addColorStop(0, 'rgba(255,255,255,1)');
-  r.addColorStop(0.12, 'rgba(255,255,255,.55)');
-  r.addColorStop(0.4, 'rgba(255,255,255,.12)');
-  r.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = r;
-  g.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
+/**
+ * Éblouissement autour d'une ampoule : une lumière de scène (elle suit l'exposition), très vive au centre et qui s'éteint en douceur avant le bord.
+ * `dir` : sens où la lampe éclaire (+1 vers l'avant, −1 vers l'arrière) ; de côté, elle éblouit bien moins que de face.
+ */
+function haloMaterial(color: number, dir: number): THREE.SpriteMaterial {
+  const m = new THREE.SpriteMaterial({ map: dot(), color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uExposure = EXPOSURE;
+    sh.uniforms.uDir = { value: dir };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uDir;\nvarying float vFace;')
+      .replace('vec4 mvPosition = modelViewMatrix[ 3 ];', 'vec4 mvPosition = modelViewMatrix[ 3 ];\n\tvFace = uDir * dot( normalize( - mvPosition.xyz ), normalize( modelViewMatrix[ 0 ].xyz ) );');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uExposure;\nvarying float vFace;')
+      .replace(
+        '#include <map_fragment>',
+        `float hr = length( vMapUv * 2.0 - 1.0 ), ha = max( 0.0, 1.0 - hr );
+	diffuseColor.rgb *= mix( vec3( 1.0 ), diffuseColor.rgb, smoothstep( 0.04, 0.4, hr ) ) * ( 0.11 * ha * ha * ha + 2.2 * pow( ha, 11.0 ) ) * ( 0.22 + 0.78 * smoothstep( 0.05, 0.95, vFace ) ) / uExposure;`,
+      );
+  };
+  m.customProgramCacheKey = () => 'halo';
+  return m;
+}
+let white: THREE.DataTexture | null = null;
+/** Un point blanc : il ne sert qu'à donner des coordonnées à la matière. */
+function dot(): THREE.DataTexture {
+  if (!white) {
+    white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    white.needsUpdate = true;
+  }
+  return white;
 }

@@ -68,7 +68,7 @@ class Tube {
 }
 
 /** Grandeurs envoyées par le jeu à chaque image ; elles sont lissées ici pour ne jamais claquer. */
-const KEYS = ['omega', 'load', 'engine', 'effect', 'inside', 'near', 'behind', 'starter', 'squeal', 'squealHz', 'slide', 'road', 'wind', 'flap', 'wheelHz', 'grind', 'hiss', 'horn', 'abs', 'whine', 'whineHz', 'rough'];
+const KEYS = ['omega', 'load', 'engine', 'effect', 'inside', 'near', 'behind', 'starter', 'squeal', 'squealHz', 'slide', 'road', 'wind', 'flap', 'wheelHz', 'grind', 'hiss', 'horn', 'abs', 'whine', 'whineHz', 'rough', 'knock', 'whistle', 'whistleHz', 'vent', 'blower', 'blowerHz', 'motor', 'motorHz', 'motorLoad'];
 
 class Voice extends AudioWorkletProcessor {
   constructor() {
@@ -80,9 +80,17 @@ class Voice extends AudioWorkletProcessor {
     this.offsets = [0, 540, 180, 360];
     this.ex = [];
     this.inl = [];
-    this.primary = [0, 1, 2, 3].map(() => new Tube(256));
-    this.pipe = new Tube(4096);
-    this.pipeLow = new Low(1500);
+    // jusqu'à seize cylindres ; un moteur en V a une ligne d'échappement par rangée, de longueurs un peu différentes
+    this.primary = Array.from({ length: 16 }, () => new Tube(256));
+    this.bank = [0, 0, 0, 0];
+    this.pipe = [new Tube(4096), new Tube(4096)];
+    this.pipeLow = [new Low(1500), new Low(1500)];
+    this.knockBand = [new Band(1900, 1.4), new Band(3300, 1.8)];
+    this.whistlePhase = this.blowerPhase = this.motorPhase = 0;
+    this.whistleBand = new Band(6000, 1.2);
+    this.ventBand = new Band(2100, 0.8);
+    this.blowerLow = new Low(2600);
+    this.level = 1;
     this.muffler = [new Low(1400), new Low(2600)];
     this.boom = new Band(72, 1.1);
     this.rasp = new Band(1250, 0.7);
@@ -120,6 +128,9 @@ class Voice extends AudioWorkletProcessor {
       this.ex = m.ex;
       this.inl = m.inl;
       this.offsets = m.offsets;
+      this.bank = m.bank;
+      // plus il y a de cylindres, plus leurs bouffées se recouvrent : l'oreille entend un son plus plein, pas plus fort
+      this.level = Math.sqrt(4 / Math.max(m.ex.length, 3)) * m.size;
     } else if (m.type === 'hit' && this.hits.length < 12) this.hits.push({ kind: m.kind, a: m.a, t: 0, low: new Low(m.kind === 'verre' ? 9000 : 2600), band: new Band(m.kind === 'verre' ? 6200 : 900, m.kind === 'verre' ? 1.5 : 0.8) });
   }
 
@@ -150,6 +161,12 @@ class Voice extends AudioWorkletProcessor {
     } else if (h.kind === 'verre') y = h.band.run(Math.abs(n) > 0.985 - 0.02 * Math.exp(-t * 3) ? n * 9 : n * 0.25) * Math.exp(-t * 4.5) * 1.6;
     else if (h.kind === 'pneu') y = (n * Math.exp(-t * 55) * 1.5 + h.low.run(n) * Math.exp(-t * 14) * 1.2 + Math.sin(TAU * 74 * t) * Math.exp(-t * 16)) * 1.1;
     else if (h.kind === 'porte') y = Math.sin(TAU * (95 + 60 * Math.exp(-t * 60)) * t) * Math.exp(-t * 26) + h.low.run(n) * Math.exp(-t * 60) * 0.7;
+    else if (h.kind === 'rideau') {
+      // porte sectionnelle : moteur, galets dans les rails, panneaux qui s'articulent
+      const s = Math.min(1, t * 6) * clamp((1.75 - t) * 5, 0, 1);
+      y = s * (0.22 * Math.sin(TAU * 96 * t + 0.6 * Math.sin(TAU * 11 * t)) + h.low.run(n) * 0.3 * (0.5 + 0.5 * Math.sin(TAU * 14 * t)) + h.band.run(n) * (Math.sin(TAU * 5.2 * t) > 0.8 ? 0.8 : 0.1)) + (t > 1.68 ? Math.sin(TAU * 70 * t) * Math.exp(-(t - 1.68) * 30) * 0.9 : 0);
+    } else if (h.kind === 'neon') y = (h.band.run(n) * 1.2 + Math.sin(TAU * 1150 * t) * 0.3) * Math.exp(-t * 70) + Math.sin(TAU * 100 * t) * (Math.sin(TAU * 200 * t) > 0 ? 1 : -0.4) * 0.07 * Math.exp(-t * 3.2);
+    else if (h.kind === 'pose') y = Math.sin(TAU * (48 + 36 * Math.exp(-t * 26)) * t) * Math.exp(-t * 12) * 1.1 + h.low.run(n) * Math.exp(-t * 30) * 0.6 + h.band.run(n) * Math.exp(-t * 18) * 0.25;
     else if (h.kind === 'levier') y = (Math.sin(TAU * 410 * t) * 0.35 + h.band.run(n) * 0.9) * Math.exp(-t * 85) + Math.sin(TAU * 130 * t) * Math.exp(-t * 45) * 0.5;
     else y = (n * 0.5 + Math.sin(TAU * 2300 * t)) * Math.exp(-t * 420); // relais
     return y * h.a;
@@ -164,9 +181,12 @@ class Voice extends AudioWorkletProcessor {
     const k = 1 - Math.exp(-L.length / (fs * 0.022));
     for (const q of KEYS) v[q] += (g[q] - v[q]) * k;
     const step = (v.omega * 180) / Math.PI / fs;
-    const on = this.ex.length === 4;
+    const cyl = this.ex.length;
+    const on = cyl > 0;
+    const twin = this.bank.includes(1);
     const rpm = (v.omega * 30) / Math.PI;
-    this.pipeLow.set(900 + 1500 * v.load);
+    for (const p of this.pipeLow) p.set(900 + 1500 * v.load);
+    this.whistleBand.set(v.whistleHz, 9);
     this.muffler[0].set(900 + 2300 * v.load + 0.12 * rpm);
     this.muffler[1].set(1500 + 1500 * v.load);
     const sqf = v.squealHz;
@@ -183,20 +203,31 @@ class Voice extends AudioWorkletProcessor {
       if (on && v.omega > 0.5) {
         this.deg = (this.deg + step) % 720;
         let ex = 0;
+        let ex2 = 0;
         let inl = 0;
-        for (let c = 0; c < 4; c++) {
+        for (let c = 0; c < cyl; c++) {
           const d = this.deg - this.offsets[c];
           const q = this.read(this.ex[c], d);
           // chaque tubulure a sa longueur : les bouffées n'arrivent pas tout à fait ensemble au collecteur
           // une forte bouffée se raidit en avançant dans le tube, comme une petite onde de choc : c'est ce qui donne le grain
           this.primary[c].push(0.5 * q + 0.55 * q * Math.abs(q));
-          ex += this.primary[c].at(44 + 11 * c);
+          const o = this.primary[c].at(44 + 11 * (c % 6));
+          if (this.bank[c]) ex2 += o;
+          else ex += o;
           inl += this.read(this.inl[c], d);
         }
         // ligne d'échappement : l'onde fait des allers-retours, renversée à la sortie du pot
-        const back = this.pipeLow.run(this.pipe.at(560));
-        const wave = ex - 0.52 * back;
-        this.pipe.push(wave);
+        ex *= this.level;
+        inl *= this.level;
+        let wave = ex - 0.52 * this.pipeLow[0].run(this.pipe[0].at(560));
+        this.pipe[0].push(wave);
+        if (twin) {
+          ex2 *= this.level;
+          const w2 = ex2 - 0.52 * this.pipeLow[1].run(this.pipe[1].at(631));
+          this.pipe[1].push(w2);
+          wave += w2;
+          ex += ex2;
+        }
         const hissing = n * Math.min(Math.abs(ex), 2.5);
         let m = this.muffler[1].run(this.muffler[0].run(wave + 0.12 * hissing));
         // ce qu'on entend dehors est la variation du débit
@@ -206,21 +237,52 @@ class Voice extends AudioWorkletProcessor {
         const edge = rad / (1 + 0.35 * Math.abs(rad));
         const tail = 1.15 * edge + 0.3 * this.boom.run(m) + 0.05 * m + this.rasp.run(hissing) * 0.24 * (0.3 + v.load);
         const inhale = this.airbox[0].run(inl) * 1.1 + this.airbox[1].run(inl) * 0.8 + this.airbox[2].run(inl + n * Math.abs(inl) * 0.4) * 0.8;
-        // soupapes et chaîne : seize petits chocs par cycle
-        const s = Math.floor(this.deg / 45);
+        // soupapes et chaîne : quatre petits chocs par cylindre et par cycle
+        const s = Math.floor((this.deg * cyl) / 180);
         if (s !== this.tickAt) {
           this.tickAt = s;
           this.tick = 1;
         }
         this.tick *= 0.9965;
-        const clatter = this.tickBand.run(n * this.tick * this.tick) * (0.14 + 0.00003 * rpm);
+        let clatter = this.tickBand.run(n * this.tick * this.tick) * (0.14 + 0.00003 * rpm);
+        if (v.knock > 0.01) {
+          // gazole : il s'enflamme d'un coup dans l'air brûlant, chaque cylindre claque
+          const f = Math.floor((this.deg * cyl) / 720);
+          if (f !== this.fireAt) {
+            this.fireAt = f;
+            this.fire = 0.75 + 0.35 * Math.abs(this.noise());
+          }
+          this.fire *= 0.9935;
+          const bang = n * this.fire * this.fire;
+          clatter += (this.knockBand[0].run(bang) * 1.5 + this.knockBand[1].run(bang) * 0.8) * v.knock * (0.5 + 0.7 * v.load);
+        }
         const exh = tail * (0.62 + 0.38 * v.behind);
         const front = (inhale * (0.25 + 0.75 * v.load) + clatter) * (1 - 0.55 * v.behind);
         const open = exh + 0.7 * front;
         const shut = this.cabin[1].run(this.cabin[0].run(exh + front * 1.1)) * 0.62 + 0.2 * (exh + front) + 0.2 * clatter;
         eng = (open * (1 - cab) + shut * cab) * 0.9;
+      }
+      if (v.whine > 0.002) {
         this.whinePhase = (this.whinePhase + v.whineHz / fs) % 1;
         eng += Math.sin(TAU * this.whinePhase) * v.whine * 0.05;
+      }
+      if (v.whistle > 0.003) {
+        // turbo : sifflement des aubes et souffle de l'air comprimé
+        this.whistlePhase = (this.whistlePhase + (v.whistleHz * (1 + 0.002 * n)) / fs) % 1;
+        eng += v.whistle * (0.045 * Math.sin(TAU * this.whistlePhase) + 0.16 * this.whistleBand.run(n)) * (1 - 0.35 * cab);
+      }
+      if (v.vent > 0.005) eng += v.vent * (this.ventBand.run(n) * 0.75 + 0.12 * n) * (1 - 0.4 * cab);
+      if (v.blower > 0.003) {
+        // compresseur : les lobes découpent l'air, un hurlement qui monte avec le régime
+        this.blowerPhase = (this.blowerPhase + v.blowerHz / fs) % 1;
+        const b = this.blowerPhase;
+        eng += v.blower * this.blowerLow.run((2 * b - 1) * 0.16 + 0.1 * Math.sin(TAU * 2 * b) + 0.06 * Math.sin(TAU * 3 * b)) * (1 - 0.3 * cab);
+      }
+      if (v.motor > 0.002) {
+        // moteurs électriques : le champ tournant fait chanter le stator, et l'onduleur découpe le courant plus haut
+        this.motorPhase = (this.motorPhase + v.motorHz / fs) % 1;
+        const m = this.motorPhase;
+        eng += v.motor * (0.05 * Math.sin(TAU * m) + 0.03 * Math.sin(TAU * 2 * m + 0.6) + 0.018 * Math.sin(TAU * 3 * m) * v.motorLoad + 0.009 * Math.sin(TAU * ((i * 9000) / fs + 0.3 * Math.sin(TAU * m))) * v.motorLoad);
       }
       if (v.starter > 0.01) {
         this.starterPhase = (this.starterPhase + ((v.omega / TAU) * 120) / fs) % 1;
@@ -264,7 +326,7 @@ class Voice extends AudioWorkletProcessor {
       const y = (eng * engine + f * fx) * v.near;
       L[i] = Math.tanh(y * 1.1) * 0.82;
     }
-    this.hits = this.hits.filter((h) => h.t < 1.6);
+    this.hits = this.hits.filter((h) => h.t < 1.95);
     for (let c = 1; c < out.length; c++) out[c].set(L);
     return true;
   }

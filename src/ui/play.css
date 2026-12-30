@@ -1,0 +1,22 @@
+/* General et mobile : l'essentiel à l'écran */
+#play { display:none; } body.v-jeu #play { display:block; }
+#gauge { position:fixed; right:22px; bottom:20px; width:236px; height:236px; pointer-events:none; z-index:2; }
+#drift { position:fixed; left:50%; top:66px; transform:translateX(-50%); display:grid; justify-items:center; gap:2px; pointer-events:none; z-index:2; opacity:0; transition:opacity .25s; text-shadow:0 2px 12px rgba(0,0,0,.65); font-variant-numeric:tabular-nums; }
+#drift.on { opacity:1; }
+#drift b { font-size:42px; font-weight:800; letter-spacing:-.035em; line-height:1; }
+#drift span { font-size:14.500px; font-weight:600; color:#ffd48a; }
+#drift i { display:block; width:190px; height:5px; margin-top:6px; border-radius:3px; background:rgba(255,255,255,.2); overflow:hidden; } #drift i u { display:block; height:100%; background:var(--accent); }
+#drift.lost b { color:#ff6a5e; } #drift.won b { color:#7be0a4; }
+body.v-jeu #hud, body.v-jeu #top, body.v-jeu #seebar, body.v-jeu #pip, body.v-jeu #debug, body.v-jeu #ratebtn, body.v-jeu #technote, body.v-jeu #techpanel { display:none !important; }
+body.v-jeu.tech #play, body.visite #play { display:none; }
+body.v-jeu #drivebar { top:14px; } body.v-jeu #drivebar button.go { border-color:var(--line); }
+body.v-jeu #help { z-index:4; background:rgba(12,15,20,.9); }
+body.v-jeu #minimap { bottom:20px; }
+body.v-jeu .tag span { display:none; }
+body.v-jeu #techbar { left:50%; right:auto; top:auto; bottom:22px; transform:translateX(-50%); flex-wrap:nowrap; }
+body.v-tactile.v-jeu #techbar { transform:none; bottom:12px; }
+body.v-jeu.tech #msg { top:70px; }
+.v-jeu .lab, .v-labo .jeu { display:none !important; }
+body.v-telephone #gauge { right:calc(max(12px, env(safe-area-inset-right)) + 114px); top:max(10px, env(safe-area-inset-top)); bottom:auto; width:112px; height:112px; }
+body.v-tablette #gauge { right:auto; left:50%; transform:translateX(-50%); width:190px; height:190px; bottom:12px; }
+body.v-tactile #drift { top:64px; } body.v-telephone #drift b { font-size:28px; } body.v-telephone #drift span { font-size:12.500px; } body.v-telephone #drift i { width:120px; }

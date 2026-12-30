@@ -388,7 +388,7 @@ export class Pipeline {
     blit(this.r, this.plain, to);
     this.r.setRenderTarget(null);
   }
-  private readonly plain = new Pass('uniform sampler2D uMap; void main() { o = vec4(min(texture(uMap, vUv).rgb, vec3(24.0)), 1.0); }', { uMap: { value: null } });
+  private readonly plain = new Pass('uniform sampler2D uMap; void main() { vec3 c = texture(uMap, vUv).rgb; if (!(c.r + c.g + c.b < 1e6)) c = vec3(0.0); o = vec4(min(c, vec3(24.0)), 1.0); }', { uMap: { value: null } });
 
   /** Affiche une petite image de scène (fenêtre moteur) à sa place sur l'écran. Rectangle en pixels de page, depuis le bas à gauche. */
   present(t: THREE.WebGLRenderTarget, x: number, y: number, w: number, h: number): void {
@@ -414,6 +414,8 @@ export class Pipeline {
       ${air.glsl}
       void main() {
         ivec2 p = ivec2(gl_FragCoord.xy); vec3 c = texelFetch(uMap, p, 0).rgb; float z = texelFetch(uDist, p, 0).r;
+        // un seul pixel sans valeur se répandrait en tache dans le halo des lumières vives
+        if (!(c.r + c.g + c.b < 1e6)) c = vec3(0.0);
         // l'occlusion est à demi-définition : on ne mélange que les voisins à la même distance
         ivec2 q = (p - 1) / 2, m = textureSize(uHalf, 0) - 1; vec2 f = fract((vec2(p) - 0.5) * 0.5); float a = 0.0, w = 0.0;
         for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { ivec2 k = clamp(q + ivec2(i, j), ivec2(0), m); float e = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) + 0.02;

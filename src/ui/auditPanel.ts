@@ -15,7 +15,7 @@ export class AuditPanel {
   private ok = 0;
   private count = 0;
 
-  constructor(private readonly spec: CarSpec, private readonly canvas: HTMLCanvasElement) {
+  constructor(private spec: CarSpec, private readonly canvas: HTMLCanvasElement) {
     this.el.id = 'audit';
     this.el.setAttribute('role', 'dialog');
     this.el.setAttribute('aria-label', 'Contrôle technique');
@@ -34,6 +34,18 @@ export class AuditPanel {
     track.append(this.bar);
     this.el.append(head, intro, track, this.state, this.body);
     document.body.append(this.el);
+  }
+
+  /** Autre voiture : les mesures précédentes ne valent plus. */
+  setSpec(spec: CarSpec): void {
+    this.spec = spec;
+    this.run = null;
+    this.clear();
+    this.body.replaceChildren();
+    this.groups.clear();
+    this.ok = this.count = 0;
+    this.state.textContent = '';
+    if (this.open) this.toggle(false);
   }
 
   toggle(on = !this.open): void {

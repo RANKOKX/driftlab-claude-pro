@@ -100,6 +100,51 @@ export class Skies {
     this.pmrem = new THREE.PMREMGenerator(r);
   }
 
+  /** Pièce fermée (garage) : plus de soleil, de brume ni de nuages ; toute la lumière vient du plafond, à la force `level`. */
+  private indoor: { env: THREE.Texture } | null = null;
+  private level = 1;
+  setIndoor(room: { env: THREE.Texture } | null): void {
+    if (this.indoor === room) return;
+    this.indoor = room;
+    if (room) this.sun.set(0.2, 1, 0.16).normalize();
+    else {
+      const [e, a] = HOURS[this.hour];
+      this.sun.set(Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)).normalize();
+      if (this.baked) this.gs.scene.environment = this.baked.texture;
+    }
+    this.shadow.setSun(this.sun);
+    this.dust = -1;
+    this.refresh(!room);
+    if (!room) {
+      this.clouds.whole();
+      this.bakeEnv();
+    }
+  }
+  /** Force de l'éclairage du garage (0 à 1). */
+  lampLevel(k: number): void {
+    if (!this.indoor || Math.abs(k - this.level) < 1e-4) return;
+    this.level = k;
+    this.inside();
+  }
+  private inside(): void {
+    const { gs, level: k } = this;
+    const air = this.air.uniforms;
+    EXPOSURE.value = 0.98;
+    air.uStudio.value.w = 0;
+    air.uHaze.value.set(0, 0, 0);
+    air.uMist.value.set(0, 1, 0, 0);
+    gs.sun.intensity = 1.55 * k;
+    gs.sun.color.setRGB(1, 0.965, 0.91);
+    gs.scene.environment = this.indoor!.env;
+    gs.scene.environmentIntensity = 0.75 * k;
+    gs.hemi.intensity = 0.1 * k;
+    this.dome.visible = false;
+    const u = this.shadow.uniforms;
+    u.uRim.value.set(0.16 * k, 0.17 * k, 0.19 * k, 0);
+    u.uShadeAt.value.w = 0;
+    u.uSunSize.value = 0.06;
+  }
+
   /** @param instant sans transition (chargement). */
   set(name: WeatherName, hour: Hour, instant = false): void {
     const turn = hour !== this.hour || instant;
@@ -107,8 +152,10 @@ export class Skies {
     if (turn) {
       this.hour = hour;
       const [e, a] = HOURS[hour];
-      this.sun.set(Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)).normalize();
-      this.shadow.setSun(this.sun);
+      if (!this.indoor) {
+        this.sun.set(Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)).normalize();
+        this.shadow.setSun(this.sun);
+      }
       this.dust = -1;
     }
     this.refresh(turn);
@@ -142,6 +189,7 @@ export class Skies {
 
   /** Reporte le temps qu'il fait sur toutes les lumières. */
   private refresh(force: boolean): void {
+    if (this.indoor) return this.inside();
     const { gs, night } = this;
     const w = this.weather.now;
     const dark = night && !this.studio;
@@ -211,6 +259,7 @@ export class Skies {
   }
 
   private bakeEnv(): void {
+    if (this.indoor) return;
     const old = this.baked;
     this.baked = this.pmrem.fromScene(this.env, 0.015);
     this.gs.scene.environment = this.baked.texture;
@@ -220,6 +269,7 @@ export class Skies {
   update(dt: number, cam: THREE.Camera): void {
     const w = this.weather;
     const moving = w.changing;
+    if (this.indoor) return void this.air.update(dt, cam, this.wind);
     w.update(dt);
     if (moving) this.settle = 4;
     this.wind.set(-0.82, 0, 0.57).multiplyScalar(w.now.wind);

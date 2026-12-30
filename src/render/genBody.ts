@@ -1,0 +1,484 @@
+import * as THREE from 'three';
+import { mendNormals } from './geo';
+import { BODIES, bodyOf } from '../bodies/catalog';
+import { BodyMesh, type Design, type PartId } from '../bodies/build';
+import { buildInterior } from '../bodies/interior';
+import { ShapePlan } from '../bodies/plan';
+import type { CarConfig } from '../garage/config';
+import { RIM_COLORS, type Finish } from '../garage/parts';
+import type { PanelId } from '../sim/body';
+import type { Vehicle } from '../sim/vehicle';
+import type { LampMaterials } from './bodyPanels';
+import type { Deformer } from './deform';
+import type { Materials } from './materials';
+import { keepRest, setMotif, type MotifFrame } from './motifs';
+
+type Bumper = 'bouclierAV' | 'bouclierAR';
+
+/** Dessin d'une carrosserie avec les options choisies au garage. */
+export function designOf(c: CarConfig): Design {
+  const d = (bodyOf(c.body) ?? BODIES[0]).design;
+  const out: Design = { ...d };
+  if (c.aero !== 'origine') out.spoiler = c.aero === 'aucun' ? undefined : c.aero === 'becquet' && d.rear !== 'hayon' ? 'lèvre' : c.aero;
+  if (c.led !== 'origine') {
+    out.lamp = { ...d.lamp, led: c.led };
+    out.tail = { ...d.tail, led: c.led };
+  }
+  if (c.grille !== 'origine') {
+    out.grille = { ...d.grille, fill: c.grille };
+    if (d.intake) out.intake = { ...d.intake, fill: c.grille === 'barres' || c.grille === 'lames' ? 'nid' : c.grille };
+  }
+  return out;
+}
+
+const canvas = (w: number, h: number, draw: (c: CanvasRenderingContext2D) => void): THREE.CanvasTexture => {
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  draw(cv.getContext('2d')!);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 8;
+  return t;
+};
+let grids: { nid: THREE.Texture; mesh: THREE.Texture; swirl: THREE.Texture } | null = null;
+/** Motifs de calandre (nid d'abeille, maille) et camouflage d'essai. */
+function patterns(): NonNullable<typeof grids> {
+  if (grids) return grids;
+  const nid = canvas(128, 222, (g) => {
+    g.fillStyle = '#020202';
+    g.fillRect(0, 0, 128, 222);
+    g.strokeStyle = '#4a4d52';
+    g.lineWidth = 11;
+    const R = 74;
+    for (const [cx, cy] of [[0, 0], [128, 0], [64, 111], [0, 222], [128, 222]]) {
+      g.beginPath();
+      for (let k = 0; k <= 6; k++) g.lineTo(cx + R * Math.cos((k * Math.PI) / 3 + Math.PI / 6), cy + R * Math.sin((k * Math.PI) / 3 + Math.PI / 6));
+      g.stroke();
+    }
+  });
+  nid.repeat.set(1 / 0.034, 1 / 0.059);
+  const mesh = canvas(64, 64, (g) => {
+    g.fillStyle = '#030303';
+    g.fillRect(0, 0, 64, 64);
+    g.strokeStyle = '#3c3f44';
+    g.lineWidth = 9;
+    for (const q of [-64, 0, 64]) {
+      g.beginPath();
+      g.moveTo(q, 0);
+      g.lineTo(q + 64, 64);
+      g.moveTo(q + 64, 0);
+      g.lineTo(q, 64);
+      g.stroke();
+    }
+  });
+  mesh.repeat.set(1 / 0.022, 1 / 0.022);
+  const swirl = canvas(1024, 1024, (g) => {
+    g.fillStyle = '#e9eaec';
+    g.fillRect(0, 0, 1024, 1024);
+    let s = 11;
+    const rnd = (): number => (s = (s * 16807) % 2147483647) / 2147483647;
+    g.lineWidth = 13;
+    for (let k = 0; k < 150; k++) {
+      const [x, y, r] = [rnd() * 1024, rnd() * 1024, 26 + rnd() * 62];
+      g.strokeStyle = rnd() < 0.82 ? '#0b0c0e' : '#7e858c';
+      const a0 = rnd() * 6.28;
+      for (const dx of [-1024, 0, 1024]) for (const dy of [-1024, 0, 1024]) {
+        g.beginPath();
+        for (let i = 0; i <= 60; i++) {
+          const t = i / 60;
+          const a = a0 + t * 11;
+          g.lineTo(x + dx + Math.cos(a) * r * t, y + dy + Math.sin(a) * r * t);
+        }
+        g.stroke();
+      }
+    }
+  });
+  swirl.repeat.set(0.9, 0.9);
+  return (grids = { nid, mesh, swirl });
+}
+
+/** Donne à une matière de peinture la couleur et la finition voulues ; sert aussi à repeindre en direct au garage. */
+export function dress(p: THREE.MeshPhysicalMaterial, color: string, finish: Finish, m: Materials): void {
+  const flake = m.paint.normalMap;
+  p.color.set(color);
+  p.map = null;
+  p.normalMap = finish === 'metal' || finish === 'nacre' || finish === 'candy' ? flake : null;
+  p.normalScale.set(0.18, 0.18);
+  p.roughnessMap = null;
+  p.envMapIntensity = 1.1;
+  p.clearcoat = 1;
+  p.clearcoatRoughness = 0.03;
+  p.iridescence = 0;
+  p.specularIntensity = 1;
+  const set = (metalness: number, roughness: number): void => {
+    p.metalness = metalness;
+    p.roughness = roughness;
+  };
+  if (finish === 'uni') set(0, 0.42);
+  else if (finish === 'metal') set(0.65, 0.34);
+  else if (finish === 'nacre') {
+    set(0.5, 0.36);
+    // un film mince et discret : la teinte glisse avec l'angle sans blanchir au soleil
+    p.iridescence = 0.5;
+    p.iridescenceIOR = 1.45;
+    p.iridescenceThicknessMinimum = 180;
+    p.iridescenceThicknessMaximum = 520;
+  } else if (finish === 'candy') {
+    set(0.92, 0.24);
+    p.color.offsetHSL(0, 0.12, 0);
+  } else if (finish === 'satin') {
+    set(0.42, 0.46);
+    p.clearcoat = 0.35;
+    p.clearcoatRoughness = 0.5;
+  } else if (finish === 'mat') {
+    set(0.04, 0.78);
+    p.clearcoat = 0;
+  } else if (finish === 'chrome') {
+    set(1, 0.05);
+    p.color.lerp(new THREE.Color(0xffffff), 0.45);
+    p.clearcoat = 0;
+    p.envMapIntensity = 1.35;
+  } else if (finish === 'carbone') {
+    set(0.15, 0.5);
+    p.map = m.carbon.map;
+    p.normalMap = m.carbon.normalMap;
+    p.normalScale.set(0.6, 0.6);
+    p.color.lerp(new THREE.Color(0xffffff), 0.25).multiplyScalar(1.7);
+  } else {
+    set(0, 0.62);
+    p.map = patterns().swirl;
+    p.color.set(0xffffff);
+    p.clearcoat = 0.2;
+    p.clearcoatRoughness = 0.4;
+  }
+  p.userData.base = p.color.clone();
+  p.userData.rough = p.roughness;
+  p.userData.coat = p.clearcoat;
+  p.needsUpdate = true;
+}
+
+/** Motif de la caisse, et du toit s'il n'a pas sa propre teinte (les bandes de course, elles, passent partout). */
+export function dressMotif(p: THREE.MeshPhysicalMaterial, c: CarConfig, f: MotifFrame, roof = false): void {
+  const plain = roof && !!c.roof && c.motif !== 'bandes' && c.motif !== 'centrale';
+  setMotif(p, { motif: plain ? '' : c.motif, second: c.second, size: c.motifSize, number: roof ? '' : c.number }, f);
+}
+
+/** Plaque : fond blanc, bandes bleues sans pays, texte libre. */
+export function plateTexture(text: string): THREE.CanvasTexture {
+  const t = canvas(1040, 220, (g) => {
+    g.fillStyle = '#f3f4f1';
+    g.fillRect(0, 0, 1040, 220);
+    g.fillStyle = '#123f9c';
+    g.fillRect(0, 0, 84, 220);
+    g.fillRect(956, 0, 84, 220);
+    g.strokeStyle = '#15171a';
+    g.lineWidth = 7;
+    g.strokeRect(4, 4, 1032, 212);
+    g.fillStyle = '#101114';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    let size = 168;
+    do g.font = `700 ${size}px "Arial Narrow", "Roboto Condensed", "Liberation Sans Narrow", Arial, sans-serif`;
+    while (g.measureText(text).width > 820 && (size -= 6) > 60);
+    g.fillText(text, 520, 120);
+  });
+  return t;
+}
+
+/** Couleurs que l'on peut changer sans reconstruire la voiture. */
+export interface Coats {
+  paint: THREE.MeshPhysicalMaterial;
+  roof: THREE.MeshPhysicalMaterial;
+  leather: THREE.MeshStandardMaterial;
+  accent: THREE.MeshStandardMaterial;
+  plate: THREE.MeshStandardMaterial;
+  glass: THREE.MeshPhysicalMaterial;
+}
+
+const TINT = [0.16, 0.38, 0.62, 0.86];
+
+/**
+ * Carrosserie du catalogue, assemblée en vraies pièces : portières, capot, coffre ou hayon tournent sur leur charnière, les boucliers tombent,
+ * la tôle se froisse. Même interface que la carrosserie du modèle 3D d'origine.
+ */
+export class GenBody {
+  readonly root = new THREE.Group();
+  readonly groups = new Map<PanelId | Bumper, THREE.Group>();
+  readonly meshes: THREE.Mesh[] = [];
+  readonly exterior: THREE.Mesh[] = [];
+  /** Pièces d'habitacle. */
+  readonly inside: THREE.Mesh[] = [];
+  readonly windows: Partial<Record<PanelId, THREE.Mesh>> = {};
+  readonly lens: THREE.Mesh[] = [];
+  windshield: THREE.Mesh | null = null;
+  readonly lamps: LampMaterials = { jour: [], phare: [], cligno: [] };
+  readonly brakeLamps: THREE.MeshStandardMaterial[] = [];
+  readonly coats: Coats;
+  readonly body: BodyMesh;
+  private readonly holder = new THREE.Group();
+  private crack: THREE.MeshStandardMaterial | null = null;
+  private readonly shieldMat: THREE.MeshPhysicalMaterial;
+  private readonly frame: MotifFrame;
+
+  constructor(readonly config: CarConfig, private readonly v: Vehicle, private readonly deform: Deformer | null, m: Materials) {
+    const plan = v.plan as ShapePlan;
+    const design = designOf(config);
+    const body = (this.body = new BodyMesh(design));
+    const [ox, oy] = plan.chassis(0, 0, 0);
+    this.root.add(this.holder);
+    for (const id of [...v.panels.map((p) => p.spec.id), 'bouclierAV', 'bouclierAR'] as (PanelId | Bumper)[]) {
+      const g = new THREE.Group();
+      g.matrixAutoUpdate = false;
+      this.groups.set(id, g);
+      this.holder.add(g);
+    }
+
+    const { sh, gc } = body.surface.s;
+    const centre = (id: PanelId, d: number): number => {
+      const q = v.panels.find((x) => x.spec.id === id)?.spec;
+      return q ? q.hinge[0] + q.center[0] : d;
+    };
+    this.frame = { front: plan.reach.front, rear: -plan.reach.rear, half: plan.reach.side, ground: gc + oy, belt: sh[2] + oy, door: centre('porteG', 0), hood: centre('capot', plan.reach.front - 0.8) };
+
+    // ------------------------------------------------------------ matières
+    const std = (o: THREE.MeshStandardMaterialParameters, name = ''): THREE.MeshStandardMaterial => Object.assign(new THREE.MeshStandardMaterial(o), { name });
+    const phys = (o: THREE.MeshPhysicalMaterialParameters, name = ''): THREE.MeshPhysicalMaterial => Object.assign(new THREE.MeshPhysicalMaterial(o), { name });
+    const paint = phys({ vertexColors: true }, 'Caisse-paint');
+    dress(paint, config.paint, config.finish, m);
+    dressMotif(paint, config, this.frame);
+    const roof = phys({ vertexColors: true }, 'Toit-paint');
+    dress(roof, config.roof || config.paint, config.roof && config.finish === 'camouflage' ? 'uni' : config.finish, m);
+    dressMotif(roof, config, this.frame, true);
+    const pat = patterns();
+    const glass = phys({ color: 0x10181d, roughness: 0.03, transparent: true, opacity: TINT[config.tint], envMapIntensity: 1.6, side: THREE.DoubleSide, depthWrite: false }, 'Vitre');
+    this.shieldMat = phys({ color: 0x1c2a30, roughness: 0.03, transparent: true, opacity: Math.min(TINT[config.tint], 0.3), envMapIntensity: 1.5, side: THREE.DoubleSide, depthWrite: false }, 'Pare-brise');
+    const hide = (color: string): THREE.MeshStandardMaterial => Object.assign(m.leather.clone(), { map: null, color: new THREE.Color(color), side: THREE.DoubleSide });
+    const leather = hide(config.leather);
+    const accent = hide(config.accent);
+    const plate = std({ map: plateTexture(config.plate), roughness: 0.45 }, 'Plaque');
+    glass.userData.tint = TINT[config.tint];
+    this.plateOf = config.plate;
+    this.coats = { paint, roof, leather, accent, plate, glass };
+    const lampM = <T extends THREE.Material>(make: () => T): T[] => [make(), make()];
+    const led = lampM(() => std({ color: 0xffffff, emissive: 0xf2f6ff, emissiveIntensity: 1.4, roughness: 0.3 }, 'LED'));
+    const proj = lampM(() => std({ color: 0xdfe8f0, roughness: 0.05, metalness: 0.35, emissive: 0xfff0d8, emissiveIntensity: 0 }, 'Projector'));
+    const amber = lampM(() => std({ color: 0xc98a4a, roughness: 0.3, emissive: 0xff6a08, emissiveIntensity: 0 }, 'Lamp_Amber'));
+    this.lamps.jour = led;
+    this.lamps.phare = proj;
+    this.lamps.cligno = amber;
+    const ledR = std({ color: 0xc01810, emissive: 0xff1a10, emissiveIntensity: 0.4, roughness: 0.3 }, 'LED_Red');
+    const lensR = phys({ color: 0x8a0508, roughness: 0.05, transparent: true, opacity: 0.62, clearcoat: 1, emissive: 0xff1a10, emissiveIntensity: 0.1 }, 'Lens_Red');
+    this.brakeLamps.push(ledR);
+    const plain: Record<string, THREE.Material> = {
+      black: std({ color: 0x08090b, roughness: 0.2, side: THREE.DoubleSide }, 'noir'),
+      trim: std({ color: 0x16171a, roughness: 0.78, side: THREE.DoubleSide }, 'plastique'),
+      gap: std({ color: 0x020202, roughness: 1, side: THREE.DoubleSide }, 'joint'),
+      lens: phys({ color: 0xffffff, roughness: 0.02, transparent: true, opacity: 0.16, clearcoat: 1, depthWrite: false }, 'Lens'),
+      lensR,
+      housing: std({ color: 0x2a2c30, roughness: 0.35, metalness: 0.7, side: THREE.DoubleSide }, 'boîtier'),
+      ledR,
+      nid: std({ color: 0xffffff, map: pat.nid, roughness: 0.55 }, 'nid'),
+      mesh: std({ color: 0xffffff, map: pat.mesh, roughness: 0.55 }, 'maille'),
+      chrome: std({ color: 0xdfe2e6, roughness: 0.1, metalness: 1 }, 'chrome'),
+      well: std({ color: 0x070708, roughness: 1, side: THREE.DoubleSide }, 'arch'),
+      under: std({ color: 0x060607, roughness: 1, side: THREE.DoubleSide }, 'under'),
+      mirror: std({ color: 0xcfd6dc, roughness: 0.03, metalness: 1 }, 'mirror'),
+      carbon: Object.assign(m.carbon.clone(), { name: 'carbon' }),
+      paint,
+      roof,
+      glass,
+    };
+    const back = std({ color: 0x17181c, roughness: 0.85, side: THREE.BackSide }, 'envers');
+
+    // ------------------------------------------------------------ pièces
+    const target = (part: PartId, side: number): PanelId | Bumper | null => {
+      if (part === 'porte') return side < 0 ? 'porteG' : 'porteD';
+      if (part === 'porteAR') return side < 0 ? 'porteARG' : 'porteARD';
+      return part === 'caisse' ? null : part;
+    };
+    const put = (geo: THREE.BufferGeometry, mat: THREE.Material, to: PanelId | Bumper | null, out: boolean, fold: number, o: { hood?: boolean; scratch?: boolean; gain?: number } = {}): THREE.Mesh => {
+      mendNormals(geo).translate(ox, oy, 0);
+      if (o.scratch) keepRest(geo);
+      deform?.add(geo, fold, o);
+      if (!deform && o.scratch) geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));
+      const q = new THREE.Mesh(geo, mat);
+      q.receiveShadow = true;
+      q.castShadow = out && mat !== glass && mat !== this.shieldMat && !/^Lens/.test(mat.name);
+      (to ? this.groups.get(to)! : this.holder).add(q);
+      this.meshes.push(q);
+      (out ? this.exterior : this.inside).push(q);
+      return q;
+    };
+    for (const p of body.pieces) {
+      const i = p.side < 0 ? 0 : 1;
+      const mat = p.mat === 'led' ? led[i] : p.mat === 'projector' ? proj[i] : p.mat === 'amber' ? amber[i] : (plain[p.mat] ?? plain.black);
+      const to = target(p.part, p.side);
+      const isPaint = p.mat === 'paint' || p.mat === 'roof';
+      const q = put(p.geo, mat, to, true, isPaint ? 1 : p.mat === 'glass' ? 0 : 0.55, { hood: p.part === 'capot', scratch: isPaint });
+      if (p.mat === 'glass' && (p.part === 'porte' || p.part === 'porteAR')) this.windows[to as PanelId] = q;
+      if (p.mat === 'lens') this.lens[i] = q;
+      if (isPaint) {
+        const b = new THREE.Mesh(q.geometry, back);
+        b.receiveShadow = true;
+        (to ? this.groups.get(to)! : this.holder).add(b);
+        this.exterior.push(b);
+      }
+    }
+    const ws = body.windshield;
+    const uv = ws.getAttribute('uv') as THREE.BufferAttribute;
+    let half = 0.1;
+    for (let i = 0; i < uv.count; i++) half = Math.max(half, Math.abs(uv.getX(i)));
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.5 + (0.5 * uv.getX(i)) / half, 1 - uv.getY(i));
+    this.windshield = put(ws, this.shieldMat, null, true, 0);
+    for (const q of body.plates) {
+      const g = new THREE.PlaneGeometry(0.52, 0.11, 6, 1).rotateY(q.rear ? -Math.PI / 2 : Math.PI / 2).rotateZ(q.angle).translate(q.x + (q.rear ? -0.001 : 0.001), q.y, 0);
+      put(g, plate, q.rear ? 'bouclierAR' : 'bouclierAV', true, 0.2).castShadow = false;
+    }
+
+    // ------------------------------------------------------------ habitacle
+    const cab = plan.cab;
+    const eye: [number, number, number] = [cab.eye[0] - ox, cab.eye[1] - oy, cab.eye[2]];
+    const s = body.surface.s;
+    const floor = Math.max(s.gc + 0.045, -0.3 + cab.dy - oy);
+    const trims: Record<string, THREE.Material> = {
+      cuir: leather, accent, moquette: Object.assign(m.fabric.clone(), { color: new THREE.Color(0x24262b), side: THREE.DoubleSide }), plafond: std({ color: 0x8f9298, roughness: 0.95, side: THREE.FrontSide }, 'plafond'),
+      plastique: std({ color: 0x1a1b1f, roughness: 0.7, side: THREE.DoubleSide }, 'garniture'), bac: std({ color: 0x141518, roughness: 0.95, side: THREE.DoubleSide }, 'bac'),
+    };
+    const lay = v.spec.layout;
+    const tunnel = lay?.kind === 'long' || (!!v.spec.drive && v.spec.drive.front < 1) || (!!lay?.hv && !lay.hv.floor);
+    for (const p of buildInterior({ design, surface: body.surface, eye, dash: { x: 0.7 + cab.dx - ox, top: 0.41 + cab.dy - oy, half: 0.7 * cab.k }, floor, tunnel })) {
+      const to = target(p.part, p.side);
+      const q = put(p.geo, trims[p.mat], to, p.mat === 'bac', 0.4, { gain: p.part === 'caisse' ? 1 : 1.3 });
+      q.castShadow = p.mat !== 'plafond';
+    }
+  }
+
+  /** Nouvelle couleur, nouvelle finition, nouveaux cuirs : rien n'est reconstruit. */
+  recolor(c: CarConfig, m: Materials): void {
+    const q = this.coats;
+    dress(q.paint, c.paint, c.finish, m);
+    dress(q.roof, c.roof || c.paint, c.roof && c.finish === 'camouflage' ? 'uni' : c.finish, m);
+    dressMotif(q.paint, c, this.frame);
+    dressMotif(q.roof, c, this.frame, true);
+    q.leather.color.set(c.leather);
+    q.accent.color.set(c.accent);
+    q.glass.userData.tint = TINT[c.tint];
+    q.glass.opacity = TINT[c.tint];
+    this.shieldMat.opacity = Math.min(TINT[c.tint], 0.3);
+    if (c.plate !== this.plateOf) {
+      this.plateOf = c.plate;
+      q.plate.map?.dispose();
+      q.plate.map = plateTexture(c.plate);
+    }
+    for (const x of [q.paint, q.roof]) x.needsUpdate = true;
+  }
+  private plateOf = '';
+
+  get windshieldMaterial(): THREE.Material {
+    return this.v.windshieldOk ? this.shieldMat : this.crackMaterial();
+  }
+
+  private crackMaterial(): THREE.MeshStandardMaterial {
+    return (this.crack ??= crackGlass());
+  }
+
+  private readonly m4 = new THREE.Matrix4();
+  private readonly mr = new THREE.Matrix4();
+  private readonly inv = new THREE.Matrix4();
+
+  update(): void {
+    this.deform?.update();
+    const root = this.root.parent ?? this.root;
+    const free = (id: string): { translation(): { x: number; y: number; z: number }; rotation(): { x: number; y: number; z: number; w: number } } | undefined => this.v.loose.find((l) => l.id === id)?.body;
+    const follow = (g: THREE.Group, b: NonNullable<ReturnType<typeof free>>, x: number, y: number, z: number): void => {
+      const t = b.translation();
+      const r = b.rotation();
+      root.updateWorldMatrix(true, false);
+      g.matrix.compose(new THREE.Vector3(t.x, t.y, t.z), new THREE.Quaternion(r.x, r.y, r.z, r.w), new THREE.Vector3(1, 1, 1));
+      g.matrix.premultiply(this.inv.copy(root.matrixWorld).invert()).multiply(this.mr.makeTranslation(-x, -y, -z));
+    };
+    for (const p of this.v.panels) {
+      const g = this.groups.get(p.spec.id)!;
+      const h = p.hinge;
+      const b = p.detached ? free(p.spec.id) : undefined;
+      if (b) follow(g, b, h.x, h.y, h.z);
+      else g.matrix.makeRotationAxis(p.axis, p.angle).premultiply(this.m4.makeTranslation(h.x, h.y, h.z)).multiply(this.mr.makeTranslation(-h.x, -h.y, -h.z));
+      g.matrixWorldNeedsUpdate = true;
+      const w = this.windows[p.spec.id];
+      if (w) {
+        w.position.set(0, -0.32 * p.glass, Math.sign(h.z) * 0.06 * p.glass);
+        w.userData.gone = !p.glassOk;
+      }
+    }
+    for (const [id, r] of [['bouclierAV', 'avant'], ['bouclierAR', 'arrière']] as const) {
+      const g = this.groups.get(id)!;
+      const [x, y, z] = this.v.plan.bumper[r];
+      const b = free(id);
+      const hold = this.v.bumpers[r];
+      if (b) follow(g, b, x, y, z);
+      else if (hold < 1) g.matrix.makeRotationX((1 - Math.max(hold, 0)) * 0.13).premultiply(this.m4.makeTranslation(x, y, 0.8)).multiply(this.mr.makeTranslation(-x, -y, -0.8));
+      else g.matrix.identity();
+      g.matrixWorldNeedsUpdate = true;
+    }
+    if (this.lens[0]) this.lens[0].userData.gone = !this.v.harness.beamL.ok;
+    if (this.lens[1]) this.lens[1].userData.gone = !this.v.harness.beamR.ok;
+  }
+
+  dispose(): void {
+    const mats = new Set<THREE.Material>();
+    this.root.traverse((o) => {
+      const q = o as THREE.Mesh;
+      if (!q.isMesh) return;
+      q.geometry.dispose();
+      for (const x of Array.isArray(q.material) ? q.material : [q.material]) mats.add(x);
+    });
+    mats.forEach((x) => x.dispose());
+    this.coats.plate.map?.dispose();
+  }
+}
+
+let cracks: THREE.MeshStandardMaterial | null = null;
+/** Vitre feuilletée fendue : étoile de fissures dans le film, elle reste en place. */
+export function crackGlass(): THREE.MeshStandardMaterial {
+  if (cracks) return cracks;
+  const S = 1024;
+  let seed = 7;
+  const rnd = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const map = canvas(S, S, (g) => {
+    g.fillStyle = 'rgba(150,170,180,.22)';
+    g.fillRect(0, 0, S, S);
+    for (const [cx, cy, n, R] of [[0.32, 0.4, 30, 0.75], [0.7, 0.55, 22, 0.5]] as const) {
+      const ang = Array.from({ length: n }, (_, i) => ((i + rnd() * 0.8) / n) * Math.PI * 2);
+      const pt = (a: number, r: number): [number, number] => [(cx + Math.cos(a) * r) * S, (cy + Math.sin(a) * r) * S];
+      for (const a of ang) {
+        g.beginPath();
+        g.moveTo(cx * S, cy * S);
+        const L = R * (0.45 + 0.55 * rnd());
+        let b = a;
+        for (let k = 1; k <= 14; k++) {
+          b += (rnd() - 0.5) * 0.07;
+          g.lineTo(...pt(b, (L * k) / 14));
+        }
+        g.strokeStyle = `rgba(240,248,252,${0.5 + 0.45 * rnd()})`;
+        g.lineWidth = 1 + 1.6 * rnd();
+        g.stroke();
+      }
+      for (let r = 1; r <= 9; r++)
+        for (let i = 0; i < n; i++) {
+          if (rnd() < 0.2 + r * 0.06) continue;
+          const d = 0.012 + 0.03 * r * (0.85 + 0.3 * rnd());
+          g.beginPath();
+          g.moveTo(...pt(ang[i], d));
+          g.lineTo(...pt(ang[(i + 1) % n], d * (0.93 + 0.14 * rnd())));
+          g.strokeStyle = 'rgba(235,245,250,.6)';
+          g.lineWidth = 1.2;
+          g.stroke();
+        }
+    }
+  });
+  return (cracks = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.35, metalness: 0, depthWrite: false, side: THREE.DoubleSide }));
+}
+
+export const rimName = (c: string): string => RIM_COLORS.find(([k]) => k === c)?.[1] ?? 'D’origine';

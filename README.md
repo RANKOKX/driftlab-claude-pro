@@ -12,9 +12,59 @@ npm test           # tests de formules et de géométrie (aucune partie lancée)
 npm run build      # production dans dist/
 ```
 
+## Menu de lancement et versions
+
+À l'arrivée, le jeu propose la connexion Google, puis **PC** ou **Version mobile**.
+
+| Version | Pour qui | Ce qui change |
+|---|---|---|
+| PC, **GENERAL** | jouer | compteur, score de dérapage, moteur qui démarre en accélérant, vue mécanique simplifiée ; ni pannes, ni fuites, ni essais |
+| PC, **EXPERIMENTAL FOR DEVELOPER** | tester | tout : vue technique complète, télémétrie (`G`), curseur « Voir à travers », fuites, incendie, pannes, crash-tests, contrôle technique |
+| Mobile, **téléphone** | jouer | flèches, gaz, frein, frein à main et huit boutons ; image allégée au départ |
+| Mobile, **tablette** | jouer | volant à l'écran, plus de boutons avec leur nom |
+
+La physique est la même partout. La dernière version jouée est proposée en premier ; « Changer de version » est en bas des réglages. Lien direct : `?version=general`, `labo`, `telephone` ou `tablette`.
+
+## Garage
+
+Une entrée au bord du boulevard, 60 m après le départ (ou bouton **Garage**) : la voiture entre, le rideau se ferme, l'atelier s'allume.
+
+- **Créer mon véhicule** : 80 carrosseries en 8 types (citadines, berlines et breaks, sportives, supercars, SUV, 4×4, pick-up, limousines), dessinées par le jeu, avec portières, capot, vitres et tôle qui se froisse.
+- **Énergie** : essence, diesel, hybride, électrique. 21 moteurs thermiques (du 3 cylindres au W16), 13 moteurs électriques à poser devant, derrière, à l'entrée de la boîte ou au bout du vilebrequin, 13 batteries de traction, 5 batteries de bord.
+- **Transmission** : traction, propulsion, intégrale ou hybride série ; 11 boîtes (manuelles, séquentielle, double embrayage, automatiques, variation continue) ; 5 différentiels.
+- Pneus, jantes, freins, suspension, direction, réservoir, aides, aileron, feux, calandre, cuir, vitres, plaque.
+- **Peinture** : 24 teintes ou couleur libre, 9 finitions, 28 motifs (bandes, flammes, camouflage, tigre, carbone forgé, bois, rouille, galaxie, néon…) avec deuxième couleur et taille réglable, numéro de course.
+- Chaque pièce porte ses vraies caractéristiques : la fiche de la voiture en est calculée, puis un essai est réellement conduit en arrière-plan (0 à 100, 400 mètres, freinage).
+
+Hybrides : bouton « Hybride : auto » en conduite (électrique, sport, recharge).
+
+## Sauvegarde et Google Drive
+
+Voitures créées, voiture en cours et dernier endroit sont gardés sur l'appareil. Pour les retrouver partout, il faut un identifiant Google du jeu, gratuit, à créer une fois :
+
+1. [console.cloud.google.com](https://console.cloud.google.com) : créer un projet, activer **Google Drive API**.
+2. Écran de consentement : type « Externe », puis publier l'application.
+3. Identifiants → ID client OAuth → « Application Web », origine JavaScript autorisée : l'adresse du site (par exemple `https://rankokx.github.io`).
+4. Mettre l'identifiant (il finit par `.apps.googleusercontent.com`) dans `public/google.json` :
+
+```json
+{ "clientId": "…apps.googleusercontent.com" }
+```
+
+Le jeu demande seulement le prénom et un dossier à lui (`drive.appdata`) : il ne voit aucun autre fichier du Drive.
+
+## Volant, pédales et boîte
+
+Réglages → Commandes → **Volant, pédales et boîte**, ou directement depuis le menu de lancement. On montre chaque commande une fois (butées du volant, pédales, rapports du levier en H ou palettes), le jeu l'enregistre ; ensuite on règle la rotation, la douceur, la force et les boutons.
+
+- Fonctionne avec tout volant que le navigateur voit comme une manette (Chrome et Edge conseillés).
+- **Vibrations** : par le navigateur, si le volant les propose (souvent en mode XInput).
+- **Vrai retour de force** (moteur) : par WebHID, Chrome et Edge sur ordinateur, pour les volants Logitech classiques (DFGT, G25, G27, G29…) et ceux qui suivent la norme PID. Le couple envoyé est celui de la colonne de direction simulée.
+- Sans pédale d'embrayage, l'embrayage s'occupe de lui-même.
+
 ## Vue technique
 
-Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte coupés en deux (tranches rouges), étiquettes reliées aux pièces avec leurs valeurs réelles.
+Dans la version de développement, le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte coupés en deux (tranches rouges), étiquettes reliées aux pièces avec leurs valeurs réelles.
 
 - Onglets : Ensemble, Moteur, Carburant, Électricité, Freins, Transmission, Pneus et châssis. Un clic sur une étiquette zoome sur la pièce, un second clic revient.
 - Souris : glisser pour tourner autour, molette pour zoomer. La voiture se conduit aussi dans cette vue.
@@ -49,6 +99,8 @@ La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, mont
 Qualité (auto, basse, moyenne, haute, ultra), puis chaque effet séparément : ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. En qualité auto, si l'image ralentit, le jeu allège d'abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.
 
 ## Contrôles
+
+Version de développement. En GENERAL, `K` montre les touches utiles pour jouer.
 
 | Action | Touches |
 |---|---|

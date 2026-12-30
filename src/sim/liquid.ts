@@ -74,6 +74,13 @@ export class LiquidTank {
 
   /** @param ax, az accélération apparente horizontale (m/s²) ; `g` : composante qui plaque le liquide au fond. */
   step(dt: number, ax: number, az: number, g: number): void {
+    // une onde ne doit pas sauter une maille : dans un réservoir haut et court, elle est suivie en plusieurs sous-pas
+    const wave = Math.sqrt(Math.max(this.roof, g) * this.ly) * Math.hypot(1 / this.dx, 1 / this.dz);
+    const n = Math.min(6, Math.max(1, Math.ceil((dt * wave) / 0.62)));
+    for (let i = 0; i < n; i++) this.flow(dt / n, ax, az, g);
+  }
+
+  private flow(dt: number, ax: number, az: number, g: number): void {
     const { nx, nz, h, u, w, fx, fz, out, dx, dz, ly, roof } = this;
     let mean = 0;
     for (const v of h) mean += v;

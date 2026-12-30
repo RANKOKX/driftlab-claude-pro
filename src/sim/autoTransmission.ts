@@ -1,3 +1,4 @@
+import type { GearboxKind } from '../vehicles/types';
 import { clamp, smoothstep } from './math';
 
 export interface AutoInput {
@@ -14,6 +15,14 @@ export interface AutoInput {
   shiftTime: number;
   /** Régime qu'aurait le moteur embrayé dans le rapport engagé (tr/min). */
   syncRpm?: number;
+  /** Limiteur et ralenti du moteur : les seuils de passage et le point de décollage en dépendent. */
+  limiterRpm?: number;
+  idleRpm?: number;
+  kind?: GearboxKind;
+  /** Rapports choisis par le conducteur (palettes) ; l'embrayage reste piloté. */
+  paddles?: boolean;
+  /** Moteur coupé exprès (hybride) : on garde le rapport, embrayage ouvert. */
+  coasting?: boolean;
 }
 
 export interface AutoOutput {
@@ -48,7 +57,13 @@ export class AutoTransmission {
   update(dt: number, s: AutoInput): AutoOutput {
     this.sinceShift += dt;
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
-    const out: AutoOutput = { clutchEngagement: 1, gearRequest: null, throttleCut: false, reverse: this.intent === 'R' };
+    const out: AutoOutput = { clutchEngagement: 1, gearRequest: null, throttleCut: false, reverse: this.intent === 'R' && !s.paddles };
+    const kind = s.kind ?? 'manuelle';
+    const smooth = kind === 'double' || kind === 'automatique'; // la poussée ne s'interrompt pas
+    const single = kind === 'reducteur' || kind === 'cvt';
+    // seuils donnés pour un moteur qui monte à 7 600 tr/min, ramenés au limiteur de celui-ci
+    const k = (s.limiterRpm ?? 7600) / 7600;
+    const idle = s.idleRpm ?? 850;
 
     if (!s.running) {
       this.intent = 'D';
@@ -61,6 +76,7 @@ export class AutoTransmission {
     // bascule D <-> R à l'arrêt : maintenir le frein (D→R) ou l'accélérateur (R→D)
     const still = Math.abs(s.speed) < 1.0;
     const wantsSwitch =
+      !s.paddles &&
       still &&
       (this.intent === 'D' ? s.rawBrake > 0.5 && s.rawThrottle < 0.1 : s.rawThrottle > 0.5 && s.rawBrake < 0.1);
     if (wantsSwitch) {
@@ -70,21 +86,25 @@ export class AutoTransmission {
         this.hold = 0;
       }
     } else this.hold = 0;
-    out.reverse = this.intent === 'R';
+    if (s.paddles) this.intent = s.targetGear < 0 ? 'R' : 'D';
+    out.reverse = this.intent === 'R' && !s.paddles;
 
-    const throttle = this.intent === 'R' ? s.rawBrake : s.rawThrottle;
+    const throttle = out.reverse ? s.rawBrake : s.rawThrottle;
     let wanted = s.targetGear;
 
-    if (this.intent === 'R') wanted = -1;
+    if (s.paddles) wanted = s.targetGear;
+    else if (this.intent === 'R') wanted = -1;
     else if (s.targetGear <= 0) wanted = 1;
-    else if (!s.isShifting && this.sinceShift > 0.7) {
-      const upRpm = 3200 + 3400 * throttle;
-      const downRpm = 1700 + 1100 * throttle;
+    else if (!single && !s.isShifting && this.sinceShift > (smooth ? 0.45 : 0.7)) {
+      const upRpm = (3200 + 3400 * throttle) * k;
+      const downRpm = Math.max((1700 + 1100 * throttle) * k, idle + 320 + 260 * throttle);
       const g = s.targetGear;
-      if (s.rpm > upRpm && g < s.gearCount) wanted = g + 1;
-      else if (s.rpm < downRpm && g > 1) {
-        const predicted = (s.rpm * s.ratioOf(g - 1)) / s.ratioOf(g);
-        if (predicted < upRpm - 400) wanted = g - 1;
+      // embrayage ouvert ou convertisseur qui glisse : c'est le régime de la boîte qui compte
+      const rpm = smooth && s.syncRpm !== undefined ? Math.max(s.syncRpm, s.rpm > upRpm * 1.12 ? s.rpm : 0) : s.rpm;
+      if (rpm > upRpm && g < s.gearCount) wanted = g + 1;
+      else if (rpm < downRpm && g > 1) {
+        const predicted = (rpm * s.ratioOf(g - 1)) / s.ratioOf(g);
+        if (predicted < upRpm - 400 * k) wanted = g - 1;
       }
       if (still && throttle < 0.05 && g > 1) wanted = 1;
     }
@@ -94,27 +114,37 @@ export class AutoTransmission {
       if (!(Math.abs(s.speed) > 3 && (wanted === -1 || (s.targetGear === -1 && wanted === 1)))) {
         out.gearRequest = wanted;
         this.sinceShift = 0;
-        this.shiftTimer = s.shiftTime + 0.12;
+        this.shiftTimer = smooth && s.targetGear > 0 && wanted > 0 ? 0 : single ? 0 : s.shiftTime + 0.12;
       }
     }
 
-    if (this.shiftTimer > 0 || s.isShifting) {
+    if (s.coasting) {
+      out.clutchEngagement = 0;
+      return out;
+    }
+    if (kind === 'reducteur') {
+      out.clutchEngagement = 0;
+      return out;
+    }
+    if (this.shiftTimer > 0 || (s.isShifting && !smooth)) {
       out.clutchEngagement = 0;
       out.throttleCut = true;
       return out;
     }
 
-    if (s.gear === 0) {
-      out.clutchEngagement = 1;
+    if (s.gear === 0 || kind === 'automatique' || kind === 'cvt') {
+      out.clutchEngagement = 1; // le convertisseur glisse de lui-même
     } else {
-      const byRpm = clamp((s.rpm - 1100) / 1000, 0, 1);
+      const byRpm = clamp((s.rpm - idle - 250) / Math.max(1000 * Math.min(k, 1.3), 450), 0, 1);
       const bySpeed = smoothstep(2.5, 7, Math.abs(s.speed));
       out.clutchEngagement = Math.max(byRpm, bySpeed);
+      // freinage appuyé sur un rapport long : on débraye avant que les roues n'étouffent le moteur
+      if (throttle < 0.1) out.clutchEngagement *= smoothstep(idle * 0.98, idle * 1.3, s.rpm);
       // après un changement de rapport, moteur et boîte ne tournent pas à la même vitesse
       const gap = s.syncRpm === undefined || Math.abs(s.speed) < 3 ? 0 : s.rpm - s.syncRpm;
       if (this.sinceShift < 1.2 && gap < -250 && throttle < 0.5) {
         // rétrogradage : coup d'accélérateur pour amener le moteur au régime de la boîte avant d'embrayer
-        out.clutchEngagement = 0;
+        out.clutchEngagement = smooth ? 0.35 : 0;
         out.blip = clamp(-gap / 1500, 0.15, 0.7);
       } else if (gap > 250 && throttle < 0.2) out.clutchEngagement = Math.min(out.clutchEngagement, 0.12); // pied levé ou au frein : laisser retomber le régime, sinon le volant moteur pousserait la voiture
     }

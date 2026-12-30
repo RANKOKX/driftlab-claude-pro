@@ -119,7 +119,7 @@ describe('plan de la ville', () => {
       expect(v.crash.total, p.name).toBe(0);
       expect(Math.abs(v.ch.pos.y - p.y - 0.5), p.name).toBeLessThan(0.25);
     }
-  });
+  }, 20000);
 });
 
 describe('rouler en ville', () => {

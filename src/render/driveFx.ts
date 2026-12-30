@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { Vehicle } from '../sim/vehicle';
 import { clamp, smoothstep } from '../sim/math';
-import { TIPS } from './parts/powertrainParts';
 import { SURFACES } from '../sim/surfaces';
 import { Field, type FxHost } from './fuelFx';
 
@@ -9,7 +8,12 @@ const NONE = [0, 0, 0, 0];
 const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
 
 /** Fumée de gomme, débris de pneu, gaz d'échappement, fumée et étincelles de freins, fumée d'embrayage. Lecture seule de la simulation. */
+/** Fumée noire d'un diesel (0..1) : trop de gazole pour l'air disponible. */
+const clampSoot = (v: Vehicle): number => (v.engine.fuelFlowKgs > 0 ? Math.max(0, Math.min(1, (1.55 - v.engine.lambda) / 0.45)) : 0);
+
 export class DriveFx {
+  /** Sorties d'échappement de la voiture en cours (repère châssis). */
+  tips: [number, number, number][] = [];
   readonly group = new THREE.Group();
   private readonly smoke: Field;
   private readonly bits: Field;
@@ -52,7 +56,8 @@ export class DriveFx {
       this.steamAcc = Math.min(this.steamAcc + dt * (8 + 60 * Math.min(cool.leak, 0.3)), 5);
       while (this.steamAcc >= 1) {
         this.steamAcc -= 1;
-        this.t.set(1.7 + rnd(-0.12, 0.12), 0.2, rnd(-0.32, 0.32)).applyQuaternion(v.ch.quat).add(v.ch.pos);
+        const nose = v.plan.at(1.7, 0.2, 0);
+        this.t.set(nose[0] + rnd(-0.12, 0.12), nose[1], rnd(-0.32, 0.32)).applyQuaternion(v.ch.quat).add(v.ch.pos);
         this.smoke.emit({ x: this.t.x, y: this.t.y, z: this.t.z, vx: v.ch.vel.x * 0.5 + rnd(-0.3, 0.3), vy: rnd(0.8, 1.7), vz: v.ch.vel.z * 0.5 + rnd(-0.3, 0.3), life: rnd(1.2, 2.6), s0: rnd(0.1, 0.18), s1: rnd(0.9, 1.7), c0: [0.95, 0.96, 0.98], c1: [0.9, 0.92, 0.95], a0: 0.34, drag: 1, gravity: -0.6 });
       }
     }
@@ -127,14 +132,16 @@ export class DriveFx {
     });
     // échappement : légère vapeur moteur tournant, proportionnelle au débit d'air réel
     const e = v.engine;
-    if (e.running) {
+    if (e.running && this.tips.length) {
+      // diesel qui pousse : un peu de suie, qui s'efface dès que le turbo suit
+      const soot = v.spec.engine.diesel ? clampSoot(v) : 0;
       this.exhAcc += (4 + e.airFlowKgs * 160) * dt;
       while (this.exhAcc >= 1) {
         this.exhAcc -= 1;
-        const tip = TIPS[Math.floor(Math.random() * TIPS.length)];
+        const tip = this.tips[Math.floor(Math.random() * this.tips.length)];
         const p = this.t.set(tip[0] - 0.03, tip[1], tip[2]).applyQuaternion(v.ch.quat).add(v.ch.pos);
         const out = 1.2 + e.airFlowKgs * 60;
-        this.smoke.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x - v.ch.fwd.x * out + rnd(-0.1, 0.1), vy: rnd(0.05, 0.35), vz: vel.z - v.ch.fwd.z * out + rnd(-0.1, 0.1), life: rnd(0.5, 1.1), s0: 0.07, s1: rnd(0.4, 0.75), c0: [0.72, 0.74, 0.78], c1: [0.8, 0.82, 0.85], a0: 0.1, drag: 2.2 });
+        this.smoke.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x - v.ch.fwd.x * out + rnd(-0.1, 0.1), vy: rnd(0.05, 0.35), vz: vel.z - v.ch.fwd.z * out + rnd(-0.1, 0.1), life: rnd(0.5, 1.1), s0: 0.07, s1: rnd(0.4, 0.75), c0: [0.72 - 0.6 * soot, 0.74 - 0.62 * soot, 0.78 - 0.66 * soot], c1: [0.8 - 0.45 * soot, 0.82 - 0.47 * soot, 0.85 - 0.5 * soot], a0: 0.1 + 0.3 * soot, drag: 2.2 });
       }
     }
     // embrayage qui brûle : fumée sous la cloche
@@ -143,7 +150,8 @@ export class DriveFx {
       this.clutchAcc += burn * 22 * dt;
       while (this.clutchAcc >= 1) {
         this.clutchAcc -= 1;
-        const p = this.t.set(0.78, -0.36, rnd(-0.15, 0.15)).applyQuaternion(v.ch.quat).add(v.ch.pos);
+        const L = v.spec.layout;
+        const p = this.t.set(L ? (L.kind === 'transversal' ? L.crank[0] : L.flywheel) : 0.78, L ? 0.04 - v.plan.reach.low : -0.36, rnd(-0.15, 0.15)).applyQuaternion(v.ch.quat).add(v.ch.pos);
         this.smoke.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x * 0.6 + rnd(-0.6, 0.6), vy: rnd(0.2, 0.8), vz: vel.z * 0.6 + rnd(-0.9, 0.9), life: rnd(1, 2.2), s0: 0.16, s1: 1.2, c0: [0.5, 0.48, 0.44], c1: [0.62, 0.62, 0.62], a0: 0.4, drag: 1.2 });
       }
     }

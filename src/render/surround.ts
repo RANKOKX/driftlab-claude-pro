@@ -18,7 +18,7 @@ export class Surround {
   private readonly last = new THREE.Vector3(1e9, 0, 0);
   private readonly from = new THREE.Vector3();
 
-  constructor(private readonly r: THREE.WebGLRenderer, private readonly root: THREE.Object3D) {
+  constructor(private readonly r: THREE.WebGLRenderer, private root: THREE.Object3D) {
     this.cube = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, depthBuffer: true });
     this.pmrem = new THREE.PMREMGenerator(r);
     // six caméras à angle droit, orientées comme les faces d'un cube de réflexion
@@ -36,7 +36,10 @@ export class Surround {
   private readonly rig: THREE.CubeCamera;
 
   /** Matières de la voiture qui liront ces reflets (à rappeler si la voiture change). */
-  collect(): void {
+  collect(root = this.root): void {
+    this.root = root;
+    if (this.on) this.wear(null, 1);
+    this.last.set(1e9, 0, 0);
     this.worn.length = 0;
     const seen = new Set<THREE.Material>();
     this.root.traverse((o) => {
@@ -52,6 +55,7 @@ export class Surround {
 
   /** @param usable faux en vue technique ou dans une brume épaisse : on revient au ciel seul. @param gain force de la lumière d'ambiance. */
   update(dt: number, scene: THREE.Scene, pos: THREE.Vector3, usable: boolean, gain: number): void {
+    if (this.given) return;
     const want = this.enabled && usable;
     if (!want) {
       if (this.on) this.wear(null, gain);
@@ -89,6 +93,14 @@ export class Surround {
     this.face = 0;
     this.out = this.pmrem.fromCubemap(this.cube.texture, this.out);
     this.wear(this.out.texture, gain);
+  }
+
+  private given = false;
+  /** Reflets fixés d'avance (atelier du garage) ; `null` : on revient aux photos de la rue. */
+  fix(t: THREE.Texture | null, gain: number): void {
+    this.given = t !== null;
+    this.wear(t, gain);
+    if (!t) this.last.set(1e9, 0, 0);
   }
 
   private wear(t: THREE.Texture | null, gain: number): void {

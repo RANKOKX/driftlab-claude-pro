@@ -5,8 +5,8 @@ export const ARROWS = { on: true };
 
 /** Systèmes que la vue technique sait isoler. */
 export type Tag = System | 'only';
-export type System = 'ensemble' | 'chaine' | 'moteur' | 'carburant' | 'electricite' | 'refroidissement' | 'freins' | 'transmission' | 'direction' | 'chassis' | 'carrosserie';
-export const SYSTEMS: System[] = ['ensemble', 'chaine', 'moteur', 'carburant', 'electricite', 'refroidissement', 'freins', 'transmission', 'direction', 'chassis', 'carrosserie'];
+export type System = 'ensemble' | 'chaine' | 'moteur' | 'traction' | 'carburant' | 'electricite' | 'refroidissement' | 'freins' | 'transmission' | 'direction' | 'chassis' | 'carrosserie';
+export const SYSTEMS: System[] = ['ensemble', 'chaine', 'moteur', 'traction', 'carburant', 'electricite', 'refroidissement', 'freins', 'transmission', 'direction', 'chassis', 'carrosserie'];
 
 /**
  * Mise en évidence d'un système : ses pièces gardent leur matière, toutes les autres deviennent une radiographie très discrète
@@ -39,14 +39,15 @@ export class Focus {
     if (!m.userData.dimmed) m.material = mat;
   }
 
-  apply(sys: System | null): void {
+  /** `also` : un second système laissé bien visible (la batterie de traction à côté du circuit 12 V, par exemple). */
+  apply(sys: System | null, also: System | null = null): void {
     this.current = sys;
     for (const m of this.meshes) {
       const list = m.userData.sys as Tag[];
       // la vue « chaîne » réunit tout ce qui transforme l'essence en mouvement
-      const chain = sys === 'chaine' && (list.includes('moteur') || list.includes('transmission') || list.includes('carburant'));
+      const chain = sys === 'chaine' && (list.includes('moteur') || list.includes('transmission') || list.includes('carburant') || list.includes('traction'));
       // « only » : flèches d'effort, visibles seulement dans leurs vues
-      const on = list.includes('only') ? sys !== null && list.includes(sys) : sys === null || sys === 'ensemble' || chain || list.includes(sys);
+      const on = list.includes('only') ? sys !== null && list.includes(sys) : sys === null || sys === 'ensemble' || chain || list.includes(sys) || (also !== null && list.includes(also));
       m.userData.dimmed = !on;
       if (m.userData.hide) {
         m.userData.off = !on;

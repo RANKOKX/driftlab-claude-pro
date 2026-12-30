@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import type { PanelId } from '../sim/body';
-import { BUMPER, type Vehicle } from '../sim/vehicle';
+import type { Vehicle } from '../sim/vehicle';
 import type { ModelResult } from './carModel';
 import type { Deformer } from './deform';
+import { keepRest } from './motifs';
 
 type Bumper = 'bouclierAV' | 'bouclierAR';
 type Part = 'caisse' | PanelId | Bumper | 'vitreG' | 'vitreD' | 'parebrise';
@@ -229,8 +230,10 @@ export class BodyPanels {
 
   constructor(res: ModelResult, private readonly v: Vehicle, private readonly deform: Deformer, glass: THREE.Material, private readonly root: THREE.Object3D, inside: THREE.Material, mirror: THREE.Matrix4) {
     this.glassMat = glass;
+    // le découpage est écrit dans le repère d'origine ; la caisse est ensuite avancée avec le centre de gravité de cette voiture
+    const dx = v.plan.cab.dx;
     root.updateMatrixWorld(true);
-    const inv = root.matrixWorld.clone().invert();
+    const inv = new THREE.Matrix4().makeTranslation(-dx, 0, 0).multiply(root.matrixWorld.clone().invert());
     res.root.add(this.holder);
     for (const p of v.panels) {
       const g = new THREE.Group();
@@ -285,7 +288,7 @@ export class BodyPanels {
         bin.tris.push(k);
       }
       for (const { t, tris } of bins.values()) {
-        const geo = subset(g, tris);
+        const geo = subset(g, tris).translate(dx, 0, 0);
         let material: THREE.Material = mat;
         if (sided) {
           const lm = lampOf.get(mat.name + t.side) ?? mat.clone();
@@ -296,7 +299,10 @@ export class BodyPanels {
           else if (/^Projector$/i.test(mat.name)) this.lamps.phare[t.side] = lm;
           else if (/^Lamp_Amber$/i.test(mat.name)) this.lamps.cligno[t.side] = lm;
         }
-        if (paint) mat.vertexColors = true;
+        if (paint) {
+          mat.vertexColors = true;
+          keepRest(geo);
+        }
         const mesh = new THREE.Mesh(geo, material);
         mesh.name = m.name;
         mesh.castShadow = m.castShadow;
@@ -327,7 +333,7 @@ export class BodyPanels {
       const y = tray.getAttribute('position');
       return !(y.getY(a[k]) > 0.169 && y.getY(a[k + 1]) > 0.169 && y.getY(a[k + 2]) > 0.169); // sans dessus
     }));
-    tray.translate(-1.86, 0.2, 0);
+    tray.translate(-1.86 + dx, 0.2, 0);
     const box = new THREE.Mesh(tray, inside);
     box.receiveShadow = true;
     this.holder.add(box);
@@ -399,7 +405,7 @@ export class BodyPanels {
     const uv = new Float32Array(p.count * 2);
     for (let i = 0; i < p.count; i++) {
       uv[2 * i] = (p.getZ(i) + 0.72) / 1.44;
-      uv[2 * i + 1] = (0.75 - p.getX(i)) / 0.82;
+      uv[2 * i + 1] = (0.75 + this.v.plan.cab.dx - p.getX(i)) / 0.82;
     }
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   }
@@ -436,7 +442,7 @@ export class BodyPanels {
     // boucliers : clips arrachés, ils pendent d'un côté, puis tombent et vivent leur vie sur la route
     for (const [id, r] of [['bouclierAV', 'avant'], ['bouclierAR', 'arrière']] as const) {
       const g = this.groups.get(id)!;
-      const [x, y, z] = BUMPER[r];
+      const [x, y, z] = this.v.plan.bumper[r];
       const free = this.v.loose.find((l) => l.id === id);
       const hold = this.v.bumpers[r];
       if (r === 'avant') for (const s of this.strips) s.mesh.material = free ? this.unlit : s.lit;

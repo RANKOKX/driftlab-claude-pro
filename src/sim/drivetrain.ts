@@ -1,4 +1,4 @@
-import type { ClutchSpec, DiffSpec, GearboxSpec } from '../vehicles/types';
+import type { ClutchSpec, DiffSpec, GearboxKind, GearboxSpec } from '../vehicles/types';
 import { clamp, interp, invSmoothstep, smoothstep, type Table } from './math';
 
 /** Frottement relatif de la garniture d'embrayage selon sa température (°C) : stable jusqu'à ~250 °C, puis elle glace et patine. */
@@ -67,6 +67,9 @@ export class Clutch {
 /**
  * Boîte de vitesses à 2 arbres : chaque rapport est un couple de pignons à nombres de dents entiers, le rapport est sortie/entrée.
  * Le passage d'un rapport passe par le point mort pendant le temps de synchronisation.
+ *
+ * Double embrayage et boîte automatique : le rapport suivant est déjà prêt sur l'autre arbre (ou l'autre train), et un embrayage prend le relais
+ * de l'autre sans que la poussée s'interrompe. Variation continue : le rapport glisse sans marche.
  */
 export class Gearbox {
   readonly spec: GearboxSpec;
@@ -85,9 +88,19 @@ export class Gearbox {
   forcedTimer = 0;
   private forceCount = 0;
   private forceWindow = 0;
+  readonly kind: GearboxKind;
+  /** Relais en cours d'un embrayage à l'autre : rapport suivant, temps écoulé, durée de préparation et de relais (s). */
+  private hand: { to: number; t: number; pre: number; dur: number } | null = null;
+  /** Rapport courant d'une boîte à variation continue, et sa consigne. */
+  slide = 0;
+  slideGoal = 0;
+  /** Verrouillage du convertisseur (0 = il glisse, 1 = pontage collé). */
+  lockup = 0;
 
   constructor(spec: GearboxSpec) {
     this.spec = spec;
+    this.kind = spec.kind ?? 'manuelle';
+    this.slide = this.slideGoal = spec.span?.[0] ?? 0;
     const first = spec.inputStage[1] / spec.inputStage[0];
     this.forward = spec.forwardPairs.map(([i, o]) => first * (o / i));
     this.reverseRatio = -(spec.reverse[2] / spec.reverse[0]);
@@ -100,11 +113,33 @@ export class Gearbox {
   }
 
   get isShifting(): boolean {
-    return this.pending !== null;
+    return this.pending !== null || this.hand !== null;
+  }
+
+  /** Boîte qui passe ses rapports sans couper la poussée. */
+  get powershift(): boolean {
+    return this.kind === 'double' || this.kind === 'automatique';
+  }
+  /** Pédale d'embrayage : seule la boîte manuelle en a une. */
+  get hasPedal(): boolean {
+    return this.kind === 'manuelle';
+  }
+
+  /** Part du couple déjà reprise par l'embrayage du rapport suivant (0..1), et rapport global de celui-ci (0 s'il n'y a pas de relais). */
+  get share(): number {
+    return this.hand ? clamp((this.hand.t - this.hand.pre) / this.hand.dur, 0, 1) : 0;
+  }
+  get nextTotal(): number {
+    return this.hand && this.hand.t > this.hand.pre ? this.ratioOf(this.hand.to) * this.finalRatio : 0;
+  }
+  /** Rapport préparé sur l'autre arbre pendant un relais (0 = aucun). */
+  get nextGear(): number {
+    return this.hand?.to ?? 0;
   }
 
   /** Avancement du passage en cours (0..1), 1 quand le rapport est verrouillé. */
   get shiftProgress(): number {
+    if (this.hand) return clamp(this.hand.t / (this.hand.pre + this.hand.dur), 0, 1);
     return this.pending === null ? 1 : clamp(1 - this.timer / this.duration, 0, 1);
   }
 
@@ -115,7 +150,7 @@ export class Gearbox {
   /** Rapport de boîte effectivement engagé (0 au point mort ou pendant la synchronisation). */
   get ratio(): number {
     if (this.pending !== null || this.gear === 0) return 0;
-    return this.gear > 0 ? this.forward[this.gear - 1] : this.reverseRatio;
+    return this.ratioOf(this.gear);
   }
 
   /** Rapport global boîte × pont. */
@@ -124,7 +159,8 @@ export class Gearbox {
   }
 
   ratioOf(gear: number): number {
-    if (gear === 0) return 0;
+    if (gear === 0 || this.kind === 'reducteur') return 0;
+    if (this.kind === 'cvt') return gear > 0 ? this.slide : -this.spec.span![0];
     return gear > 0 ? this.forward[gear - 1] : this.reverseRatio;
   }
 
@@ -137,11 +173,15 @@ export class Gearbox {
    */
   request(target: number, clutchEngagement: number, assisted: boolean, deltaOmega = 0): boolean {
     const t = clamp(Math.round(target), -1, this.gearCount);
-    const current = this.pending ?? this.gear;
+    const current = this.targetGear;
     if (t === current) return false;
     if (t === 0) {
       this.gear = 0;
-      this.pending = null;
+      this.pending = this.hand = null;
+      return true;
+    }
+    if (this.kind === 'reducteur' || this.kind === 'cvt') {
+      this.gear = t;
       return true;
     }
     const k = this.synchroIndex(t);
@@ -150,6 +190,13 @@ export class Gearbox {
       return false;
     }
     const dw = Math.abs(deltaOmega);
+    if (this.powershift && this.gear > 0 && t > 0) {
+      if (this.hand) return false;
+      // deux arbres : pairs et impairs. Passer de 5 à 3 oblige l'arbre à lâcher un rapport avant d'en prendre un autre
+      const same = this.kind === 'double' && (t - this.gear) % 2 === 0;
+      this.hand = { to: t, t: 0, pre: same ? 0.16 : this.kind === 'double' ? 0.03 : 0.07, dur: this.spec.shiftTime };
+      return true;
+    }
     if (!assisted && clutchEngagement > 0.3) {
       this.grindTimer = 0.35;
       this.synchro[k] = Math.max(0, this.synchro[k] - 0.03 - 0.0002 * dw);
@@ -175,8 +222,10 @@ export class Gearbox {
 
   reset(): void {
     this.gear = 0;
-    this.pending = null;
+    this.pending = this.hand = null;
     this.timer = 0;
+    this.lockup = 0;
+    this.slide = this.slideGoal = this.spec.span?.[0] ?? 0;
     this.synchro.fill(1);
     this.grindTimer = this.brokenTimer = this.forcedTimer = 0;
     this.forceCount = this.forceWindow = 0;
@@ -187,6 +236,18 @@ export class Gearbox {
     this.brokenTimer = Math.max(0, this.brokenTimer - dt);
     this.forcedTimer = Math.max(0, this.forcedTimer - dt);
     this.forceWindow = Math.max(0, this.forceWindow - dt);
+    if (this.hand) {
+      this.hand.t += dt;
+      if (this.hand.t >= this.hand.pre + this.hand.dur) {
+        this.gear = this.hand.to;
+        this.hand = null;
+      }
+    }
+    if (this.kind === 'cvt') {
+      // la courroie ne peut changer de diamètre d'enroulement qu'à une certaine vitesse
+      const r = clamp(this.slideGoal, this.spec.span![1], this.spec.span![0]);
+      this.slide *= Math.exp(clamp(Math.log(r / this.slide), -0.9 * dt, 1.3 * dt));
+    }
     if (this.pending !== null) {
       this.timer -= dt;
       if (this.timer <= 0) {
@@ -197,7 +258,7 @@ export class Gearbox {
   }
 
   get targetGear(): number {
-    return this.pending ?? this.gear;
+    return this.pending ?? this.hand?.to ?? this.gear;
   }
 }
 

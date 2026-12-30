@@ -251,7 +251,7 @@ export function buildGearboxCut(spec: GearboxSpec, gx: number[], Cd: number): Ge
   ]);
   const cut = merge([slab(x1, x0, yT - t / 2, yT + t / 2), slab(x1, x0, yB - t / 2, yB + t / 2), ...[x0, x1].flatMap((x) => [slab(x - t / 2, x + t / 2, 0.035, yT), slab(x - t / 2, x + t / 2, -Cd + 0.03, -0.03), slab(x - t / 2, x + t / 2, yB, -Cd - 0.03)]), slab(x1 - 0.16, x1, 0.052, 0.06), slab(x1 - 0.16, x1, -0.06, -0.052)]);
   const dx = gx[0] - gx[1];
-  const sleeveX = [0, 2, 4].map((k) => gx[k] - dx / 2);
+  const sleeveX = gx.filter((_, k) => k % 2 === 0).map((x) => x - dx / 2);
   const sleeve = merge([gearX(36, 0.00245, 0.02, 0.0395), cyl(0.0485, 0.006, 'x', 36)]);
   const fork = merge([box(0.006, 0.055, 0.012, 0, 0.074, 0), cyl(0.006, 0.05, 'x', 10).translate(0, 0.1, 0)]);
   const m = 0.003;
@@ -300,8 +300,7 @@ function bevelGear(teeth: number, h0: number, h1: number, bore: number): THREE.B
 }
 
 /** Intérieur du différentiel : couronne à rayons, cage ouverte, axe des satellites, satellites (axe Y) et planétaires (axe Z) coniques. */
-export function buildDiffGears(finalDrive: [number, number]): { ring: THREE.BufferGeometry; cage: THREE.BufferGeometry; spider: THREE.BufferGeometry; side: THREE.BufferGeometry } {
-  const m = 0.0044;
+export function buildDiffGears(finalDrive: [number, number], m = 0.0044): { ring: THREE.BufferGeometry; cage: THREE.BufferGeometry; spider: THREE.BufferGeometry; side: THREE.BufferGeometry } {
   const rr = (finalDrive[1] * m) / 2;
   const ring = [gearGeometry(finalDrive[1], m, 0.022, rr - 0.018)];
   for (let k = 0; k < 6; k++) ring.push(box(0.045, 0.011, 0.007, 0.076, 0, -0.012).rotateZ(((k + 0.5) * TAU) / 6));

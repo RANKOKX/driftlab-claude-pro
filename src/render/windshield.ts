@@ -5,14 +5,40 @@ import { LATE, VIEW } from './hdr';
 import type { SeeThrough } from './seeThrough';
 import { BEADS, WET, WET_READ } from './wet';
 
-/** Repère posé sur le pare-brise : origine en bas au milieu, u vers le haut de la pente, z vers la droite, h perpendiculaire au verre. */
-const O = new THREE.Vector3(0.733, 0.435, 0);
-const U = new THREE.Vector3(-0.9087, 0.4174, 0);
-const N = new THREE.Vector3(0.4174, 0.9087, 0);
-/** Balais opposés : pivots dans les coins bas, qui se rejoignent au milieu quand ils sont au repos. Rayons balayés et angles (rad). */
-const PIVOT = { u: 0.235, z: 0.555 };
-const [R0, R1] = [0.075, 0.565];
+/** Débattement des balais (rad), de la position de repos, presque couchés, à la verticale. */
 const [A0, A1] = [-0.36, 1.56];
+
+/**
+ * Repère posé sur un pare-brise : origine en bas au milieu, u vers le haut de la pente, z vers la droite, h perpendiculaire au verre ;
+ * pivots des deux balais opposés, qui se rejoignent au milieu quand ils sont au repos, et rayons balayés.
+ */
+interface Pane {
+  O: THREE.Vector3;
+  U: THREE.Vector3;
+  N: THREE.Vector3;
+  u: number;
+  z: number;
+  R0: number;
+  R1: number;
+}
+/** Relevé sur le verre lui-même : pente au milieu, largeur en bas, place pour les balais. */
+function paneOf(pts: THREE.Vector3[]): Pane {
+  const wide = Math.max(...pts.map((p) => Math.abs(p.z)));
+  const mid = pts.filter((p) => Math.abs(p.z) < 0.16 * wide);
+  const low = mid.reduce((a, p) => (p.y < a.y ? p : a));
+  const high = mid.reduce((a, p) => (p.y > a.y ? p : a));
+  const O = new THREE.Vector3(low.x, low.y, 0);
+  const H = Math.hypot(high.x - low.x, high.y - low.y);
+  const U = new THREE.Vector3((high.x - low.x) / H, (high.y - low.y) / H, 0);
+  const N = new THREE.Vector3(U.y, -U.x, 0);
+  // demi-largeur à 8 cm du bas ; le bord du verre y remonte vers les montants
+  const at = (p: THREE.Vector3): number => p.clone().sub(O).dot(U);
+  const base = Math.max(...pts.filter((p) => at(p) < 0.2 * H + 0.05).map((p) => Math.abs(p.z)), 0.4);
+  const z = Math.min(0.77 * base, 0.62);
+  const edge = Math.min(...pts.filter((p) => Math.abs(Math.abs(p.z) - z) < 0.1 * wide).map(at), 0.3);
+  const u = Math.max(edge, 0) + 0.035;
+  return { O, U, N, u, z, R0: 0.075, R1: Math.max(0.3, Math.min(z * 1.02, H - u - 0.03)) };
+}
 
 /** Surface du verre : h(u, z), polynôme ajusté sur les sommets du modèle. */
 class Curve {
@@ -62,6 +88,7 @@ interface Arm {
  */
 export class Windshield {
   private readonly arms: Arm[] = [];
+  private readonly pane: Pane;
   private readonly curve = new Curve();
   private readonly films: THREE.Mesh[] = [];
   private readonly u;
@@ -71,7 +98,8 @@ export class Windshield {
   private age = 0;
   private drawn = -1;
 
-  constructor(glass: THREE.Mesh, windows: THREE.Mesh[], old: THREE.Object3D[], root: THREE.Object3D, see: SeeThrough, air: Air, rubber: THREE.Material, adopt: (m: THREE.Mesh) => void) {
+  /** @param shift voiture d'origine : avancée de sa caisse (m), ses cotes sont connues ; `null` : cotes relevées sur le verre. */
+  constructor(glass: THREE.Mesh, windows: THREE.Mesh[], old: THREE.Object3D[], root: THREE.Object3D, see: SeeThrough, air: Air, rubber: THREE.Material, adopt: (m: THREE.Mesh) => void, shift: number | null = 0) {
     for (const o of old) o.visible = false;
     root.updateMatrixWorld(true);
     const inv = root.matrixWorld.clone().invert();
@@ -79,14 +107,15 @@ export class Windshield {
     const p = glass.geometry.getAttribute('position');
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i < p.count; i++) {
-      const v = new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(local).sub(O);
-      pts.push(new THREE.Vector3(v.dot(U), v.dot(N), v.z));
+      pts.push(new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(local));
     }
-    this.curve.fit(pts);
+    const { O, U, N, u: pu, z: pz, R0, R1 } = (this.pane = shift === null ? paneOf(pts) : { O: new THREE.Vector3(0.733 + shift, 0.435, 0), U: new THREE.Vector3(-0.9087, 0.4174, 0), N: new THREE.Vector3(0.4174, 0.9087, 0), u: 0.235, z: 0.555, R0: 0.075, R1: 0.565 });
+    this.curve.fit(pts.map((q) => q.clone().sub(O)).map((v) => new THREE.Vector3(v.dot(U), v.dot(N), v.z)));
     this.u = {
       ...air.uniforms, ...WET, ...VIEW, uToWorld: air.pipeline.toWorld, uSkyMap: { value: null as THREE.Texture | null }, uSunDir: { value: new THREE.Vector3() },
       /** Angle de la manivelle, vitesse (rad/s), secondes depuis l'arrêt, secondes depuis le début de la pluie. */
       uWipe: { value: new THREE.Vector4(0, 4, 60, 0) }, uSlide: { value: 0 }, uFlow: { value: 0 }, uCarUp: { value: new THREE.Vector3(0, 1, 0) },
+      uPane: { value: new THREE.Vector4(O.x, O.y, U.x, U.y) }, uPivot: { value: new THREE.Vector4(pu, pz, R0, R1) },
     };
     const film = (mesh: THREE.Mesh, wiped: boolean, M: THREE.Matrix4): void => {
       const m = new THREE.ShaderMaterial({
@@ -103,14 +132,14 @@ export class Windshield {
           uniform mat4 uLocal; varying vec3 vL; varying vec3 vP; varying vec3 vNl;
           void main() { vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); vL = (uLocal * vec4(position, 1.0)).xyz; vNl = mat3(uLocal) * normal; vP = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * mvPosition; ${'\n'}#include <clipping_planes_vertex>${'\n'} }`,
         fragmentShader: /* glsl */ `#include <clipping_planes_pars_fragment>
-          uniform sampler2D uScene; uniform highp sampler2D uDist; uniform vec2 uSize; uniform vec4 uRay, uWipe; uniform mat4 uToWorld; uniform float uSlide, uFlow; varying vec3 vL; varying vec3 vP; varying vec3 vNl;
+          uniform sampler2D uScene; uniform highp sampler2D uDist; uniform vec2 uSize; uniform vec4 uRay, uWipe, uPane, uPivot; uniform mat4 uToWorld; uniform float uSlide, uFlow; varying vec3 vL; varying vec3 vP; varying vec3 vNl;
           ${AIR_READ}
           ${WET_READ}
           ${BEADS}
           /** Secondes depuis que le balai est passé à cet endroit. */
           float since(vec2 p, float side) {
-            vec2 d = vec2(${PIVOT.z.toFixed(3)} - p.y * side, p.x - ${PIVOT.u.toFixed(3)}); float r = length(d), s = (atan(d.y, d.x) - (${A0.toFixed(3)})) / ${(A1 - A0).toFixed(3)};
-            if (r < ${R0.toFixed(3)} || r > ${R1.toFixed(3)} || s < 0.0 || s > 1.0) return 1e4;
+            vec2 d = vec2(uPivot.y - p.y * side, p.x - uPivot.x); float r = length(d), s = (atan(d.y, d.x) - (${A0.toFixed(3)})) / ${(A1 - A0).toFixed(3)};
+            if (r < uPivot.z || r > uPivot.w || s < 0.0 || s > 1.0) return 1e4;
             float a = acos(1.0 - 2.0 * s), t = uWipe.x, last = t >= 6.28318 - a ? t - 6.28318 + a : t >= a ? t - a : t + a; return last / uWipe.y + uWipe.z;
           }
           /** Gouttes qui coulent dans des couloirs, avec leur traînée. */
@@ -124,7 +153,7 @@ export class Windshield {
           void main() {
             #include <clipping_planes_fragment>
             #ifdef WIPED
-              vec3 q = vL - vec3(${O.x}, ${O.y}, 0.0); vec2 p = vec2(dot(q, vec3(${U.x}, ${U.y}, 0.0)), vL.z); float age = min(uWipe.w, min(since(p, 1.0), since(p, -1.0)));
+              vec3 q = vL - vec3(uPane.xy, 0.0); vec2 p = vec2(dot(q, vec3(uPane.zw, 0.0)), vL.z); float age = min(uWipe.w, min(since(p, 1.0), since(p, -1.0)));
             #else
               vec3 a = abs(vNl); vec2 p = a.z > a.x ? vec2(vL.y, vL.x) : vec2(vL.y, vL.z); float age = uWipe.w;
             #endif
@@ -173,8 +202,8 @@ export class Windshield {
       };
       bar(R0, R1, 0.004, 0.004, 0.001, 0.012, 22); // lame de gomme
       bar(R0 + 0.01, R1 - 0.01, 0.011, 0.009, 0.012, 0.019, 22); // monture
-      bar(-0.02, 0.31, 0.022, 0.012, 0.03, 0.04, 10, -0.016, 0); // bras
-      bar(0.29, 0.345, 0.018, 0.016, 0.014, 0.036, 2); // attache
+      bar(-0.02, 0.55 * R1, 0.022, 0.012, 0.03, 0.04, 10, -0.016, 0); // bras
+      bar(0.51 * R1, 0.61 * R1, 0.018, 0.016, 0.014, 0.036, 2); // attache
       bar(-0.03, 0.028, 0.034, 0.034, 0.004, 0.046, 2, -0.016); // pied
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(v.length), 3).setUsage(THREE.DynamicDrawUsage));
@@ -196,13 +225,14 @@ export class Windshield {
     this.drawn = crank;
     const a = A0 + (A1 - A0) * (0.5 - 0.5 * Math.cos(crank));
     const [c, s] = [Math.cos(a), Math.sin(a)];
+    const { O, U, N, u: pu, z: pz } = this.pane;
     for (const { side, flat, geo } of this.arms) {
       const p = geo.getAttribute('position') as THREE.BufferAttribute;
       const out = p.array as Float32Array;
       for (let i = 0; i < flat.length; i += 3) {
         const [r, w, h] = [flat[i], flat[i + 1], flat[i + 2]];
-        const u = PIVOT.u + r * s + w * c;
-        const z = side * (PIVOT.z - r * c + w * s);
+        const u = pu + r * s + w * c;
+        const z = side * (pz - r * c + w * s);
         const y = this.curve.at(Math.max(u, 0), z) + h + 0.002;
         out[i] = O.x + U.x * u + N.x * y;
         out[i + 1] = O.y + U.y * u + N.y * y;
@@ -211,6 +241,12 @@ export class Windshield {
       p.needsUpdate = true;
       geo.computeVertexNormals();
     }
+  }
+
+  dispose(): void {
+    for (const f of this.films) (f.material as THREE.Material).dispose();
+    for (const a of this.arms) a.geo.dispose();
+    this.group.removeFromParent();
   }
 
   /** @param on vitres visibles (ni vue technique, ni carrosserie coupée). @param cover 0 sous un abri. @param body carrosserie montée. */

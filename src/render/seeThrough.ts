@@ -1,8 +1,5 @@
 import * as THREE from 'three';
 
-const FRONT = 2.42;
-const REAR = -2.55;
-
 /**
  * « Voir à travers » : un plan traverse la voiture de l'avant vers l'arrière. Derrière lui, la vraie carrosserie ; devant lui, sa radiographie et la
  * mécanique au travail. Ce sont les mêmes pièces dans les deux cas : 0 = voiture fermée, 1 = vue technique.
@@ -17,9 +14,13 @@ export class SeeThrough {
   private readonly s = new THREE.Plane();
   private readonly pairs: { mesh: THREE.Mesh; ghost: THREE.Mesh }[] = [];
 
+  /** @param reach encombrement de la voiture : la coupe part devant le pare-chocs et finit derrière la malle. */
+  constructor(private readonly reach: { front: number; rear: number }) {}
+
   /** Abscisse du plan de coupe (repère châssis, m). */
   get x(): number {
-    return FRONT + (REAR - FRONT) * this.value;
+    const { front, rear } = this.reach;
+    return front - (rear + 0.13 + front) * this.value;
   }
 
   get open(): boolean {

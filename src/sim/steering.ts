@@ -99,6 +99,8 @@ export interface SteeringInputs {
   speed: number;
   /** Tension disponible pour l'assistance (V). */
   volts: number;
+  /** Vrai volant : le volant du jeu suit celui du joueur sans retard. */
+  direct?: boolean;
 }
 
 /**
@@ -160,10 +162,11 @@ export class Steering {
     const dry = s.rackFriction + l.scrub * Math.abs(kL) + r.scrub * Math.abs(kR);
     const powered = clamp((inp.volts - 8) / 3, 0, 1);
     const gain = (s.assistGain / (1 + Math.abs(inp.speed) / s.assistFade)) * powered;
-    const maxRate = 17; // rad/s : un conducteur ne tourne pas le volant plus vite
+    const maxRate = inp.direct ? 40 : 17; // rad/s : un conducteur ne tourne pas le volant plus vite
+    const follow = inp.direct ? 45 : 14;
     let hand = 0;
     for (let i = 0; i < SUB; i++) {
-      const want = clamp(14 * (inp.target - this.wheel), -maxRate, maxRate);
+      const want = clamp(follow * (inp.target - this.wheel), -maxRate, maxRate);
       hand = clamp(1.6 * (want - this.wheelRate), -inp.hands, inp.hands);
       const twist = this.wheel - this.rack / rp;
       const Tc = s.torsionBar * twist + s.columnDamping * (this.wheelRate - this.rackRate / rp);

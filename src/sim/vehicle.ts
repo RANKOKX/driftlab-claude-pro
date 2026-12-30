@@ -2,7 +2,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Quaternion, Vector3 } from 'three';
 import type { CarSpec } from '../vehicles/types';
 import { AutoTransmission } from './autoTransmission';
-import { CrashBody, type PanelId, type WheelContact } from './body';
+import { CrashBody, isDoor, type PanelId, type WheelContact } from './body';
+import { ORIGINAL_PLAN, type BodyPlan } from './bodyPlan';
 import { BrakeSystem } from './brakes';
 import { Cooling } from './cooling';
 import { DamageState } from './damage';
@@ -10,11 +11,13 @@ import { ElectricalSystem } from './electrical';
 import { Flotation } from './flotation';
 import { FuelSystem, type FuelEvent } from './fuel';
 import { Corner, type Accumulator, type ChassisState } from './corner';
-import { Clutch, ElasticDriveline, Gearbox } from './drivetrain';
+import { Clutch, Gearbox } from './drivetrain';
 import { Engine } from './engine';
 import { Harness } from './harness';
-import { HingedPanel, PANELS } from './panels';
-import { GRAVITY, RAD_TO_RPM, TAU, clamp, smoothstep, wrap } from './math';
+import { HingedPanel } from './panels';
+import { GRAVITY, RAD_TO_RPM, RPM_TO_RAD, TAU, clamp, interp, smoothstep, wrap } from './math';
+import { PowerManager } from './powerManager';
+import { AxleDrive, solveMech, type AxleOutput } from './powertrain';
 import { Steering } from './steering';
 import { TireState } from './tireState';
 import type { PhysicsWorld, Prop } from './world';
@@ -45,13 +48,12 @@ export interface DriveInputs {
   horn?: boolean;
   /** Couple maximal des mains sur le volant (N·m) ; absent : ferme quand on braque, léger quand on lâche les touches. */
   hands?: number;
+  /** Vrai volant branché : son angle (rad, + = gauche). Il commande directement la colonne, sans aide au braquage. */
+  wheel?: number;
 }
 
 /** Pièces qui peuvent quitter la voiture. */
 export type LooseId = PanelId | 'bouclierAV' | 'bouclierAR' | 'roue0' | 'roue1' | 'roue2' | 'roue3';
-
-/** Origine des boucliers arrachés (repère châssis). */
-export const BUMPER = { avant: [1.86, 0.02, 0], 'arrière': [-2.08, 0.04, 0] } as const;
 
 export class Vehicle {
   readonly spec: CarSpec;
@@ -67,11 +69,21 @@ export class Vehicle {
   readonly electrical: ElectricalSystem;
   readonly damage = new DamageState();
   /** Tôle et structure déformables, portières, faisceau électrique, refroidissement, arbres élastiques. */
-  readonly crash = new CrashBody();
-  readonly panels = PANELS.map((p) => new HingedPanel(p));
+  readonly plan: BodyPlan;
+  readonly crash: CrashBody;
+  readonly panels: HingedPanel[];
   readonly harness = new Harness();
   readonly cooling = new Cooling();
-  readonly shafts = new ElasticDriveline();
+  /** Ponts moteurs : couronne, différentiel et demi-arbres élastiques ; `null` si l'essieu n'est pas moteur. */
+  readonly axleF: AxleDrive | null;
+  readonly axleR: AxleDrive | null;
+  /** Machine électrique, batterie haute tension et calculateur (hybride ou électrique). */
+  readonly power: PowerManager | null;
+  /** La voiture a-t-elle un moteur thermique ? */
+  readonly thermal: boolean;
+  /** Part du couple mécanique envoyée à l'avant (0 = propulsion), nulle si aucun arbre ne relie le moteur aux roues. */
+  readonly split: number;
+  private readonly match: number;
   /** Pièces arrachées, devenues des corps libres. */
   readonly loose: { id: LooseId; body: RAPIER.RigidBody }[] = [];
   /** Direction : du volant aux deux roues avant. */
@@ -96,6 +108,13 @@ export class Vehicle {
   readonly sprungMass: number;
 
   assisted = true; // boîte et embrayage automatiques
+  /** Boîte manuelle, mais sans pédale d'embrayage : le conducteur choisit les rapports, l'embrayage suit tout seul. */
+  autoClutch = false;
+  /** Garée dans l'atelier : point mort, embrayage ouvert, moteurs de roues au repos ; l'accélérateur ne fait que monter le régime. */
+  parked = false;
+  /** Puissance reçue de la borne de recharge (W), et consommation électrique moyenne (Wh/km). */
+  charging = 0;
+  whPerKm = 180;
   steerAssist = true;
 
   readonly ch: ChassisState = {
@@ -127,6 +146,7 @@ export class Vehicle {
   inputAngle = 0;
   propAngle = 0;
   carrierAngle = 0;
+  frontCarrierAngle = 0;
   readonly gearAngles: number[];
   spiderAngle = 0;
   inputOmega = 0;
@@ -134,6 +154,24 @@ export class Vehicle {
   /** Couples délivrés à chaque roue arrière par le pont (N·m) et température d'huile du pont (°C). */
   driveL = 0;
   driveR = 0;
+  /** Couples délivrés aux roues avant, transfert de l'accouplement central vers l'avant, couple du second embrayage (N·m). */
+  driveFL = 0;
+  driveFR = 0;
+  centerTorque = 0;
+  secondClutch = 0;
+  /** Antipatinage : part du couple gardée sur chaque pont (1 = tout). */
+  keepF = 1;
+  keepR = 1;
+  /** Récupération permise au freinage sur chaque pont : elle s'efface dès que les roues glissent. */
+  private safeF = 1;
+  private safeR = 1;
+  /** Température de l'huile du convertisseur (°C). */
+  fluidC = 60;
+  private yawWant = 0;
+  /** Correcteur de trajectoire : pression ajoutée par roue (Pa), part laissée au conducteur, voyant. */
+  readonly escExtra = [0, 0, 0, 0];
+  private readonly escEase = [1, 1, 1, 1];
+  escActive = 0;
   diffTempC = 20;
   /** Puissances moyennes (W, même filtre que le bilan du moteur) : entrée d'embrayage et roues. */
   clutchPower = 0;
@@ -163,6 +201,9 @@ export class Vehicle {
   constructor(spec: CarSpec, physics: PhysicsWorld) {
     this.spec = spec;
     this.physics = physics;
+    this.plan = spec.plan ?? ORIGINAL_PLAN;
+    this.crash = new CrashBody(this.plan);
+    this.panels = this.plan.panels.map((p) => new HingedPanel(p));
     const unsprung = 2 * (spec.front.tire.unsprungMass + spec.rear.tire.unsprungMass);
     this.sprungMass = spec.mass - unsprung;
     this.unsprung = unsprung;
@@ -198,8 +239,21 @@ export class Vehicle {
     this.engine = new Engine(spec.engine);
     this.clutch = new Clutch(spec.clutch);
     this.gearbox = new Gearbox(spec.gearbox);
+    this.thermal = spec.thermal !== false;
+    this.power = spec.electric ? new PowerManager(spec.electric, this.thermal) : null;
+    const mech = this.thermal && !spec.electric?.series;
+    this.split = mech ? (spec.drive?.front ?? 0) : 0;
+    const has = (p: 'avant' | 'arriere'): boolean => !!this.power?.unit(p);
+    this.axleF = (mech && this.split > 0) || has('avant') ? new AxleDrive(this.split > 0 && this.split < 1 ? { ...spec.diff, type: 'open' } : this.split === 1 ? spec.diff : { ...spec.diff, type: 'open' }, spec.diff.shaft) : null;
+    this.axleR = (mech && this.split < 1) || has('arriere') ? new AxleDrive(mech && this.split < 1 ? spec.diff : { ...spec.diff, type: 'open' }, spec.diff.shaft) : null;
+    this.match = spec.front.tire.radius / spec.rear.tire.radius;
     this.gearAngles = new Array(this.gearbox.gearCount).fill(0);
     this.brakes = new BrakeSystem(spec.brakeSystem, spec.front.brake, spec.rear.brake);
+    const full = this.brakes.masterPressure(spec.brakeSystem.maxPedalForce, 0.8) * 2;
+    const onFront = 2 * this.brakes.frictionTorque(0, full * spec.brakeSystem.biasFront, 200);
+    const onRear = 2 * this.brakes.frictionTorque(2, full * (1 - spec.brakeSystem.biasFront), 200);
+    this.brakeFull = onFront + onRear;
+    this.brakeShare = onFront / this.brakeFull;
     this.fuel = new FuelSystem(spec.fuel);
     this.electrical = new ElectricalSystem(spec.electrical);
     this.wheelBox = this.corners.map((c) => ({ hub: c.hub, axle: new Vector3(), fwd: new Vector3(), radius: c.axle.tire.radius, width: c.axle.tire.width }));
@@ -230,9 +284,21 @@ export class Vehicle {
     const x0 = spec.hull.front - 0.72;
     const x1 = -spec.hull.rear + 0.62;
     hull((x0 - x1) / 2, 0.2, hw - 0.42, (x0 + x1) / 2, -0.06, 0);
-    hull(0.6, 0.2, hw - 0.5, -0.42, 0.36, 0);
+    if (!spec.plan) hull(0.6, 0.2, hw - 0.5, -0.42, 0.36, 0);
+    else {
+      // cellule de survie : du haut du plancher au toit, plus basse si la voiture est découverte
+      const { reach, cab, open } = this.plan;
+      const top = (open ? 0.55 : 0.86) * reach.top;
+      hull(0.6, Math.max((top - 0.1) / 2, 0.1), hw - 0.5, cab.eye[0] - 0.1, (top + 0.1) / 2, 0);
+    }
     this.body.recomputeMassPropertiesFromColliders(); // Rapier ne l'actualise sinon qu'au premier pas du monde
     this.readChassis();
+  }
+
+  /** Retire la voiture du monde physique (elle va être remplacée). */
+  dispose(): void {
+    for (const l of this.loose.splice(0)) this.physics.removeDebris(l.body);
+    this.physics.world.removeRigidBody(this.body);
   }
 
   private readChassis(): void {
@@ -254,6 +320,20 @@ export class Vehicle {
     return this.engine.rpm;
   }
 
+  /** Pont principal : l'arrière s'il est moteur, sinon l'avant. */
+  get shafts(): AxleDrive {
+    return (this.split < 1 ? this.axleR : null) ?? this.axleF ?? this.axleR!;
+  }
+  /** Prête à rouler : moteur en marche, ou relais de la batterie haute tension fermés. */
+  get ready(): boolean {
+    return this.power ? this.power.ready || this.engine.running : this.engine.running;
+  }
+  /** Vitesse de l'arbre de sortie de boîte, ramenée à la couronne (rad/s) : moyenne pondérée des ponts qu'il entraîne. */
+  get outputCarrier(): number {
+    const s = this.split;
+    return s * this.match * (this.axleF?.carrier ?? 0) + (1 - s) * (this.axleR?.carrier ?? 0);
+  }
+
   /** Patinage d'embrayage (tr/min) : régime moteur - régime de l'arbre primaire (0 quand l'embrayage est collé ou au point mort). */
   get clutchSlipRpm(): number {
     return this.gearbox.total === 0 ? 0 : (this.engine.omega - this.inputOmega) * RAD_TO_RPM;
@@ -261,12 +341,14 @@ export class Vehicle {
 
   /** Vitesse de roue moyenne des roues motrices ramenée au sol (m/s). */
   get drivenWheelSpeed(): number {
-    return 0.5 * (this.corners[2].omega + this.corners[3].omega) * this.corners[2].reff;
+    const [a, b] = this.shafts === this.axleR ? [this.corners[2], this.corners[3]] : [this.corners[0], this.corners[1]];
+    return 0.5 * (a.omega + b.omega) * a.reff;
   }
 
   /** Écart de vitesse (rad/s, sur l'arbre primaire) que le synchro du rapport visé doit absorber. */
   private syncDelta(gear: number): number {
-    const wOut = this.gearbox.finalRatio * 0.5 * (this.corners[2].omega + this.corners[3].omega);
+    const [fl, fr, rl, rr] = this.corners;
+    const wOut = this.gearbox.finalRatio * 0.5 * (this.split * this.match * (fl.omega + fr.omega) + (1 - this.split) * (rl.omega + rr.omega));
     return Math.abs(this.gearbox.ratioOf(clamp(gear, -1, this.gearbox.gearCount)) * wOut - this.inputOmega);
   }
 
@@ -288,7 +370,7 @@ export class Vehicle {
     const wasRunning = this.engine.running && !this.engine.dead;
     this.flotation.reset();
     this.physics.follow(x, z, true);
-    this.body.setTranslation({ x, y: ground + 0.7, z }, true);
+    this.body.setTranslation({ x, y: ground + this.spec.cgHeight + 0.2, z }, true);
     const q = this.lying(x, z, yaw, ground);
     this.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -312,14 +394,26 @@ export class Vehicle {
     this.tires.forEach((t) => t.reset());
     this.pumpPlugged = true;
     this.diffTempC = 20;
-    this.driveL = this.driveR = 0;
+    this.driveL = this.driveR = this.driveFL = this.driveFR = this.centerTorque = this.secondClutch = 0;
+    this.keepF = this.keepR = 1;
+    this.limit.fill(1e5);
+    this.engine.calm = 0;
+    this.fluidC = 60;
+    if (this.power) {
+      const soc = this.power.battery.soc;
+      const { closed } = this.power.battery;
+      this.power.battery.cut = false;
+      if (!closed) this.power.reset();
+      this.power.battery.soc = soc;
+    }
     this.auto.reset();
     this.crash.reset();
     this.crashVersion = this.crash.version;
     this.panels.forEach((p) => p.reset());
     this.harness.reset();
     this.cooling.reset();
-    this.shafts.reset();
+    this.axleF?.reset();
+    this.axleR?.reset();
     this.steering.reset();
     this.bumpers.avant = this.bumpers['arrière'] = 1;
     this.hubWear.fill(0);
@@ -358,7 +452,8 @@ export class Vehicle {
     const v = this.ch.fwd.clone().multiplyScalar(forward).addScaledVector(this.ch.right, side);
     this.body.setLinvel({ x: v.x, y: v.y, z: v.z }, true);
     for (const c of this.corners) c.omega = forward / c.reff;
-    this.shafts.carrier = 0.5 * (this.corners[2].omega + this.corners[3].omega);
+    if (this.axleF) this.axleF.carrier = this.corners[0].omega;
+    if (this.axleR) this.axleR.carrier = this.corners[2].omega;
     this.prevSpeed = forward;
     this.readChassis();
     this.prevVel.copy(this.ch.vel);
@@ -421,7 +516,7 @@ export class Vehicle {
     this.stepBumpers(dt);
     for (const p of this.panels) {
       const power = this.harness.get('vitres').V > 7;
-      if (p.spec.id !== 'capot' && p.spec.id !== 'coffre' && power) p.glass = clamp(p.glass + Math.sign(this.windowTarget - p.glass) * Math.min(0.35 * dt, Math.abs(this.windowTarget - p.glass)), 0, 1);
+      if (isDoor(p.spec.id) && power) p.glass = clamp(p.glass + Math.sign(this.windowTarget - p.glass) * Math.min(0.35 * dt, Math.abs(this.windowTarget - p.glass)), 0, 1);
       if (!p.step(dt, ch, crash, near, this.react)) continue;
       // charnière arrachée : le panneau devient un corps libre, avec la vitesse qu'il avait
       const q = new Quaternion().setFromAxisAngle(p.axis, p.angle).premultiply(ch.quat);
@@ -496,7 +591,7 @@ export class Vehicle {
       this.bumpers[r] -= dt * (Math.max(0, c - 0.3) * 6 + (c - 0.18) * 0.06 * this.ch.vel.length());
       if (this.bumpers[r] > 0) continue;
       const f = r === 'avant' ? 1 : -1;
-      const o = BUMPER[r];
+      const o = this.plan.bumper[r];
       const { ch } = this;
       const pos = new Vector3(...o).applyQuaternion(ch.quat).add(ch.pos);
       const vel = ch.vel.clone().add(this.disp.crossVectors(ch.angVel, this.at.copy(pos).sub(ch.pos))).addScaledVector(ch.fwd, 0.7 * f);
@@ -528,29 +623,35 @@ export class Vehicle {
     return this.crash.dispAt(this.at.set(x, y, z), this.disp).length();
   }
 
+  /** Recul de la tôle à un endroit donné sur la voiture d'origine, transposé sur cette carrosserie. */
+  private dent(x: number, y: number, z: number): number {
+    return this.shift(...this.plan.at(x, y, z));
+  }
+
   /** Ce que la tôle enfoncée abîme derrière elle : phares, câbles, radiateur, batterie, vitres, moteur. */
   private consequences(): void {
     const h = this.harness;
     for (const [side, z] of [['G', -0.7], ['D', 0.7]] as const) {
-      const d = this.shift(1.84, 0.2, z);
+      const d = this.dent(1.84, 0.2, z);
       const beam = side === 'G' ? h.beamL : h.beamR;
       const turn = side === 'G' ? h.turnL : h.turnR;
       if (d > 0.07) beam.ok = turn[0].ok = false; // l'optique éclate
       const c = h.get(side === 'G' ? 'phareG' : 'phareD');
       if (d > 0.22) c.short = true; // le câble est pincé contre la tôle
-      if (this.shift(-2.2, 0.29, z * 1.15) > 0.07) turn[1].ok = false;
+      if (this.dent(-2.2, 0.29, z * 1.15) > 0.07) turn[1].ok = false;
     }
-    if (this.shift(-2.3, 0.29, 0) > 0.14) h.get('arriere').cut = h.get('stop').cut = true;
-    if (this.shift(2.05, 0.1, 0.6) > 0.2) h.get('jour').cut = true;
-    const rad = Math.max(this.shift(1.95, -0.05, -0.2), this.shift(1.95, -0.05, 0.2));
+    if (this.dent(-2.3, 0.29, 0) > 0.14) h.get('arriere').cut = h.get('stop').cut = true;
+    if (this.dent(2.05, 0.1, 0.6) > 0.2) h.get('jour').cut = true;
+    const rad = Math.max(this.dent(1.95, -0.05, -0.2), this.dent(1.95, -0.05, 0.2));
     if (rad > 0.1) this.cooling.leak = Math.max(this.cooling.leak, 0.5 * (rad - 0.1));
     if (rad > 0.24) h.get('ventilateur').cut = true;
-    const bat = this.shift(1.66, 0.0, 0.34);
+    const bat = this.dent(1.66, 0.0, 0.34);
     if (bat > 0.12) this.damage.battery = Math.min(this.damage.battery, clamp(1.3 - 2.6 * bat, 0, 1));
     // au-delà d'environ 55 cm, le choc atteint le moteur lui-même
-    const block = this.crash.regionCrush('avant');
-    if (block > 0.55) this.damage.engine = Math.min(this.damage.engine, clamp(1 - 4 * (block - 0.55), 0, 1));
-    if (Math.max(this.shift(0.35, 0.63, 0), this.shift(-0.05, 0.79, 0.5), this.shift(-0.05, 0.79, -0.5), this.shift(0.7, 0.44, 0)) > 0.025 || block > 0.45) this.windshieldOk = false; // la secousse d'un gros choc frontal suffit à le fendre
+    const front = this.crash.regionCrush('avant');
+    const block = this.plan.engineFront ? front : this.crash.regionCrush('arrière');
+    if (this.thermal && block > 0.55) this.damage.engine = Math.min(this.damage.engine, clamp(1 - 4 * (block - 0.55), 0, 1));
+    if (Math.max(this.dent(0.35, 0.63, 0), this.dent(-0.05, 0.79, 0.5), this.dent(-0.05, 0.79, -0.5), this.dent(0.7, 0.44, 0)) > 0.025 || front > 0.45) this.windshieldOk = false; // la secousse d'un gros choc frontal suffit à le fendre
   }
 
   /** Souffle d'explosion sur la voiture elle-même : impulsion vers le haut et à l'opposé du réservoir, avec un moment. */
@@ -566,6 +667,152 @@ export class Vehicle {
     this.body.applyTorqueImpulse({ x: tq.x, y: tq.y, z: tq.z }, true);
     this.physics.addBlast(center, deltaV);
     this.damage.onExplosion();
+  }
+
+  /** Antipatinage : réduit le couple d'un pont dont les roues tournent plus vite que la route. */
+  private traction(dt: number): void {
+    const goal = this.spec.traction;
+    const v = Math.abs(this.speed);
+    if (this.power) {
+      const lag = (a: Corner, b: Corner): number => (v - Math.min(Math.abs(a.omega * a.reff), Math.abs(b.omega * b.reff))) / Math.max(v, 3);
+      const hold = (safe: number, s: number): number => clamp(safe + dt * (s > 0.05 ? -60 * (s - 0.03) : 1.6), 0, 1);
+      this.safeF = hold(this.safeF, lag(this.corners[0], this.corners[1]));
+      this.safeR = hold(this.safeR, lag(this.corners[2], this.corners[3]));
+    }
+    if (goal === undefined) return;
+    const { gearbox: g, engine: e, power: p } = this;
+    const G = Math.abs(g.total);
+    const full = this.thermal && G > 0 ? interp(this.spec.engine.torqueCurve, clamp(e.rpm, 1200, this.spec.engine.limiterRpm)) * G : 0;
+    let calm = 0;
+    // on limite le couple aux roues, pas la pédale : le calculateur sait ce que le moteur donnerait et n'ouvre que ce que les pneus acceptent
+    const axle = (a: Corner, b: Corner, k: 0 | 1, share: number, now: number): number => {
+      const s = (Math.max(Math.abs(a.omega * a.reff), Math.abs(b.omega * b.reff)) - v) / Math.max(v, 3);
+      const ok = (goal * Math.max(v, 7)) / Math.max(v, 3); // à l'arrêt, un peu de patinage est nécessaire pour s'élancer
+      const grip = a.axle.tire.mu0 * Math.max(a.fn + b.fn, 800) * a.reff;
+      if (s > ok) {
+        this.limit[k] = Math.max(Math.min(this.limit[k], Math.max(now, 0.45 * grip)) * (1 - dt * (2.5 + 14 * (s - ok))), 0.12 * grip);
+        if (share > 0) calm = Math.max(calm, clamp((s / ok - 1.25) * 1.1, 0, 1));
+      } else this.limit[k] = Math.min(this.limit[k] + dt * grip * 2.4 * clamp((ok - s) / ok, 0.12, 1), 2.5 * grip);
+      const u = p?.unit(k ? 'arriere' : 'avant');
+      const w = Math.max(Math.abs(a.omega + b.omega) / 2, 1);
+      const elec = u ? Math.min(u.motors[0].spec.torque * u.ratio, u.motors[0].spec.power / w) * u.count : 0;
+      const need = full * share + elec;
+      return need > 1 ? clamp(this.limit[k] / need, 0.03, 1) : 1;
+    };
+    const [fl, fr, rl, rr] = this.corners;
+    this.keepF = this.axleF ? axle(fl, fr, 0, this.split, Math.abs(this.driveFL + this.driveFR)) : 1;
+    this.keepR = this.axleR ? axle(rl, rr, 1, this.thermal && !this.spec.electric?.series ? 1 - this.split : 0, Math.abs(this.driveL + this.driveR)) : 1;
+    e.calm = e.running ? calm : 0;
+  }
+  /** Couple aux roues que l'antipatinage laisse passer sur chaque pont (N·m). */
+  private readonly limit = [1e5, 1e5];
+
+  /** Correcteur de trajectoire : la voiture tourne trop ou pas assez, une roue est freinée pour la remettre sur la ligne du volant. */
+  private stability(dt: number, handbrake: number): void {
+    const dead = this.spec.stability;
+    if (dead === undefined) return;
+    const v = this.speed;
+    const { ch } = this;
+    const err = this.yawWant - ch.angVel.dot(ch.up);
+    const beta = Math.abs(v) > 4 ? Math.atan2(ch.vel.dot(ch.right), Math.abs(v)) : 0;
+    // la voiture se met en travers : on freine la roue avant extérieure même si le volant l'explique
+    const drift = -Math.sign(beta) * Math.max(0, Math.abs(beta) - 0.09 - dead) * 1.6;
+    const need = v > 5 && handbrake < 0.1 ? err + drift : 0;
+    const p = clamp((Math.abs(need) - dead) * 1.5e7, 0, 7e6) * smoothstep(5, 9, Math.abs(v));
+    const k = 1 - Math.exp(-dt / 0.02);
+    for (let i = 0; i < 4; i++) {
+      const left = i % 2 === 0;
+      const good = need > 0 === left;
+      this.escExtra[i] += ((good ? p * (i < 2 ? 1 : 0.45) : 0) - this.escExtra[i]) * k;
+      this.escEase[i] += ((!good && p > 0 ? 1 - Math.min(p / 7e6, 0.75) : 1) - this.escEase[i]) * k;
+    }
+    this.escActive = p > 4e5 ? 0.25 : Math.max(0, this.escActive - dt);
+  }
+
+  /** Hybride ou électrique : le calculateur de puissance répartit la demande entre les moteurs. */
+  /** Borne de recharge : la batterie prend la puissance qu'elle accepte ; une seconde de jeu vaut une minute de borne. */
+  private plug(dt: number, on: boolean): void {
+    const p = this.power;
+    this.charging = 0;
+    if (!p) return;
+    const v = Math.abs(this.speed);
+    if (v > 3 && p.ready) this.whPerKm += (clamp(p.power / v / 3.6, 40, 900) - this.whPerKm) * Math.min(1, (v * dt) / 2500);
+    if (!on || p.battery.spec.kWh < 5 || p.battery.soc >= 0.999) return;
+    const J = p.battery.spec.kWh * 3.6e6;
+    const was = p.battery.soc;
+    p.charge(dt, 250e3);
+    const got = Math.max(p.battery.soc - was, 0);
+    this.charging = (got * J) / dt;
+    p.battery.soc = Math.min(1, p.battery.soc + 59 * got);
+  }
+
+  private electricStep(dt: number, throttle: number, brake: number): void {
+    const p = this.power;
+    if (!p) return;
+    const { engine: e, spec, gearbox: g, axleF, axleR } = this;
+    const G = g.total;
+    p.step(dt, {
+      on: e.ignition,
+      throttle,
+      brake,
+      speed: this.speed,
+      reverse: g.targetGear < 0,
+      neutral: g.targetGear === 0,
+      crank: e.omega,
+      input: G !== 0 ? G * this.outputCarrier : 0,
+      carrierF: axleF?.carrier ?? 0,
+      carrierR: axleR?.carrier ?? 0,
+      halfF: axleF?.half ?? 0,
+      halfR: axleR?.half ?? 0,
+      radius: this.corners[2].reff,
+      mass: spec.mass,
+      engineRunning: e.running,
+      idle: spec.engine.idleRpm,
+      limiter: spec.engine.limiterRpm,
+      ratio: G,
+      engineMax: this.thermal ? interp(spec.engine.torqueCurve, Math.max(e.rpm, 1500)) : 0,
+      brakeFull: this.brakeFull,
+      brakeFront: this.brakeShare,
+      absActive: this.brakes.absActive.some(Boolean),
+      yawError: this.yawWant - this.ch.angVel.dot(this.ch.up),
+      keepF: this.keepF,
+      keepR: this.keepR,
+      safeF: this.safeF,
+      safeR: this.safeR,
+    });
+    if (!this.thermal) return;
+    e.parked = p.ready && !p.engineOn;
+    e.crankAid = p.crank;
+    e.pedal = p.pedal * Math.pow(Math.min(this.split > 0 ? this.keepF : 1, this.split < 1 ? this.keepR : 1), 0.7);
+    // sans moteur en bout de vilebrequin, c'est le démarreur 12 V qui relance le thermique
+    if (p.engineOn && !e.running && !p.unit('vilebrequin') && e.ignition && this.starterTime < 5) e.starter = true;
+    if (e.running) this.starterTime = 0;
+    else if (e.parked) e.starter = false;
+  }
+
+  /** Freins hydrauliques pédale à fond (N·m aux quatre roues) et part de l'avant. */
+  private readonly brakeFull: number;
+  private readonly brakeShare: number;
+
+  /** Part du couple du convertisseur que la boîte laisse passer (réduite à l'arrêt, frein enfoncé). */
+  private creep = 1;
+  /** Ce que l'embrayage ou le convertisseur peut transmettre, et combien celui-ci multiplie le couple. */
+  private coupling(dt: number, G: number): [number, number] {
+    const g = this.gearbox;
+    const conv = this.spec.gearbox.converter;
+    if (!conv) return [this.clutch.capacity(), 1];
+    const e = this.engine;
+    const wIn = Math.abs(G * this.outputCarrier);
+    const nu = clamp(wIn / Math.max(e.omega, 15), 0, 1.4);
+    // coupleur : le couple pris au moteur croît comme le carré du régime et s'annule quand la turbine le rattrape
+    const turn = nu <= 1 ? Math.pow(clamp((1 - nu) / 0.16, 0, 1), 0.7) * e.omega * e.omega : 0.6 * Math.pow(clamp((nu - 1) / 0.16, 0, 1), 0.7) * wIn * wIn;
+    const close = g.gear > 0 && !g.isShifting && nu > 0.84 && nu < 1.25 && Math.abs(this.speed) > 6 && e.rpm > this.spec.engine.idleRpm + 250;
+    g.lockup = clamp(g.lockup + (close ? dt / 0.4 : -dt / 0.12), 0, 1);
+    const mult = 1 + (conv.stall - 1) * clamp(1 - nu / 0.86, 0, 1) * (1 - g.lockup);
+    // presque à l'arrêt et pied sur le frein, la boîte relâche son embrayage de marche avant : le moteur ne traîne plus la turbine immobile
+    const rest = Math.abs(this.speed) < 4 && this.brakeEff > 0.05 ? 0.25 : 1;
+    this.creep += (rest - this.creep) * (1 - Math.exp(-dt / (rest < 1 ? 0.08 : 0.2)));
+    return [conv.capacity * turn * this.creep + g.lockup * this.spec.clutch.maxTorque, mult];
   }
 
   /** Avance la voiture d'un pas de physique. La simulation du monde (`physics.step()`) est appelée ensuite par l'appelant. */
@@ -586,7 +833,7 @@ export class Vehicle {
         e.starter = false;
       } else {
         e.ignition = true;
-        e.starter = !inp.ignitionOnly; // contact seul : pas de démarreur (la voiture peut démarrer à l'élan)
+        e.starter = !inp.ignitionOnly && !this.power; // contact seul : pas de démarreur (la voiture peut démarrer à l'élan)
         this.starterTime = 0;
       }
     }
@@ -602,13 +849,15 @@ export class Vehicle {
     if (inp.batteryCharge) {
       this.electrical.setCharge(1);
       this.damage.battery = 1;
+      if (this.power) this.power.battery.soc = 1;
     }
+    if (inp.batteryDrain && this.power) this.power.battery.soc = [0.6, 0.35, 0.2, 0.08, 0.02].find((l) => l < this.power!.battery.soc - 0.01) ?? 0.02;
     if (inp.toggleHeadlights) this.electrical.headlights = !this.electrical.headlights;
     const hs = this.harness;
     if (inp.turnLeft) [hs.leftOn, hs.rightOn] = [!hs.leftOn, false];
     if (inp.turnRight) [hs.rightOn, hs.leftOn] = [!hs.rightOn, false];
     if (inp.hazard) hs.hazard = !hs.hazard;
-    if (inp.doors) for (const id of ['porteG', 'porteD'] as const) this.panel(id).toggle();
+    if (inp.doors) for (const p of this.panels) if (isDoor(p.spec.id)) p.toggle();
     if (inp.push) {
       const m = this.lastMass || this.sprungMass;
       const J = ch.fwd.clone().multiplyScalar(m * 2.5);
@@ -645,10 +894,13 @@ export class Vehicle {
       refuel: !!inp.refuel,
       stationary: ch.vel.length() < 1.5,
     };
-    if (inp.puncture) this.fuel.puncture();
-    if (inp.ignite) this.fuel.ignite('manuel');
-    if (inp.explode) this.fuel.explode(fctx);
+    if (this.thermal) {
+      if (inp.puncture) this.fuel.puncture();
+      if (inp.ignite) this.fuel.ignite('manuel');
+      if (inp.explode) this.fuel.explode(fctx);
+    }
     this.fuel.update(fctx);
+    this.plug(dt, !!inp.refuel && fctx.stationary && !e.ignition);
     for (const ev of this.fuel.drainEvents()) {
       this.events.push(ev);
       if (ev.type === 'explosion') this.applyBlast(ev.center, ev.deltaV);
@@ -656,6 +908,7 @@ export class Vehicle {
     if (this.impactDeltaV > 12 && !this.hardImpactLatched) {
       this.hardImpactLatched = true;
       this.damage.onHardImpact();
+      if (this.power) this.power.battery.cut = true; // le fusible pyrotechnique isole la haute tension
     } else if (this.impactDeltaV < 3) this.hardImpactLatched = false;
     this.damage.update(dt, this.fuel.carFire);
     // la pompe tourne avec la tension de bord et n'aspire que s'il y a du liquide à la crépine : la suite est affaire de pression
@@ -670,28 +923,50 @@ export class Vehicle {
     e.wallK = cool.wallK;
     e.oilDrag = cool.drag;
     if (e.running) this.damage.engine = Math.max(0, this.damage.engine - cool.wear * dt);
-    if (e.rpm > 8300) this.damage.onOverrev(dt, e.rpm);
+    const over = spec.engine.limiterRpm * (8300 / 7600);
+    if (e.rpm > over) this.damage.onOverrev(dt, e.rpm, over);
     this.corners.forEach((c, i) => (c.gripScale = this.damage.gripScale(i) * this.tires[i].grip()));
 
     // ---- pédales, boîte, embrayage ----
     let throttle = inp.throttle;
     let brake = inp.brake;
-    if (this.assisted) {
+    const gbx = this.gearbox;
+    const G0 = gbx.total;
+    // hybride, moteur thermique arrêté : la boîte suit la vitesse, embrayage ouvert
+    const coasting = !!this.power && this.power.ready && !e.running;
+    const syncRpm = gbx.gear === 0 || G0 === 0 ? undefined : Math.abs(G0 * this.outputCarrier) * RAD_TO_RPM;
+    if (this.parked) {
+      if (gbx.targetGear !== 0) gbx.request(0, 0, true);
+      this.clutch.pedal = Math.min(1, this.clutch.pedal + 8 * dt);
+    } else if (this.assisted || this.autoClutch || !gbx.hasPedal) {
+      const paddles = !this.assisted;
+      if (paddles) {
+        let target: number | null = null;
+        if (inp.gearTarget !== null) target = inp.gearTarget;
+        else if (inp.shiftUp) target = gbx.targetGear + 1;
+        else if (inp.shiftDown) target = gbx.targetGear - 1;
+        if (target !== null && !(target === -1 && Math.abs(this.speed) > 2)) gbx.request(target, 0, true, this.syncDelta(target));
+      }
       const out = this.auto.update(dt, {
         rawThrottle: inp.throttle,
         rawBrake: inp.brake,
         speed: this.speed,
-        rpm: e.rpm,
-        running: e.running,
-        gear: this.gearbox.gear,
-        targetGear: this.gearbox.targetGear,
-        isShifting: this.gearbox.isShifting,
-        gearCount: this.gearbox.gearCount,
-        ratioOf: (g) => this.gearbox.ratioOf(g),
+        rpm: coasting ? (syncRpm ?? spec.engine.idleRpm) : e.rpm,
+        running: this.ready,
+        gear: gbx.gear,
+        targetGear: gbx.targetGear,
+        isShifting: gbx.isShifting,
+        gearCount: gbx.gearCount,
+        ratioOf: (g) => gbx.ratioOf(g),
         shiftTime: spec.gearbox.shiftTime,
-        syncRpm: this.gearbox.gear === 0 ? undefined : Math.abs(this.gearbox.total * this.shafts.carrier) * RAD_TO_RPM,
+        syncRpm,
+        limiterRpm: spec.engine.limiterRpm,
+        idleRpm: spec.engine.idleRpm,
+        kind: gbx.kind,
+        paddles,
+        coasting,
       });
-      if (out.gearRequest !== null) this.gearbox.request(out.gearRequest, this.clutch.engagement(), true, this.syncDelta(out.gearRequest));
+      if (out.gearRequest !== null) gbx.request(out.gearRequest, this.clutch.engagement(), true, this.syncDelta(out.gearRequest));
       const target = this.clutch.pedalForEngagement(out.clutchEngagement);
       const d = target - this.clutch.pedal;
       this.clutch.pedal += clamp(d, -3.5 * dt, 10 * dt);
@@ -701,20 +976,24 @@ export class Vehicle {
       }
       if (out.throttleCut) throttle = 0;
       else if (out.blip) throttle = Math.max(throttle, out.blip);
+      if (gbx.kind === 'cvt') gbx.slideGoal = ((spec.engine.idleRpm * 1.7 + (0.86 * spec.engine.limiterRpm - spec.engine.idleRpm * 1.7) * Math.pow(throttle, 0.85)) * RPM_TO_RAD) / Math.max(Math.abs(this.outputCarrier) * gbx.finalRatio, 0.5);
     } else {
       this.clutch.pedal = inp.clutch;
       let target: number | null = null;
       if (inp.gearTarget !== null) target = inp.gearTarget;
-      else if (inp.shiftUp) target = this.gearbox.targetGear + 1;
-      else if (inp.shiftDown) target = this.gearbox.targetGear - 1;
+      else if (inp.shiftUp) target = gbx.targetGear + 1;
+      else if (inp.shiftDown) target = gbx.targetGear - 1;
       if (target !== null && !(target === -1 && Math.abs(this.speed) > 2)) {
-        this.gearbox.request(target, this.clutch.engagement(), false, this.syncDelta(target));
+        gbx.request(target, this.clutch.engagement(), false, this.syncDelta(target));
       }
     }
     this.gearbox.update(dt);
     this.throttleEff = throttle;
     this.brakeEff = brake;
-    e.pedal = throttle;
+    this.traction(dt);
+    this.stability(dt, inp.handbrake);
+    this.electricStep(dt, throttle, brake);
+    if (!this.power) e.pedal = throttle * Math.pow(Math.min(this.split > 0 ? this.keepF : 1, this.split < 1 ? this.keepR : 1), 0.7);
 
     // ---- direction ----
     const speedAbs = Math.abs(this.speed);
@@ -727,24 +1006,33 @@ export class Vehicle {
     // mains fermes quand on braque (plus fort si l'assistance est en panne) ; au lâcher des touches elles accompagnent seulement, et en
     // dérive elles laissent filer : ce sont alors les pneus et la chasse qui recentrent le volant ou le font contre-braquer
     const beta = speedAbs > 4 ? Math.abs(Math.atan2(ch.vel.dot(ch.right), speedAbs)) : 0;
-    const light = 3.2 * (1 - smoothstep(0.07, 0.17, beta));
+    // au freinage un conducteur tient son volant droit, sinon le moindre écart entre les deux roues avant le ferait tourner
+    const light = (3.2 + 11 * smoothstep(0.15, 0.5, brake)) * (1 - smoothstep(0.07, 0.17, beta));
     const hands = inp.hands ?? (Math.abs(inp.steer) > 0.02 || !this.steerAssist ? (volts > 9 ? 15 : 38) : light);
     const [sl, sr] = st.step(
       dt,
-      { target: (inp.steer * maxA * st.lock) / spec.steering.maxAngle, hands, speed: speedAbs, volts },
+      inp.wheel !== undefined ? { target: clamp(inp.wheel, -st.lock, st.lock), hands: 60, speed: speedAbs, volts, direct: true } : { target: (inp.steer * maxA * st.lock) / spec.steering.maxAngle, hands, speed: speedAbs, volts },
       { pose: cl.pose, moment: cl.kingpin, scrub: cl.scrub },
       { pose: cr.pose, moment: cr.kingpin, scrub: cr.scrub },
     );
     cl.steer = sl;
     cr.steer = sr;
     this.steerAngle = 0.5 * (sl + sr);
+    this.yawWant = clamp((this.speed * Math.tan(this.steerAngle)) / (spec.wheelbase * (1 + (speedAbs / 26) ** 2)), -9 / Math.max(speedAbs, 3), 9 / Math.max(speedAbs, 3));
 
     // ---- freins ----
     const [fl, fr, rl, rr] = this.corners;
     const wheelStates = this.corners.map((c) => ({ omega: c.omega, radius: c.reff }));
     this.handbrakeEff = inp.handbrake;
     this.brakes.absPowered = e.ignition && this.harness.supply('abs', this.electrical.voltage) > 8;
-    this.brakes.hydraulics(dt, { brake, handbrake: inp.handbrake, engineRunning: e.running, manifoldLoad: e.load, longDecel: this.longDecel }, wheelStates);
+    const pw = this.power;
+    // sans vide moteur (diesel, électrique, moteur suralimenté), une pompe électrique remplit le servofrein
+    const pumped = !!pw || !!spec.engine.diesel || !!spec.engine.boost;
+    this.brakes.hydraulics(
+      dt,
+      { brake, handbrake: inp.handbrake, engineRunning: pumped ? this.ready : e.running, manifoldLoad: pumped ? 0.1 : e.load, longDecel: this.longDecel, regenFront: pw?.regenF, regenRear: pw?.regenR, roadSpeed: this.axleF ? speedAbs : undefined, extra: spec.stability === undefined ? undefined : this.escExtra, ease: spec.stability === undefined ? undefined : this.escEase },
+      wheelStates,
+    );
     this.corners.forEach((c, i) => (c.brakeCmd = this.brakes.torque[i]));
 
     // ---- coins : contact, pneus, suspensions ----
@@ -770,7 +1058,7 @@ export class Vehicle {
 
     // ---- circuit électrique : démarreur, alternateur, consommateurs, calculateur ----
     const el = this.electrical;
-    const moving = this.panels.filter((p) => (p.spec.id === 'porteG' || p.spec.id === 'porteD') && !p.detached && Math.abs(p.glass - this.windowTarget) > 0.002).length;
+    const moving = this.panels.filter((p) => isDoor(p.spec.id) && !p.detached && Math.abs(p.glass - this.windowTarget) > 0.002).length;
     const amps = this.harness.step(dt, {
       volts: el.voltage,
       ignition: e.ignition,
@@ -789,56 +1077,99 @@ export class Vehicle {
       wetGlass: Math.min(1, this.physics.wet * 1.5),
       horn: !!inp.horn || (this.hornTime = Math.max(0, this.hornTime - dt)) > 0,
     });
-    el.step(dt, { harness: amps, ignition: e.ignition, starterCmd: e.starter, engineOmega: e.omega, running: e.running, braking: brake > 0.1, health: this.damage.battery });
+    el.step(dt, { harness: amps, ignition: e.ignition, starterCmd: e.starter, engineOmega: e.omega, running: e.running, braking: brake > 0.1, health: this.damage.battery, converter: pw?.ready ? 210 : undefined });
+    if (pw) pw.aux = pw.ready ? (el.alternatorCurrent * el.voltage) / 0.93 + 180 : 0;
     const ecu = this.harness.get('calculateur');
     e.ecuPowered = el.ecuPowered && !ecu.blown && !ecu.cut;
     e.starterTorque = this.electrical.starterTorque;
     e.alternatorTorque = this.electrical.alternatorTorque;
 
     // ---- moteur + chaîne cinématique ----
-    const Te = e.computeNetTorque(dt);
+    // une électrique n'a pas de moteur thermique ; celui d'une hybride à l'arrêt ne coûte rien
+    const alive = this.thermal && (e.omega > 0.5 || e.starter || !!e.crankAid || !pw || e.running);
+    const Te = alive ? e.computeNetTorque(dt) : 0;
     const gb = spec.gearbox;
-    const G = this.gearbox.total;
-    const out = this.shafts.step({
-      dt,
-      engineOmega: e.omega,
-      engineInertia: spec.engine.inertia,
-      engineTorque: Te,
-      clutchCapacity: this.clutch.capacity(),
-      ratio: G,
-      finalRatio: this.gearbox.finalRatio,
-      efficiency: gb.efficiency,
-      inputInertia: gb.inputInertia,
-      propInertia: gb.propInertia,
-      wheelInertia: rl.axle.tire.wheelInertia,
-      wL: rl.omega,
-      wR: rr.omega,
-      resistL: rl.resist0,
-      resistR: rr.resist0,
-      kL: rl.kImpl,
-      kR: rr.kImpl,
-      diff: spec.diff,
-    });
-    this.clutchTorque = out.clutchTorque;
-    this.driveL = out.driveL;
-    this.driveR = out.driveR;
-    this.clutch.heat(dt, out.clutchTorque, G !== 0 ? e.omega - out.inputOmega : 0);
+    const G = gbx.total;
+    const f = gbx.finalRatio;
+    const s0 = this.split;
+    const [cap, multiply] = this.coupling(dt, G);
+    const share = gbx.share;
+    const G2 = gbx.nextTotal;
+    const aF = this.axleF;
+    const aR = this.axleR;
+    const mech = this.thermal && !spec.electric?.series;
+    const spinning = mech ? gb.propInertia * f * f + (G !== 0 ? (gb.inputInertia + (pw?.unit('boite') ? pw.inertia('boite') : 0)) * G * G : 0) : 0;
+    const load = (a: Corner, b: Corner) => ({ wheelInertia: a.axle.tire.wheelInertia, wL: a.omega, wR: b.omega, resistL: a.resist0, resistR: b.resist0, kL: a.kImpl, kR: b.kImpl });
+    const twinF = pw ? pw.twin('avant') : -1;
+    const twinR = pw ? pw.twin('arriere') : -1;
+    aF?.begin(dt, spinning * s0 + 0.02 + (pw ? pw.inertia('avant') : 0), load(fl, fr));
+    aR?.begin(dt, spinning * (1 - s0) + 0.02 + (pw ? pw.inertia('arriere') : 0), load(rl, rr));
+    const lock = spec.drive;
+    const out = solveMech(
+      {
+        dt,
+        engineOmega: e.omega,
+        engineInertia: spec.engine.inertia,
+        engineTorque: Te,
+        capacity: mech ? cap * (1 - share) : 0,
+        multiply,
+        ratio: mech ? G : 0,
+        next: mech ? G2 : 0,
+        nextCapacity: cap * share,
+        efficiency: gb.efficiency,
+        inputTorque: pw?.input ?? 0,
+        front: s0,
+        lock: lock?.lock ?? 0,
+        gain: lock?.gain ?? 0,
+        match: this.match,
+        addF: pw?.front ?? 0,
+        addR: pw?.rear ?? 0,
+        apartF: pw?.apartF ?? 0,
+        apartR: pw?.apartR ?? 0,
+        twinF,
+        twinR,
+      },
+      mech && s0 > 0 ? aF : null,
+      mech && s0 < 1 ? aR : null,
+    );
+    // un pont que seul un moteur électrique entraîne ne passe pas par la boîte
+    const alone = (a: AxleDrive | null, add: number, apart: number, twin: number): AxleOutput | null => {
+      if (!a) return null;
+      a.linear(add, apart, twin);
+      return a.finish(add);
+    };
+    const oF = out.F ?? alone(aF, pw?.front ?? 0, pw?.apartF ?? 0, twinF);
+    const oR = out.R ?? alone(aR, pw?.rear ?? 0, pw?.apartR ?? 0, twinR);
+    const inputBefore = G * this.outputCarrier;
+    this.clutchTorque = out.clutch + out.second;
+    this.secondClutch = out.second;
+    this.centerTorque = out.center;
+    this.driveL = oR?.driveL ?? 0;
+    this.driveR = oR?.driveR ?? 0;
+    this.driveFL = oF?.driveL ?? 0;
+    this.driveFR = oF?.driveR ?? 0;
+    const slipW = G !== 0 ? e.omega - this.inputOmega : 0;
+    if (gb.converter) {
+      const lost = Math.abs(this.clutchTorque * slipW) * (multiply > 1 ? 0.55 : 1);
+      this.fluidC += (dt * (lost - (60 + 4 * speedAbs) * (this.fluidC - 60))) / 24000;
+    } else this.clutch.heat(dt, this.clutchTorque, slipW);
     // huile du pont : disques de l'autobloquant qui glissent + pertes d'engrènement ; ≈ 18 kg d'acier et d'huile
-    const diffHeat = Math.abs(0.5 * (out.driveL - out.driveR) * (rl.omega - rr.omega)) + 0.35 * (1 - gb.efficiency) * Math.abs(out.clutchTorque * out.inputOmega);
+    const main = this.shafts === aR ? [this.driveL, this.driveR, rl.omega - rr.omega] : [this.driveFL, this.driveFR, fl.omega - fr.omega];
+    const diffHeat = Math.abs(0.5 * (main[0] - main[1]) * main[2]) + 0.35 * (1 - gb.efficiency) * Math.abs(this.clutchTorque * inputBefore) + 0.02 * Math.abs(pw?.power ?? 0) * 0.2;
     this.diffTempC += ((diffHeat - (10 + 1.5 * speedAbs) * (this.diffTempC - 20)) * dt) / 9000;
     const speedMs = ch.vel.length();
-    const wLold = rl.omega;
-    const wRold = rr.omega;
-    rl.commitSpin(dt, wLold + out.dWL);
-    rr.commitSpin(dt, wRold + out.dWR);
-    for (const c of [fl, fr]) {
-      const dw = -c.resist0 / (c.axle.tire.wheelInertia / dt + c.kImpl);
-      c.commitSpin(dt, c.omega + dw);
-    }
-    e.integrate(dt, out.clutchTorque);
+    const spin = (a: Corner, b: Corner, o: AxleOutput | null): void => {
+      if (o) {
+        a.commitSpin(dt, a.omega + o.dWL);
+        b.commitSpin(dt, b.omega + o.dWR);
+      } else for (const c of [a, b]) c.commitSpin(dt, c.omega - c.resist0 / (c.axle.tire.wheelInertia / dt + c.kImpl));
+    };
+    spin(rl, rr, oR);
+    spin(fl, fr, oF);
+    if (alive) e.integrate(dt, this.clutchTorque);
     const kp = 1 - Math.exp(-dt / 0.35);
-    this.clutchPower += (out.clutchTorque * e.omega - this.clutchPower) * kp;
-    this.wheelPower += (out.driveL * rl.omega + out.driveR * rr.omega - this.wheelPower) * kp;
+    this.clutchPower += (this.clutchTorque * e.omega - this.clutchPower) * kp;
+    this.wheelPower += (this.driveL * rl.omega + this.driveR * rr.omega + this.driveFL * fl.omega + this.driveFR * fr.omega - this.wheelPower) * kp;
     // supports élastiques : bloc de 9 kg·m², 9 Hz, amorti à 15 %
     const wm = 2 * Math.PI * 9;
     this.mountRate += dt * (e.netTorque / 9 - wm * wm * this.mountAngle - 2 * 0.15 * wm * this.mountRate);
@@ -850,22 +1181,24 @@ export class Vehicle {
 
     // réactions sur le châssis : couples d'essieu (entraînement - frein) et réaction du groupe moteur/boîte
     const tq = this.tmp;
-    const axleTorque = [-fl.brakeSigned, -fr.brakeSigned, out.driveL - rl.brakeSigned, out.driveR - rr.brakeSigned];
+    const axleTorque = [this.driveFL - fl.brakeSigned, this.driveFR - fr.brakeSigned, this.driveL - rl.brakeSigned, this.driveR - rr.brakeSigned];
     this.corners.forEach((c, i) => {
       tq.copy(c.axleDir).multiplyScalar(-axleTorque[i]);
       this.acc.torque.add(tq);
     });
-    tq.copy(ch.fwd).multiplyScalar(out.clutchTorque * this.gearbox.ratio);
+    tq.copy(ch.fwd).multiplyScalar(this.clutchTorque * gbx.ratio * (1 - s0));
     this.acc.torque.add(tq);
 
     // ---- angles d'arbres pour le rendu ----
     const wC = this.shafts.carrier;
-    const wIn = G !== 0 ? G * this.shafts.carrier : e.omega * this.clutch.engagement();
+    const wOut = this.outputCarrier;
+    const wIn = G !== 0 ? G * wOut : e.omega * this.clutch.engagement();
     this.inputOmega = wIn;
     this.inputAngle = wrap(this.inputAngle + wIn * dt, TAU);
     this.carrierAngle = wrap(this.carrierAngle + wC * dt, TAU);
     this.propAngle = wrap(this.propAngle + this.gearbox.finalRatio * wC * dt, TAU);
-    this.spiderAngle = wrap(this.spiderAngle + 0.5 * (rl.omega - rr.omega) * dt, TAU);
+    this.frontCarrierAngle = wrap(this.frontCarrierAngle + (aF?.carrier ?? 0) * dt, TAU);
+    this.spiderAngle = wrap(this.spiderAngle + (this.shafts === aR ? 0.5 * (rl.omega - rr.omega) : 0.5 * (fl.omega - fr.omega)) * dt, TAU);
     for (let k = 0; k < this.gearAngles.length; k++) {
       this.gearAngles[k] = wrap(this.gearAngles[k] + (wIn / this.gearbox.forward[k]) * dt, TAU);
     }

@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { TAU, clamp } from '../sim/math';
 import type { Vehicle } from '../sim/vehicle';
-import { HANDBRAKE, PEDAL, WHEEL } from './cockpit';
+import type { Station } from './cockpit';
 import { curveOf, tubeOf, type Focus, type System } from './focus';
 import { box, cyl, gearGeometry, helixSpring, merge, setUV, tubeBetween, v3 } from './geo';
 import type { Materials } from './materials';
-import { ENGINE_POS, type Mechanics } from './mechanics';
-import { throttlePos } from './parts/cutawayParts';
+import type { MechView } from './mechShared';
+import { Mechanics } from './mechanics';
+import { ModularMechanics } from './modular/mechanics';
 import { SHIFT_TRAVEL, SHIFT_Y, SHIFT_Z } from './shiftGate';
 import type { TechMaterials } from './techMaterials';
 
@@ -55,19 +56,23 @@ export class Linkages {
   private readonly rails: THREE.Mesh[] = [];
   private readonly gas: THREE.Mesh[] = [];
   private readonly ferrule: THREE.Mesh[] = [];
-  private readonly clutchRod: THREE.Mesh;
-  private readonly clutchPiston: THREE.Mesh;
-  private readonly slaveRod: THREE.Mesh;
+  private readonly clutchRod: THREE.Mesh | null = null;
+  private readonly clutchPiston: THREE.Mesh | null = null;
+  private readonly slaveRod: THREE.Mesh | null = null;
+  private readonly signal: THREE.MeshStandardMaterial | null = null;
   private readonly fork = new THREE.Group();
   private readonly clutchLine: THREE.MeshStandardMaterial;
   private readonly equalizer: THREE.Mesh;
+  private readonly eqAt: THREE.Vector3;
   private readonly hbCable: THREE.MeshStandardMaterial;
   private readonly hbFront: THREE.Mesh;
   /** Crémaillère : axe de la barre au repos (repère châssis). */
   readonly rack: THREE.Vector3;
   private readonly pinionAt: THREE.Vector3;
 
-  constructor(private readonly v: Vehicle, m: Materials, t: TechMaterials, focus: Focus, parent: THREE.Object3D, private readonly mech: Mechanics) {
+  constructor(private readonly v: Vehicle, m: Materials, t: TechMaterials, focus: Focus, parent: THREE.Object3D, private readonly mech: MechView, private readonly desk: Station) {
+    const { pedal: PEDAL, wheel: WHEEL, handbrake: HANDBRAKE, lever: LEVER } = desk;
+    const own = mech instanceof Mechanics;
     parent.add(this.group);
     const add = (geo: THREE.BufferGeometry, mat: THREE.Material, to: THREE.Object3D = this.group, sys: System[] = D, hide = false): THREE.Mesh => {
       const q = new THREE.Mesh(geo, mat);
@@ -150,12 +155,13 @@ export class Linkages {
     for (let i = 0; i < 2; i++) this.boots.push(add(bootG, bootMat, this.group));
 
     // ------------------------------------------------------------ accélérateur : câble de la pédale au papillon
-    const TH = throttlePos(v.spec.engine.cylinders).add(ENGINE_POS);
+    const cableMat = new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.55 });
+    const s0 = v3(PEDAL.x + 0.075, PEDAL.gasPivot + 0.064, PEDAL.gasZ);
+    if (own) {
+    const TH = mech.ports.throttle!;
     const qy = TH.y + 0.062;
     const quad = cyl(0.0155, 0.008, 'y', 26).translate(0, 0.062, 0);
-    const cableMat = new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.55 });
-    mech.throttleGroup.add(focus.tag(new THREE.Mesh(merge([quad, cyl(0.004, 0.06, 'y', 10).translate(0, 0.034, 0), box(0.012, 0.006, 0.005, -0.004, 0.062, -0.014)]), t.cam), ['direction', 'moteur']));
-    const s0 = v3(PEDAL.x + 0.075, PEDAL.gasPivot + 0.064, PEDAL.gasZ);
+    (mech as Mechanics).throttleGroup.add(focus.tag(new THREE.Mesh(merge([quad, cyl(0.004, 0.06, 'y', 10).translate(0, 0.034, 0), box(0.012, 0.006, 0.005, -0.004, 0.062, -0.014)]), t.cam), ['direction', 'moteur']));
     const s1 = v3(TH.x - 0.075, qy, TH.z - 0.0155);
     add(tubeOf(curveOf([s0.x, s0.y, s0.z], [0.7, 0.12, -0.3], [0.92, 0.17, -0.31], [1.1, 0.15, -0.26], [s1.x, s1.y, s1.z]), 0.0042, 70), cableMat, this.group, ['direction', 'moteur']);
     add(merge([cyl(0.0065, 0.018, 'x', 12).translate(s0.x, s0.y, s0.z), cyl(0.0065, 0.018, 'x', 12).translate(s1.x, s1.y, s1.z), box(0.004, 0.05, 0.02, s1.x, s1.y - 0.02, s1.z)]), t.darkAlu, this.group, ['direction', 'moteur']);
@@ -165,33 +171,71 @@ export class Linkages {
     }
     this.gas[0].position.set(PEDAL.x, s0.y, s0.z);
     this.gas[1].position.copy(s1);
+    } else {
+      // pédale électronique : un capteur d'angle, deux fils jusqu'au calculateur, qui commande papillon, injecteurs et onduleurs
+      const ecu = (mech as ModularMechanics).at.ecu;
+      this.signal = new THREE.MeshStandardMaterial({ color: 0x2f63c9, roughness: 0.5, emissive: 0x3a8cff, emissiveIntensity: 0 });
+      const SG: System[] = ['direction', 'electricite'];
+      add(merge([box(0.05, 0.05, 0.03, s0.x - 0.05, PEDAL.gasPivot, PEDAL.gasZ + 0.03), cyl(0.013, 0.04, 'z', 16).translate(s0.x - 0.05, PEDAL.gasPivot, PEDAL.gasZ + 0.02)]), t.plastic, this.group, SG);
+      const a = v3(s0.x - 0.03, PEDAL.gasPivot + 0.02, PEDAL.gasZ + 0.03);
+      const mid1 = v3((a.x + ecu.x) / 2, Math.max(a.y, ecu.y) + 0.12, (a.z + ecu.z) / 2);
+      for (const d of [-0.006, 0.006]) add(tubeOf(new THREE.CatmullRomCurve3([v3(a.x, a.y, a.z + d), v3(mid1.x, mid1.y, mid1.z + d), v3(ecu.x - 0.06, ecu.y + 0.03, ecu.z + d), v3(ecu.x - 0.04, ecu.y, ecu.z + d)], false, 'catmullrom', 0.3), 0.0032, 50), this.signal, this.group, SG);
+    }
 
     // ------------------------------------------------------------ embrayage : maître-cylindre, conduite, cylindre récepteur, fourchette
     const CL: System[] = ['direction', 'transmission'];
     const cz = PEDAL.clutchZ;
+    this.clutchLine = new THREE.MeshStandardMaterial({ color: 0x3f6fb5, roughness: 0.35, metalness: 0.2, emissive: 0x3a8cff, emissiveIntensity: 0 });
+    const port = v.gearbox.hasPedal ? mech.ports.clutch : null;
+    if (port) {
     this.clutchRod = add(cyl(0.005, 0.075, 'x', 12).translate(0.0375, 0, 0), m.chrome, this.group, CL);
-    const mcyl = add(cyl(0.0125, 0.11, 'x', 24).translate(0.64, PEDAL.rod, cz), t.caseGlass, this.group, CL, true);
+    const mcyl = add(cyl(0.0125, 0.11, 'x', 24).translate(PEDAL.x + 0.14, PEDAL.rod, cz), t.caseGlass, this.group, CL, true);
     mcyl.renderOrder = 4;
     this.clutchPiston = add(merge([cyl(0.0105, 0.01, 'x', 20), cyl(0.0105, 0.004, 'x', 20).translate(0.012, 0, 0)]), t.brakePiston, this.group, CL);
-    this.clutchLine = new THREE.MeshStandardMaterial({ color: 0x3f6fb5, roughness: 0.35, metalness: 0.2, emissive: 0x3a8cff, emissiveIntensity: 0 });
-    const fx = ENGINE_POS.x - 0.229; // plan du volant moteur
-    const slave = v3(fx + 0.012, ENGINE_POS.y - 0.01, -0.205);
-    add(tubeOf(curveOf([0.695, PEDAL.rod, cz], [0.735, 0.05, cz + 0.02], [0.74, -0.12, -0.4], [0.86, -0.22, -0.27], [slave.x + 0.075, slave.y, slave.z]), 0.0046, 60), this.clutchLine, this.group, CL);
-    const sc = add(cyl(0.0145, 0.07, 'x', 24).translate(slave.x + 0.04, slave.y, slave.z), t.caseGlass, this.group, CL, true);
+    // cylindre récepteur et fourchette : repère du volant moteur, tourné avec le moteur s'il est en travers
+    this.bell.position.copy(port);
+    this.bell.rotation.y = mech.engine.rotation.y;
+    this.group.add(this.bell);
+    this.bell.updateMatrix();
+    const slave = v3(0.012, -0.01, -0.205);
+    const sIn = v3(slave.x + 0.075, slave.y, slave.z).applyMatrix4(this.bell.matrix);
+    const far = Math.abs(sIn.x - PEDAL.x) > 1.2;
+    const fy = 0.075 - v.plan.reach.low;
+    const px = PEDAL.x + 0.195;
+    add(tubeOf(own ? curveOf([0.695, PEDAL.rod, cz], [0.735, 0.05, cz + 0.02], [0.74, -0.12, -0.4], [0.86, -0.22, -0.27], [sIn.x, sIn.y, sIn.z])
+      : far ? curveOf([px, PEDAL.rod, cz], [px + 0.04, PEDAL.rod - 0.08, cz + 0.02], [px + 0.02, fy + 0.04, cz + 0.1], [px - 0.2, fy, -0.3], [(px + sIn.x) / 2, fy, -0.3], [sIn.x + 0.25, fy + 0.02, -0.28], [sIn.x + 0.06, sIn.y - 0.02, sIn.z - 0.02], [sIn.x, sIn.y, sIn.z])
+      : curveOf([px, PEDAL.rod, cz], [px + 0.04, PEDAL.rod - 0.06, cz + 0.02], [(px + sIn.x) / 2 + 0.03, (PEDAL.rod + sIn.y) / 2 - 0.05, (cz + sIn.z) / 2 - 0.04], [sIn.x, sIn.y, sIn.z]), 0.0046, 80), this.clutchLine, this.group, CL);
+    const sc = add(cyl(0.0145, 0.07, 'x', 24).translate(slave.x + 0.04, slave.y, slave.z), t.caseGlass, this.bell, CL, true);
     sc.renderOrder = 4;
-    this.slaveRod = add(merge([cyl(0.0125, 0.012, 'x', 20).translate(0.03, 0, 0), cyl(0.004, 0.07, 'x', 10).translate(-0.01, 0, 0)]), m.chrome, this.group, CL);
+    this.slaveRod = add(merge([cyl(0.0125, 0.012, 'x', 20).translate(0.03, 0, 0), cyl(0.004, 0.07, 'x', 10).translate(-0.01, 0, 0)]), m.chrome, this.bell, CL);
     this.slaveRod.position.copy(slave);
-    this.fork.position.set(fx - 0.062, ENGINE_POS.y - 0.01, -0.105);
-    this.group.add(this.fork);
+    this.fork.position.set(-0.062, -0.01, -0.105);
+    this.bell.add(this.fork);
     add(setUV(merge([box(0.012, 0.022, 0.2, 0, 0, 0.0), box(0.01, 0.05, 0.02, 0, 0, 0.088)]), 8), t.sleeve, this.fork, CL);
     add(cyl(0.008, 0.05, 'y', 14), m.steel, this.fork, CL);
+    }
 
     // ------------------------------------------------------------ tringles de boîte : une par fourchette, au-dessus du carter
-    for (let i = 0; i < 3; i++) {
-      const x = mech.sleeveWorldX(i);
-      const z = (i - 1) * SHIFT_Z;
-      const g = merge([tubeBetween(v3(-0.03, SHIFT_Y, z), v3(x, SHIFT_Y, z), 0.0036, 10), tubeBetween(v3(x, SHIFT_Y, z), v3(x, ENGINE_POS.y + 0.1, 0), 0.0036, 8), box(0.016, 0.012, 0.0072, -0.03, SHIFT_Y, z)]);
-      this.rails.push(add(setUV(g, 8), t.sleeve, this.group, CL));
+    const boxY = mech.engine.position.y + 0.1;
+    const gv = own ? null : (mech as ModularMechanics).gears;
+    const along = own || (v.gearbox.kind === 'manuelle' && v.spec.layout?.kind === 'long' && gv && gv.sleeveX.length > 0);
+    const sy = SHIFT_Y + desk.cab.dy;
+    if (along) {
+      const xs = own ? [0, 1, 2].map((i) => (mech as Mechanics).sleeveWorldX(i)) : gv!.sleeveX.map((x) => x + mech.engine.position.x);
+      xs.forEach((x, i) => {
+        const z = (i - 1) * SHIFT_Z;
+        const g = merge([tubeBetween(v3(LEVER.x, sy, z), v3(x, sy, z), 0.0036, 10), tubeBetween(v3(x, sy, z), v3(x, boxY, 0), 0.0036, 8), box(0.016, 0.012, 0.0072, LEVER.x, sy, z)]);
+        this.rails.push(add(setUV(g, 8), t.sleeve, this.group, CL));
+      });
+    } else if (gv) {
+      // deux câbles pour une boîte à levier éloignée, un simple fil pour un sélecteur électronique
+      const cable = v.gearbox.kind === 'manuelle';
+      const to = (mech as ModularMechanics).at.gearbox!(3).clone().add(v3(0, 0.08, 0));
+      const fy = 0.08 - v.plan.reach.low;
+      const s = Math.sign(to.x - LEVER.x) || 1;
+      const close = Math.abs(to.x - LEVER.x) < 0.75;
+      const path = (d: number): THREE.Vector3[] => close ? [v3(LEVER.x, sy, d), v3((LEVER.x + to.x) / 2, Math.min(sy, to.y) + 0.03, d * 2 + to.z * 0.5), v3(to.x, to.y, to.z + d * 2)] : [v3(LEVER.x, sy, d), v3(LEVER.x + s * 0.12, (sy + fy) / 2, d * 2), v3(LEVER.x + s * 0.3, fy + 0.03, d * 3 + 0.05), v3(to.x - s * 0.3, fy + 0.05, d * 3 + 0.05), v3(to.x - s * 0.08, to.y + 0.04, to.z + d * 2), v3(to.x, to.y, to.z + d * 2)];
+      for (const d of cable ? [-0.012, 0.012] : [0]) add(tubeOf(new THREE.CatmullRomCurve3(path(d), false, 'catmullrom', 0.3), cable ? 0.0052 : 0.003, 70), cable ? cableMat : t.cableSig, this.group, CL);
     }
 
     // ------------------------------------------------------------ frein à main : câble, palonnier, deux gaines vers l'arrière
@@ -200,13 +244,19 @@ export class Linkages {
     this.hbFront = add(cyl(0.0024, 1, 'x', 8).translate(-0.5, 0, 0), this.hbCable, this.group, HB);
     this.equalizer = add(merge([box(0.012, 0.01, 0.09), cyl(0.005, 0.03, 'x', 10).translate(0.012, 0, 0)]), t.cam, this.group, HB);
     const xr = v.corners[2].x;
-    for (const s of [-1, 1]) add(tubeOf(curveOf([-0.86, -0.29, s * 0.04], [-1.02, -0.32, s * 0.12], [xr + 0.22, -0.3, s * 0.4], [xr + 0.14, -0.17, s * 0.64], [xr + 0.1, -0.1, s * 0.7]), 0.0042, 50), this.hbCable, this.group, HB);
+    const eq = (this.eqAt = own ? v3(-0.82, -0.275, 0.012) : v3(Math.max(HANDBRAKE.x - 0.46, xr + 0.3), Math.max(HANDBRAKE.y - 0.175, 0.085 - v.plan.reach.low), 0.012));
+    const wy = own ? -0.1 : v.corners[2].geom.wheel0[1] + 0.06;
+    const wz = own ? 0.7 : v.corners[2].geom.wheel0[0] - 0.06;
+    for (const s of [-1, 1]) add(tubeOf(curveOf([eq.x - 0.04, eq.y - 0.015, s * 0.04], [Math.max(eq.x - 0.2, xr + 0.24), eq.y - 0.045, s * 0.12], [xr + 0.22, eq.y - 0.025, s * 0.4], [xr + 0.14, wy - 0.07, s * (wz - 0.06)], [xr + 0.1, wy, s * wz]), 0.0042, 50), this.hbCable, this.group, HB);
 
     this.labels();
   }
 
+  private readonly bell = new THREE.Group();
+
   update(): void {
     const { v } = this;
+    const { pedal: PEDAL, handbrake: HANDBRAKE } = this.desk;
     const s = v.steering;
     for (const g of this.upper) g.rotation.y = -s.wheel;
     this.lower.rotation.y = -s.pinion;
@@ -224,6 +274,8 @@ export class Linkages {
       b.scale.set(1, 1, side * L);
     }
     // accélérateur
+    if (this.signal) this.signal.emissiveIntensity = 1.3 * v.throttleEff;
+    if (this.gas.length) {
     const pull = 0.065 * Math.sin(0.32 * v.throttleEff);
     const px = PEDAL.x - pull;
     this.gas[0].position.x = px;
@@ -231,33 +283,39 @@ export class Linkages {
     this.gas[1].scale.x = 0.075;
     this.ferrule[0].position.set(px + 0.018, this.gas[0].position.y, this.gas[0].position.z);
     this.ferrule[1].position.set(this.gas[1].position.x + 0.045 - pull, this.gas[1].position.y, this.gas[1].position.z);
+    }
     // embrayage : 13 cm à la pédale, 3,2 cm au maître-cylindre, 2 cm au récepteur, 1 cm à la butée
     const c = v.clutch.pedal;
+    if (this.clutchRod && this.clutchPiston && this.slaveRod) {
     const push = 0.0325 * c;
     this.clutchRod.position.set(PEDAL.x + push, PEDAL.rod, PEDAL.clutchZ);
-    this.clutchPiston.position.set(0.588 + push, PEDAL.rod, PEDAL.clutchZ);
+    this.clutchPiston.position.set(PEDAL.x + 0.088 + push, PEDAL.rod, PEDAL.clutchZ);
     this.clutchLine.emissiveIntensity = Math.sqrt(clamp(c, 0, 1)) * 0.9;
     const back = 0.012 * c;
-    this.slaveRod.position.x = ENGINE_POS.x - 0.217 - back;
+    this.slaveRod.position.x = 0.012 - back;
     this.fork.rotation.y = -Math.asin(clamp(back / 0.1, -0.3, 0.3));
+    }
     // boîte
     const sh = this.mech.shift;
     this.rails.forEach((r, i) => (r.position.x = Math.abs(sh.col - (i - 1)) < 0.5 ? SHIFT_TRAVEL * sh.row : 0));
     // frein à main
     const h = v.handbrakeEff;
     this.hbCable.emissiveIntensity = h * 1.1;
-    const ex = -0.82 + 0.014 * h;
-    this.equalizer.position.set(ex, -0.275, 0.012);
+    const { y: ey } = this.eqAt;
+    const ex = this.eqAt.x + 0.014 * h;
+    this.equalizer.position.set(ex, ey, 0.012);
     const a = 0.06 + 0.5 * h;
     const hx = HANDBRAKE.x + 0.03 * Math.sin(a);
     const hy = HANDBRAKE.y - 0.03 * Math.cos(a);
-    const dir = v3(ex + 0.02 - hx, -0.275 - hy, 0.012 - HANDBRAKE.z);
+    const dir = v3(ex + 0.02 - hx, ey - hy, 0.012 - HANDBRAKE.z);
     this.hbFront.position.set(hx, hy, HANDBRAKE.z);
     this.hbFront.scale.x = dir.length();
     this.hbFront.quaternion.setFromUnitVectors(v3(-1, 0, 0), dir.normalize());
   }
 
   private labels(): void {
+    const { pedal: PEDAL, wheel: WHEEL, handbrake: HANDBRAKE, lever: LEVER, cab } = this.desk;
+    const own = this.mech instanceof Mechanics;
     const s = this.v.steering;
     const deg = (r: number): string => f((r * 180) / Math.PI);
     const c = this.v.corners;
@@ -271,7 +329,7 @@ export class Linkages {
     const rod = (x: number, broken: boolean, short: number): string => (broken ? '⚠ arrachée' : short > 0.004 ? `⚠ pliée de ${f(short * 1000)} mm` : `${x === 0 || Math.abs(x) < 20 ? 'aucun effort' : `${f(Math.abs(x))} N`}`);
     this.mech.labels.push(
       { title: 'Volant', tabs: D, zoom: [-150, 24, 1.1], at: WHEEL.hub.clone().add(v3(0, 0.17, 0)), value: () => `${f(Math.abs((s.wheel * 180) / Math.PI))}° ${side(s.wheel)} · mains ${f(Math.abs(s.handTorque), 1)} N·m` },
-      { title: 'Colonne et cardans', tabs: D, at: v3(0.518, -0.002, -0.36), value: () => `${f(Math.abs(s.columnTorque), 1)} N·m transmis` },
+      { title: 'Colonne et cardans', tabs: D, at: v3(0.518 + cab.dx, -0.002 + cab.dy, WHEEL.hub.z), value: () => `${f(Math.abs(s.columnTorque), 1)} N·m transmis` },
       { title: 'Barre de torsion', tabs: D, zoom: [-52, 28, 0.55], at: this.pinionAt.clone().add(v3(-0.05, 0.03, 0)), value: () => `vrillée de ${f(Math.abs(((s.wheel - s.pinion) * 180) / Math.PI), 1)}°` },
       { title: 'Pignon et crémaillère', tabs: D, zoom: [-60, 14, 0.5], at: () => v3(R.x, R.y, -0.2 - s.rack), value: () => `${f(Math.abs(s.rack) * 1000)} mm ${side(s.rack)}` },
       { title: 'Moteur d’assistance', tabs: D, zoom: [28, 12, 0.6], at: v3(R.x + 0.03, R.y - 0.062, 0.125), value: () => (s.amps > 0.3 ? `${f(Math.abs(s.assistForce))} N · ${f(s.amps, 1)} A` : 'au repos') },
@@ -279,10 +337,10 @@ export class Linkages {
       { title: 'Biellette droite', tabs: D, at: tie(1), value: () => rod(s.rodR, s.broken[1], s.short[1]) },
       { title: 'Roue avant gauche', tabs: D, at: () => v3(c[0].x, c[0].pose.wheel[1] + 0.3, -c[0].pose.wheel[0]), value: () => `${deg(Math.abs(c[0].steer))}°` },
       { title: 'Roue avant droite', tabs: D, at: () => v3(c[1].x, c[1].pose.wheel[1] + 0.3, c[1].pose.wheel[0]), value: () => `${deg(Math.abs(c[1].steer))}°` },
-      { title: 'Accélérateur', tabs: D, zoom: [-140, 20, 0.8], at: v3(PEDAL.x - 0.01, -0.1, PEDAL.gasZ), value: (v) => `${f(v.throttleEff * 100)} % · papillon ${f(v.engine.throttleAngle)}°` },
-      { title: 'Pédale de frein', tabs: D, zoom: [-140, 20, 0.8], at: v3(PEDAL.x - 0.02, -0.14, PEDAL.brakeZ), value: (v) => `${f(v.brakes.pedalForce)} N · ${f(v.brakes.pedalTravel * 1000)} mm` },
-      { title: 'Pédale d’embrayage', tabs: D, zoom: [-140, 20, 0.8], at: v3(PEDAL.x - 0.02, -0.12, PEDAL.clutchZ), value: (v) => `${f(v.clutch.pedal * 100)} % · disque ${f(v.clutch.engagement() * 100)} % serré` },
-      { title: 'Levier et tringles', tabs: D, zoom: [-140, 34, 0.9], at: v3(-0.03, 0.05, 0), value: (v) => (v.gearbox.isShifting ? 'synchronisation…' : v.gearbox.gear === 0 ? 'point mort' : v.gearbox.gear === -1 ? 'marche arrière' : `rapport ${v.gearbox.gear}`) },
+      { title: 'Accélérateur', tabs: D, zoom: [-140, 20, 0.8], at: v3(PEDAL.x - 0.01, PEDAL.pad + 0.055, PEDAL.gasZ), value: (v) => `${f(v.throttleEff * 100)} %${own || this.mech.ports.throttle ? ` · papillon ${f(v.engine.throttleAngle)}°` : ' · signal au calculateur'}` },
+      { title: 'Pédale de frein', tabs: D, zoom: [-140, 20, 0.8], at: v3(PEDAL.x - 0.02, PEDAL.pad + 0.015, PEDAL.brakeZ), value: (v) => `${f(v.brakes.pedalForce)} N · ${f(v.brakes.pedalTravel * 1000)} mm` },
+      ...(this.clutchRod ? [{ title: 'Pédale d’embrayage', tabs: D, zoom: [-140, 20, 0.8] as [number, number, number], at: v3(PEDAL.x - 0.02, PEDAL.pad + 0.035, PEDAL.clutchZ), value: (v: Vehicle) => `${f(v.clutch.pedal * 100)} % · disque ${f(v.clutch.engagement() * 100)} % serré` }] : []),
+      { title: 'Levier et tringles', tabs: D, zoom: [-140, 34, 0.9], at: v3(LEVER.x, LEVER.y + 0.125, 0), value: (v) => (v.gearbox.isShifting && v.gearbox.kind !== 'double' && v.gearbox.kind !== 'automatique' ? 'synchronisation…' : v.gearbox.gear === 0 ? 'point mort' : v.gearbox.gear === -1 ? 'marche arrière' : `rapport ${v.gearbox.gear}`) },
       { title: 'Frein à main', tabs: D, zoom: [150, 30, 1.1], at: HANDBRAKE.clone().add(v3(0.15, 0.03, 0)), value: (v) => (v.handbrakeEff > 0.03 ? `câble tendu à ${f(v.handbrakeEff * 100)} %` : 'desserré') },
     );
   }

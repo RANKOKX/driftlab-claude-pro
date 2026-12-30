@@ -68,7 +68,7 @@ export class Mirrors {
   private count = 0;
 
   /** @param eye œil du conducteur (repère châssis). @param swap change la matière d'une pièce de la voiture. */
-  constructor(private readonly root: THREE.Object3D, private readonly eye: THREE.Vector3, private readonly swap: (mesh: THREE.Mesh, mat: THREE.Material) => void) {}
+  constructor(private readonly root: THREE.Object3D, private readonly eye: THREE.Vector3, private readonly swap: (mesh: THREE.Mesh, mat: THREE.Material) => void, private readonly spot = new THREE.Vector3(0.12, 0.6, 0)) {}
 
   /**
    * @param center centre de la glace. @param aim direction que le conducteur y voit : la glace est orientée pour cela, comme on règle un vrai
@@ -99,7 +99,7 @@ export class Mirrors {
     cam.layers.enable(MIRROR);
     // vue prise entre les trois glaces, vers l'arrière, voiture masquée
     cam.up.set(0, 1, 0).applyQuaternion(root.quaternion);
-    root.localToWorld(cam.position.set(0.12, 0.6, 0));
+    root.localToWorld(cam.position.copy(this.spot));
     this.from.value.copy(cam.position);
     cam.lookAt(root.localToWorld(new THREE.Vector3(-12, 0.1, 0)));
     r.getDrawingBufferSize(this.size);
@@ -130,6 +130,13 @@ export class Mirrors {
     root.visible = was;
     if (this.count === 1) for (const g of this.glasses) this.swap(g.mesh, g.live);
   }
+
+  dispose(): void {
+    for (const g of this.glasses) g.live.dispose();
+    this.image?.dispose();
+    this.raw?.depthTexture?.dispose();
+    this.raw?.dispose();
+  }
 }
 
 /** Normale d'une glace qui montre la direction `aim` à un œil donné (bissectrice). */
@@ -139,25 +146,25 @@ const facing = (eye: THREE.Vector3, center: THREE.Vector3, aim: THREE.Vector3): 
 const INNER = { c: new THREE.Vector3(0.0005, 0.7255, 0), tilt: 0.171, aim: new THREE.Vector3(-1, -0.012, 0) };
 
 /** Tourne le rétroviseur central vers le conducteur : la coque et sa glace pivotent ensemble autour de leur rotule. */
-export function innerTurn(eye: THREE.Vector3): THREE.Matrix4 {
+export function innerTurn(eye: THREE.Vector3, at = INNER.c): THREE.Matrix4 {
   const basis = (n: THREE.Vector3): THREE.Matrix4 => {
     const side = new THREE.Vector3(0, 1, 0).cross(n).normalize();
     return new THREE.Matrix4().makeBasis(side, n.clone().cross(side), n);
   };
   const from = basis(new THREE.Vector3(-Math.cos(INNER.tilt), Math.sin(INNER.tilt), 0));
-  const { x, y, z } = INNER.c;
-  return new THREE.Matrix4().makeTranslation(x, y, z).multiply(basis(facing(eye, INNER.c, INNER.aim))).multiply(from.transpose()).multiply(new THREE.Matrix4().makeTranslation(-x, -y, -z));
+  const { x, y, z } = at;
+  return new THREE.Matrix4().makeTranslation(x, y, z).multiply(basis(facing(eye, at, INNER.aim))).multiply(from.transpose()).multiply(new THREE.Matrix4().makeTranslation(-x, -y, -z));
 }
 
 /** Glace du rétroviseur central, posée 23 mm devant le milieu de la coque. */
-export function innerGlass(eye: THREE.Vector3): { geometry: THREE.BufferGeometry; center: THREE.Vector3; aim: THREE.Vector3 } {
+export function innerGlass(eye: THREE.Vector3, at = INNER.c): { geometry: THREE.BufferGeometry; center: THREE.Vector3; aim: THREE.Vector3 } {
   const [w, h] = [0.236, 0.055];
   const s = new THREE.Shape();
   const [x, y, q] = [w / 2, h / 2, h * 0.42];
   s.moveTo(-x + q, -y).lineTo(x - q, -y).absarc(x - q, -y + q, q, -Math.PI / 2, 0, false).lineTo(x, y - q).absarc(x - q, y - q, q, 0, Math.PI / 2, false);
   s.lineTo(-x + q, y).absarc(-x + q, y - q, q, Math.PI / 2, Math.PI, false).lineTo(-x, -y + q).absarc(-x + q, -y + q, q, Math.PI, 1.5 * Math.PI, false);
-  const turn = innerTurn(eye);
-  const center = INNER.c.clone().add(new THREE.Vector3(-0.0225, 0.001, 0));
+  const turn = innerTurn(eye, at);
+  const center = at.clone().add(new THREE.Vector3(-0.0225, 0.001, 0));
   const geometry = new THREE.ShapeGeometry(s, 6).rotateY(-Math.PI / 2).rotateZ(-INNER.tilt).translate(center.x, center.y, center.z).applyMatrix4(turn);
   return { geometry, center: center.applyMatrix4(turn), aim: INNER.aim };
 }

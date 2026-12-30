@@ -1,4 +1,5 @@
 import type { Vehicle } from '../sim/vehicle';
+import { PLAY } from './edition';
 import type { PanelActions } from './techPanel';
 
 /** Commandes utiles en conduite, à la souris : éclairage, portières, essais de choc. */
@@ -7,8 +8,10 @@ export class DriveBar {
   private readonly list: { el: HTMLButtonElement; on: () => boolean }[] = [];
   private acc = 1;
   private readonly sky: { el: HTMLButtonElement; name: () => string };
+  private readonly hybrid: { el: HTMLButtonElement; name: () => string | null };
 
-  constructor(v: Vehicle, a: PanelActions & { weather: () => void; weatherName: () => string }, canvas: HTMLCanvasElement) {
+  /** @param car la voiture du moment. */
+  constructor(car: () => Vehicle, a: PanelActions & { weather: () => void; weatherName: () => string; camera: () => void; mode: () => void; modeName: () => string | null }, canvas: HTMLCanvasElement) {
     this.el.id = 'drivebar';
     this.el.setAttribute('aria-label', 'Commandes de la voiture');
     const mk = (text: string, act: () => void, on: (() => boolean) | null = null): void => {
@@ -23,26 +26,43 @@ export class DriveBar {
       this.el.append(b);
       if (on) this.list.push({ el: b, on });
     };
-    const h = v.harness;
-    mk('Phares', () => (v.electrical.headlights = !v.electrical.headlights), () => v.electrical.headlights);
-    mk('◀ Clignotant', () => ([h.leftOn, h.rightOn] = [!h.leftOn, false]), () => h.leftOn && h.relay);
-    mk('Clignotant ▶', () => ([h.rightOn, h.leftOn] = [!h.rightOn, false]), () => h.rightOn && h.relay);
+    const { lab } = PLAY;
+    mk('Garage', a.garage);
+    if (!lab) {
+      mk('Carte', a.map);
+      mk('Caméra', a.camera);
+    }
+    mk('Phares', () => (car().electrical.headlights = !car().electrical.headlights), () => car().electrical.headlights);
+    const turn = (left: boolean) => (): void => {
+      const h = car().harness;
+      [h.leftOn, h.rightOn] = left ? [!h.leftOn, false] : [false, !h.rightOn];
+    };
+    if (lab) {
+      mk('◀ Clignotant', turn(true), () => car().harness.leftOn && car().harness.relay);
+      mk('Clignotant ▶', turn(false), () => car().harness.rightOn && car().harness.relay);
+    }
     mk('Nuit', a.night, a.isNight);
     mk('Temps', a.weather, () => a.weatherName() !== 'clair');
     this.sky = { el: this.list[this.list.length - 1].el, name: a.weatherName };
+    mk('Hybride', a.mode, () => a.modeName() !== 'auto');
+    this.hybrid = { el: this.list[this.list.length - 1].el, name: a.modeName };
+    const doors = (): Vehicle['panels'] => car().panels.filter((p) => p.spec.id.startsWith('porte'));
     mk('Portières', () => {
-      const [l, r] = [v.panel('porteG'), v.panel('porteD')];
-      const open = l.isOpen || r.isOpen;
-      for (const p of [l, r]) if (p.isOpen === open) p.toggle();
-    }, () => v.panel('porteG').isOpen || v.panel('porteD').isOpen);
-    mk('Capot', () => v.panel('capot').toggle(), () => v.panel('capot').isOpen);
-    mk('Coffre', () => v.panel('coffre').toggle(), () => v.panel('coffre').isOpen);
-    mk('Vitres', () => (v.windowTarget = v.windowTarget ? 0 : 1), () => v.windowTarget > 0);
-    mk('Crash-test 56 km/h', () => a.crash('wall'));
-    mk('Poteau 32 km/h', () => a.crash('pole'));
+      const open = doors().some((p) => p.isOpen);
+      for (const p of doors()) if (p.isOpen === open) p.toggle();
+    }, () => doors().some((p) => p.isOpen));
+    const panel = (id: 'capot' | 'coffre'): Vehicle['panels'][number] | undefined => car().panels.find((p) => p.spec.id === id);
+    for (const [text, id] of [['Capot', 'capot'], ['Coffre', 'coffre']] as const) if (lab || id === 'capot') mk(text, () => panel(id)?.toggle(), () => !!panel(id)?.isOpen);
+    if (lab) mk('Vitres', () => (car().windowTarget = car().windowTarget ? 0 : 1), () => car().windowTarget > 0);
+    if (lab) {
+      mk('Crash-test 56 km/h', () => a.crash('wall'));
+      mk('Poteau 32 km/h', () => a.crash('pole'));
+    }
     mk('Réparer', a.repair);
-    mk('Carte', a.map);
-    mk('Contrôle technique', a.audit);
+    if (lab) {
+      mk('Carte', a.map);
+      mk('Contrôle technique', a.audit);
+    }
     document.body.append(this.el);
   }
 
@@ -53,5 +73,8 @@ export class DriveBar {
     for (const b of this.list) b.el.setAttribute('aria-pressed', String(b.on()));
     const t = `Temps : ${this.sky.name()}`;
     if (this.sky.el.textContent !== t) this.sky.el.textContent = t;
+    const m = this.hybrid.name();
+    this.hybrid.el.style.display = m ? '' : 'none';
+    if (m && this.hybrid.el.textContent !== `Hybride : ${m}`) this.hybrid.el.textContent = `Hybride : ${m}`;
   }
 }

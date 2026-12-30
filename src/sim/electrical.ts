@@ -11,6 +11,8 @@ export interface ElectricalInputs {
   health: number;
   /** Courant total du faisceau (A) s'il est calculé circuit par circuit ; sinon les valeurs forfaitaires de la fiche. */
   harness?: number;
+  /** Convertisseur branché sur la batterie haute tension (A disponibles) : il remplace l'alternateur. */
+  converter?: number;
 }
 
 /**
@@ -81,7 +83,7 @@ export class ElectricalSystem {
     this.loadCurrent = il;
 
     // alternateur : alimente les consommateurs, le reste recharge la batterie jusqu'à la tension régulée
-    const altMax = inp.running ? this.alternatorMax(rpm) : 0;
+    const altMax = inp.converter ? inp.converter : inp.running ? this.alternatorMax(rpm) : 0;
     this.alternatorActive = altMax > 0;
 
     // démarreur : courant de l'induit, contacteur à hystérésis
@@ -126,7 +128,7 @@ export class ElectricalSystem {
     this.soc = clamp(this.soc + ((ib > 0 ? ib * 0.95 : ib) * dt) / cap, 0, 1);
 
     // couple prélevé par l'alternateur : P = U·I / rendement, au vilebrequin
-    this.alternatorTorque = altMax > 0 ? (this.voltage * ialt) / (sp.alternator.efficiency * Math.max(inp.engineOmega, 30)) : 0;
+    this.alternatorTorque = altMax > 0 && !inp.converter ? (this.voltage * ialt) / (sp.alternator.efficiency * Math.max(inp.engineOmega, 30)) : 0;
 
     // calculateur : décroche sous la tension minimale (reprend 0,5 V plus haut)
     if (inp.ignition) {

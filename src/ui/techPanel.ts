@@ -1,5 +1,5 @@
-import type { Mechanics } from '../render/mechanics';
-import { strokeAt, type Stroke } from '../render/mechanics';
+import { strokeAt, type MechView, type Stroke } from '../render/mechShared';
+import { BOX_NAME, gearText } from '../render/modular/labels';
 import type { System } from '../render/focus';
 import { DEG, RAD_TO_RPM, TAU, clamp, wrap } from '../sim/math';
 import { TREAD_NEW_MM } from '../sim/tireState';
@@ -27,12 +27,12 @@ type Row = [label: string, value: string, level?: Level];
 interface Page {
   title: string;
   text: string;
-  height: number;
+  height: number | ((v: Vehicle) => number);
   /** Interrupteurs d'essai affichés sous le schéma. */
   switches?: SwitchId[];
   /** Clic dans le schéma (coordonnées en px). */
   click?: (y: number, v: Vehicle) => void;
-  draw: (c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: Mechanics) => void;
+  draw: (c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: MechView) => void;
   rows: (v: Vehicle) => Row[];
 }
 
@@ -68,25 +68,30 @@ export interface PanelActions {
   audit: () => void;
   /** Ouvre la carte de la ville. */
   map: () => void;
+  /** Conduit la voiture au garage. */
+  garage: () => void;
 }
 
 const history: number[] = [];
 
 /** Les quatre cylindres (piston, temps en cours) puis la pression mesurée dans le cylindre 1 sur un cycle complet. */
-function drawEngine(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: Mechanics): void {
+function drawEngine(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: MechView): void {
   const e = v.engine;
   const n = v.spec.engine.cylinders;
-  const cw = (w - 3 * 8) / n;
+  const rows = n > 6 ? 2 : 1; // au-delà de six cylindres : deux rangées
+  const cols = Math.ceil(n / rows);
+  const cw = (w - (cols - 1) * 8) / cols;
   for (let i = 0; i < n; i++) {
     const phi = wrap(m.clock.psi - e.fireOffset(i), 2 * TAU);
     const st = strokeAt(phi / DEG);
     const burns = e.traces[i].x[20] > 0.5 && e.traces[i].T[15] > 750; // y a-t-il vraiment combustion (injection non coupée, contact mis) ?
     const name = st === 'combustion' && !burns ? 'détente' : cw < 64 ? SHORT[st] : st;
-    const x = i * (cw + 8);
-    const top = 16;
-    const ht = 62;
+    const x = (i % cols) * (cw + 8);
+    const top = 16 + Math.floor(i / cols) * 51;
+    const ht = rows > 1 ? 34 : 62;
     const drop = e.kin.drop(wrap(phi, TAU)) / v.spec.engine.stroke;
-    const py = top + 5 + drop * (ht - 24);
+    const ph0 = rows > 1 ? 9 : 16;
+    const py = top + 5 + drop * (ht - ph0 - 8);
     c.fillStyle = 'rgba(255,255,255,.05)';
     c.fillRect(x + 8, top, cw - 16, ht);
     c.fillStyle = burns || st === 'admission' || st === 'compression' ? STROKE_COLOR[st] : BLUE;
@@ -94,12 +99,12 @@ function drawEngine(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicl
     c.fillRect(x + 8, top, cw - 16, py - top);
     c.globalAlpha = 1;
     c.fillStyle = '#d5dae2';
-    c.fillRect(x + 9, py, cw - 18, 16);
+    c.fillRect(x + 9, py, cw - 18, ph0);
     c.strokeStyle = '#7d8794';
     c.lineWidth = 1.5;
     c.strokeRect(x + 7.5, top - 0.5, cw - 15, ht);
-    label(c, e.plugs[i] ? `${i + 1}` : `${i + 1} · débranchée`, x + cw / 2, 7, e.plugs[i] ? DIM : '#ffb020', e.plugs[i] ? 11 : 9.5, 'center', 600);
-    label(c, name, x + cw / 2, top + ht + 11, INK, 10, 'center', 600);
+    label(c, e.plugs[i] ? `${i + 1}` : rows > 1 ? `${i + 1} ⚠` : `${i + 1} · débranchée`, x + cw / 2, top - 9, e.plugs[i] ? DIM : '#ffb020', e.plugs[i] ? 11 : 9.5, 'center', 600);
+    if (rows === 1) label(c, name, x + cw / 2, top + ht + 11, INK, cw < 46 ? 8.5 : 10, 'center', 600);
   }
   // pression du cylindre 1 (relevé réel du calcul thermodynamique)
   const y0 = 122;
@@ -152,14 +157,126 @@ function drawEngine(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicl
 }
 
 /** Où va l'énergie de l'essence, puis le cycle pression-volume du cylindre 1 : son aire est le travail fourni au vilebrequin. */
-function drawChain(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: Mechanics): void {
+/** Trajet de l'énergie d'une voiture électrique ou hybride : essence et batterie d'un côté, roues de l'autre, pertes entre les deux. */
+function drawPower(c: CanvasRenderingContext2D, w: number, _h: number, v: Vehicle): void {
+  const p = v.power!;
+  const e = v.engine.power;
+  const motors = p.units.flatMap((u) => u.motors);
+  const shaft = motors.reduce((s, m) => s + m.torque * m.omega, 0);
+  const loss = motors.reduce((s, m) => s + m.loss, 0);
+  const b = p.battery;
+  const heat = b.amps * b.amps * b.resistance;
+  const chem = Math.max(e.chemical, 0);
+  const list: [string, number, string][] = [];
+  if (v.thermal) list.push([v.spec.engine.diesel ? 'Gazole brûlé' : 'Essence brûlée', chem, ORANGE], ['Donné par le moteur thermique', v.clutchPower || Math.max(e.gasWork - e.friction, 0), ORANGE]);
+  list.push([p.power >= 0 ? 'Donné par la batterie' : 'Rendu à la batterie', p.power, p.power >= 0 ? AMBER : GREEN], [shaft >= 0 ? 'Moteurs électriques : poussée' : 'Moteurs électriques : freinage récupéré', shaft, shaft >= 0 ? BLUE : GREEN], ['Chaleur : bobinages, fer, onduleurs', loss, GREY], ['Chaleur : batterie', heat, GREY], [v.wheelPower >= 0 ? 'Arrive aux roues' : 'Repris aux roues', v.wheelPower, GREEN]);
+  const max = Math.max(...list.map((q) => Math.abs(q[1])), 5000);
+  label(c, 'Où va l’énergie en ce moment', 0, 7, INK, 12, 'left', 600);
+  list.forEach(([name, P, col], i) => {
+    const y = 22 + i * 27;
+    label(c, name, 0, y + 6, DIM, 11);
+    label(c, `${fr(Math.abs(P) / 1000, 1)} kW`, w, y + 6, INK, 11, 'right', 600);
+    bar(c, 0, y + 14, w, 6, Math.abs(P) / max, col);
+  });
+}
+
+/** Courants des trois phases du premier moteur, puis couple disponible selon le régime, avec le point où il travaille. */
+function drawTraction(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: MechView): void {
+  const p = v.power;
+  if (!p) return;
+  const b = p.battery;
+  label(c, 'Batterie', 0, 7, INK, 12, 'left', 600);
+  label(c, `${fr(b.soc * 100)} % · ${fr(b.energyKWh, 1)} kWh sur ${fr(b.spec.kWh, 1)}`, w, 7, INK, 11, 'right', 600);
+  bar(c, 0, 17, w, 9, b.soc, b.soc < 0.12 ? RED : b.soc < 0.3 ? AMBER : GREEN);
+  const mid = w / 2;
+  const P = p.power;
+  c.fillStyle = 'rgba(255,255,255,.08)';
+  c.fillRect(0, 48, w, 8);
+  const L = Math.min(Math.abs(P) / (P > 0 ? b.spec.power : b.spec.charge), 1) * mid;
+  c.fillStyle = P > 0 ? AMBER : GREEN;
+  c.fillRect(P > 0 ? mid : mid - L, 48, L, 8);
+  c.fillStyle = INK;
+  c.fillRect(mid - 1, 45, 2, 14);
+  label(c, 'se recharge', 0, 40, DIM, 10.5);
+  label(c, P > 60 ? `donne ${fr(P / 1000, 1)} kW` : P < -60 ? `reçoit ${fr(-P / 1000, 1)} kW` : 'au repos', mid, 40, INK, 11, 'center', 600);
+  label(c, 'se vide', w, 40, DIM, 10.5, 'right');
+  // trois phases
+  const list = p.units.flatMap((u, k) => u.motors.map((q, j) => ({ u, q, k, j })));
+  const first = list.reduce((a, x) => (Math.abs(x.q.iq) > Math.abs(a.q.iq) ? x : a), list[0]);
+  const idx = list.indexOf(first);
+  const y0 = 92;
+  const ph = 62;
+  label(c, 'Courant dans les trois bobinages : il fait tourner le champ', 0, y0 - 12, INK, 11.5, 'left', 600);
+  c.strokeStyle = GRID;
+  c.beginPath();
+  c.moveTo(0, y0 + ph / 2);
+  c.lineTo(w, y0 + ph / 2);
+  c.stroke();
+  const amp = Math.min(Math.hypot(first.q.iq, first.q.id) / first.q.iMax, 1);
+  const th = m.clock.fields[idx] ?? 0;
+  [ORANGE, GREEN, BLUE].forEach((col, k) => {
+    c.strokeStyle = col;
+    c.lineWidth = 2;
+    c.beginPath();
+    for (let i = 0; i <= 90; i++) {
+      const y = y0 + ph / 2 - (ph / 2 - 3) * amp * Math.cos(th + (i / 90) * 2 * TAU - (k * TAU) / 3);
+      c[i ? 'lineTo' : 'moveTo']((w * i) / 90, y);
+    }
+    c.stroke();
+    label(c, 'ABC'[k], w - 34 + k * 14, y0 + ph + 9, col, 11, 'left', 700);
+  });
+  label(c, `${fr(Math.hypot(first.q.iq, first.q.id))} A crête sur ${fr(first.q.iMax)}`, 0, y0 + ph + 9, DIM, 10.5);
+  // couple disponible
+  const y1 = y0 + ph + 42;
+  const h1 = h - y1 - 18;
+  const x0 = 32;
+  const pw = w - x0 - 4;
+  label(c, 'Couple (N·m) selon le régime du rotor', 0, y1 - 12, INK, 11.5, 'left', 600);
+  const s = first.q.spec;
+  const Y = (t: number): number => y1 + h1 * (1 - clamp(t / (s.torque * 1.08), 0, 1));
+  for (const g of [0, 0.5, 1]) {
+    c.strokeStyle = GRID;
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(x0, Y(s.torque * g) + 0.5);
+    c.lineTo(x0 + pw, Y(s.torque * g) + 0.5);
+    c.stroke();
+    label(c, fr(s.torque * g), x0 - 5, Y(s.torque * g), DIM, 10, 'right');
+  }
+  const volts = Math.max(b.volts, b.spec.volts * 0.7);
+  c.beginPath();
+  for (let i = 0; i <= 60; i++) c[i ? 'lineTo' : 'moveTo'](x0 + (pw * i) / 60, Y(first.q.limit((s.maxRpm * i) / 60 / RAD_TO_RPM, volts).torque));
+  c.strokeStyle = BLUE;
+  c.lineWidth = 2;
+  c.stroke();
+  c.lineTo(x0 + pw, y1 + h1);
+  c.lineTo(x0, y1 + h1);
+  c.closePath();
+  c.fillStyle = 'rgba(57,135,229,.14)';
+  c.fill();
+  for (const x of list) {
+    if (x.q.spec !== s && x.k !== first.k) continue;
+    c.fillStyle = x.q.torque * x.q.omega < 0 ? '#46d08c' : '#ffb020';
+    c.strokeStyle = '#14181f';
+    c.beginPath();
+    c.arc(x0 + pw * clamp(Math.abs(x.q.rpm) / s.maxRpm, 0, 1), Y(Math.abs(x.q.torque)), 5, 0, TAU);
+    c.fill();
+    c.stroke();
+  }
+  label(c, '0', x0, y1 + h1 + 10, DIM, 10);
+  label(c, `${fr(s.maxRpm)} tr/min`, x0 + pw, y1 + h1 + 10, DIM, 10, 'right');
+  label(c, 'point jaune : pousse · vert : récupère', x0 + pw / 2, y1 + h1 + 10, DIM, 10, 'center');
+}
+
+function drawChain(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle, m: MechView): void {
+  if (v.power) return drawPower(c, w, h, v);
   const e = v.engine;
   const p = e.power;
   const wheels = v.wheelPower;
   const clutch = v.clutchPower;
   const chem = Math.max(p.chemical, 0);
   const list: [string, number, string][] = [
-    ['Essence brûlée', chem, ORANGE],
+    [v.spec.engine.diesel ? 'Gazole brûlé' : 'Essence brûlée', chem, ORANGE],
     ['Perdu dans l’échappement', Math.max(p.exhaust, 0), GREY],
     ['Perdu dans les parois', Math.max(p.wall, 0), GREY],
     ['Frottements du moteur', p.friction + Math.max(p.accessories, 0), GREY],
@@ -169,7 +286,7 @@ function drawChain(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle
   // élan du vilebrequin et du volant : il prend de l'énergie quand le régime monte, la rend quand il descend
   const spin = p.gasWork - p.friction - p.accessories - clutch;
   list.splice(4, 0, [spin >= 0 ? 'Mis en réserve dans le volant moteur' : 'Rendu par le volant moteur', spin, GREY]);
-  label(c, 'Où va l’énergie de l’essence', 0, 7, INK, 12, 'left', 600);
+  label(c, v.spec.engine.diesel ? 'Où va l’énergie du gazole' : 'Où va l’énergie de l’essence', 0, 7, INK, 12, 'left', 600);
   const max = Math.max(chem, wheels, 4000);
   list.forEach(([name, P, col], i) => {
     const y = 22 + i * 27;
@@ -307,8 +424,8 @@ function drawElectric(c: CanvasRenderingContext2D, w: number, h: number, v: Vehi
   arrow(cw, 19, cw + 40, 19, -e.alternatorCurrent);
   arrow(cw, 80, cw + 40, 80, e.loadCurrent);
   c.strokeStyle = 'rgba(255,255,255,.18)';
-  node(0, 0, cw, 'Démarreur', `${fr(e.starterCurrent)} A`, e.contactClosed);
-  node(cw + 40, 0, cw, 'Alternateur', `${fr(e.alternatorCurrent)} A`, e.alternatorActive);
+  node(0, 0, cw, 'Démarreur', v.power ? 'moteur électrique' : `${fr(e.starterCurrent)} A`, e.contactClosed);
+  node(cw + 40, 0, cw, v.power ? 'Convertisseur' : 'Alternateur', `${fr(e.alternatorCurrent)} A`, e.alternatorActive);
   node(0, 62, cw, 'Batterie', `${fr(e.soc * 100)} %`, Math.abs(e.batteryCurrent) > 0.5);
   node(cw + 40, 62, cw, 'Consommateurs', `${fr(e.loadCurrent)} A`, e.loadCurrent > 0.5);
   // un circuit par ligne : fusible, tension à l'appareil, courant (barre : part du calibre du fusible)
@@ -359,12 +476,21 @@ const FUSE_H = 19;
 /** Caisse vue de dessus (contour d'origine en pointillé, tôle actuelle en plein), puis l'effort relevé pendant le choc. */
 function drawBody(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle): void {
   const k = v.crash;
-  const sc = (w - 8) / 4.75;
-  const cx = w / 2 + 0.08 * sc;
+  const { front, rear } = v.plan.reach;
+  const sc = Math.min((w - 8) / (front + rear - 0.09), 84);
+  const cx = w / 2 + ((rear - front) / 2 + 0.08) * sc;
   const cy = 72;
-  const ring = k.nodes
-    .map((n, i) => ({ n, i }))
-    .filter(({ n }) => (n.region === 'avant' && n.p.y === -0.04) || (n.region === 'arrière' && n.p.y === 0) || ((n.region === 'gauche' || n.region === 'droite') && n.p.y === -0.05))
+  // contour : à chaque endroit du tour, le point le plus en dehors
+  const far = new Map<string, { n: (typeof k.nodes)[number]; i: number; d: number }>();
+  k.nodes.forEach((n, i) => {
+    const side = n.region === 'gauche' || n.region === 'droite';
+    if (!side && n.region !== 'avant' && n.region !== 'arrière') return;
+    const key = `${n.region}${(side ? n.p.x : n.p.z).toFixed(2)}`;
+    const d = side ? Math.abs(n.p.z) : Math.abs(n.p.x);
+    const old = far.get(key);
+    if (!old || d > old.d) far.set(key, { n, i, d });
+  });
+  const ring = [...far.values()]
     .sort((a, b) => Math.atan2(a.n.p.z, a.n.p.x * 0.45) - Math.atan2(b.n.p.z, b.n.p.x * 0.45));
   const X = (x: number): number => cx + x * sc;
   const Y = (z: number): number => cy + z * sc;
@@ -406,8 +532,8 @@ function drawBody(c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle)
     c.lineTo(X(p.hinge.x - 1.4 * Math.cos(p.angle)), Y(p.hinge.z + s * 1.4 * Math.sin(p.angle)));
     c.stroke();
   }
-  label(c, 'avant', X(1.72), Y(0), DIM, 10.5, 'center');
-  label(c, 'arrière', X(-1.75), Y(0), DIM, 10.5, 'center');
+  label(c, 'avant', X(front - 0.7), Y(0), DIM, 10.5, 'center');
+  label(c, 'arrière', X(0.67 - rear), Y(0), DIM, 10.5, 'center');
   // effort / enfoncement
   const y0 = 176;
   const ph = h - y0 - 20;
@@ -488,20 +614,26 @@ function drawBrakes(c: CanvasRenderingContext2D, w: number, _h: number, v: Vehic
   }
 }
 
+/** Vitesses de chaque arbre, du moteur aux roues motrices. */
+function shafts(v: Vehicle): [string, number, string][] {
+  const g = v.gearbox;
+  const list: [string, number, string][] = [];
+  if (v.thermal) list.push(['Moteur', v.engine.omega, BLUE]);
+  if (g.kind !== 'reducteur') list.push([v.spec.gearbox.converter ? 'Entrée de boîte (après convertisseur)' : 'Arbre primaire (après embrayage)', v.inputOmega, BLUE], ['Arbre de transmission (après boîte)', g.finalRatio * v.shafts.carrier, GREEN]);
+  for (const u of v.power?.units ?? []) if (u.place === 'avant' || u.place === 'arriere') list.push([`Rotor électrique ${u.place === 'avant' ? 'avant' : 'arrière'}`, u.motors[0].omega, AMBER]);
+  const W = ['avant gauche', 'avant droite', 'arrière gauche', 'arrière droite'];
+  v.corners.forEach((k, i) => k.axle.driven && list.push([`Roue ${W[i]} (après pont)`, k.omega, ORANGE]));
+  return list;
+}
+
 function drawDrive(c: CanvasRenderingContext2D, w: number, _h: number, v: Vehicle): void {
-  const wC = 0.5 * (v.corners[2].omega + v.corners[3].omega);
-  const list: [string, number, string][] = [
-    ['Moteur', v.engine.omega, BLUE],
-    ['Arbre primaire (après embrayage)', v.inputOmega, BLUE],
-    ['Arbre de transmission (après boîte)', v.gearbox.finalRatio * wC, GREEN],
-    ['Roue arrière gauche (après pont)', v.corners[2].omega, ORANGE],
-    ['Roue arrière droite (après pont)', v.corners[3].omega, ORANGE],
-  ];
+  const list = shafts(v);
+  const top = Math.max(7600, v.spec.engine.limiterRpm * 1.05, ...(v.power?.units.map((u) => u.motors[0].spec.maxRpm) ?? []));
   list.forEach(([name, om, col], i) => {
     const y = i * 32;
     label(c, name, 0, y + 7, DIM, 11);
     label(c, `${fr(om * RAD_TO_RPM)} tr/min`, w, y + 7, INK, 11, 'right', 600);
-    bar(c, 0, y + 15, w, 7, Math.abs(om * RAD_TO_RPM) / 7600, col);
+    bar(c, 0, y + 15, w, 7, Math.abs(om * RAD_TO_RPM) / top, col);
   });
 }
 
@@ -646,24 +778,47 @@ const PAGES: Record<System, Page> = {
     switches: ['audit'],
     draw: () => undefined,
     rows: (v) => [
-      ['Moteur', v.engine.running ? `${fr(v.rpm)} tr/min` : 'arrêté'],
-      ['Essence', `${fr(v.fuel.volumeL, 1)} L`, v.fuel.leakLps > 0.001 ? 'bad' : low(v.fuel.volumeL, 7, 3)],
-      ['Batterie', `${fr(v.electrical.voltage, 1)} V`],
+      ...(v.thermal ? ([['Moteur', v.engine.running ? `${fr(v.rpm)} tr/min` : v.power ? 'en veille' : 'arrêté'], [v.spec.engine.diesel ? 'Gazole' : 'Essence', `${fr(v.fuel.volumeL, 1)} L`, v.fuel.leakLps > 0.001 ? 'bad' : low(v.fuel.volumeL, 7, 3)]] as Row[]) : []),
+      ...(v.power ? ([['Batterie haute tension', `${fr(v.power.battery.soc * 100)} % · ${fr(v.power.battery.volts)} V`, low(v.power.battery.soc * 100, 15, 6)]] as Row[]) : []),
+      ['Batterie 12 V', `${fr(v.electrical.voltage, 1)} V`],
       ['Freins', `${fr(Math.max(...v.brakes.discT))} °C`, high(Math.max(...v.brakes.discT), 450, 650)],
-      ['Embrayage', `${fr(v.clutch.liningC)} °C`, high(v.clutch.liningC, 250, 380)],
+      ...(v.gearbox.kind !== 'reducteur' && !v.spec.gearbox.converter ? ([['Embrayage', `${fr(v.clutch.liningC)} °C`, high(v.clutch.liningC, 250, 380)]] as Row[]) : []),
       ['Pneus', `${fr(Math.max(...v.tires.map((t) => t.surfC)))} °C`, high(Math.max(...v.tires.map((t) => t.surfC)), 120, 170)],
     ],
   },
   chaine: {
     title: 'De l’essence aux roues',
     text: 'Rien ne pousse la voiture à part cette chaîne. Débranche une bougie ou la pompe : le maillon s’arrête, et la voiture avec.',
-    height: 377,
+    height: (v) => (v.power ? 22 + (v.thermal ? 7 : 5) * 27 : 377),
     switches: ['plugs', 'pump'],
     draw: drawChain,
     rows: (v) => [
       ['Vitesse', `${fr(Math.abs(v.speed) * 3.6)} km/h`],
-      ['Durée de combustion', v.engine.power.chemical > 300 ? `${fr(v.engine.burnDeg)}° de vilebrequin` : '—'],
+      ...(v.thermal ? ([['Durée de combustion', v.engine.power.chemical > 300 ? `${fr(v.engine.burnDeg)}° de vilebrequin` : '—']] as Row[]) : []),
+      ...(v.power ? ([['Mode', MODE_TEXT[v.power.mode]]] as Row[]) : []),
     ],
+  },
+  traction: {
+    title: 'Moteurs électriques',
+    text: 'L’onduleur découpe le courant de la batterie en trois courants décalés. Ils allument les bobines l’une après l’autre : le champ tourne et entraîne le rotor. Lève le pied : le même moteur devient générateur et recharge la batterie.',
+    height: 312,
+    draw: drawTraction,
+    rows: (v) => {
+      const p = v.power;
+      if (!p) return [];
+      const b = p.battery;
+      const all = p.units.flatMap((u) => u.motors);
+      const hot = Math.max(...all.map((q) => q.winding));
+      return [
+        ['Tension et courant', `${fr(b.volts)} V · ${fr(b.amps)} A`],
+        ['Température de la batterie', `${fr(b.temp)} °C`, high(b.temp, 48, 58)],
+        ['Puissance mécanique', `${fr(all.reduce((s, q) => s + q.torque * q.omega, 0) / 1000, 1)} kW`],
+        ['Bobinage le plus chaud', `${fr(hot)} °C`, high(hot, 140, 165)],
+        ['Freinage récupéré', `${fr(100 * Math.max(p.regenF, p.regenR))} %`],
+        ['Énergie rendue depuis le départ', `${fr(b.back / 3.6e6, 2)} kWh`],
+        ['Relais haute tension', b.cut ? 'coupés par le choc' : b.closed ? 'fermés' : 'ouverts', b.cut ? 'bad' : 'ok'],
+      ];
+    },
   },
   moteur: {
     title: 'Moteur 4 temps',
@@ -674,12 +829,13 @@ const PAGES: Record<System, Page> = {
     rows: (v) => {
       const e = v.engine;
       return [
-        ['Régime réel', `${fr(v.rpm)} tr/min`, e.fuelCut ? 'bad' : v.rpm > 7000 ? 'warn' : 'ok'],
+        ['Régime réel', `${fr(v.rpm)} tr/min`, e.fuelCut ? 'bad' : v.rpm > v.spec.engine.limiterRpm - 400 ? 'warn' : 'ok'],
         ['Couple au volant moteur', `${fr(e.netTorque)} N·m`],
         ['Gaz brûlés', `${fr(Math.max(...e.traces[0].Tb) - 273)} °C max`],
         ['Durée de combustion', e.power.chemical > 300 ? `${fr(e.burnDeg)}°` : '—'],
-        ['Avance à l’allumage', `${fr(e.sparkAdv)}°`],
-        ['Cliquetis', e.knockRetard > 3 ? `retard ${fr(e.knockRetard)}°` : 'non', high(e.knockRetard, 3, 9)],
+        [v.spec.engine.diesel ? 'Avance à l’injection' : 'Avance à l’allumage', `${fr(e.sparkAdv)}°`],
+        ...(v.spec.engine.diesel ? [] : ([['Cliquetis', e.knockRetard > 3 ? `retard ${fr(e.knockRetard)}°` : 'non', high(e.knockRetard, 3, 9)]] as Row[])),
+        ...(e.boost ? ([[e.boost.spec.kind === 'turbo' ? 'Turbo' : 'Compresseur', `${fr(e.boost.bar, 2)} bar · ${fr(e.boost.rpm)} tr/min`]] as Row[]) : []),
         ['Gaz d’échappement', `${fr(e.exhaustTempC)} °C`, high(e.exhaustTempC, 1000, 1150)],
         ['État du moteur', `${fr(v.damage.engine * 100)} %`, low(v.damage.engine * 100, 60, 20)],
       ];
@@ -696,8 +852,8 @@ const PAGES: Record<System, Page> = {
       return [
         ['Volume', `${fr(f.volumeL, 1)} L`, f.leakLps > 0.001 ? 'bad' : low(f.volumeL, 7, 3)],
         ['Consommé', `${fr(f.burnedL, 2)} L`],
-        ['Essence au-dessus de la pompe', `${fr(f.pickupDepth * 1000)} mm`, f.dry ? 'bad' : 'ok'],
-        ['Pression dans la rampe', `${fr(v.engine.rail.bar, 1)} bar`, v.engine.ignition ? low(v.engine.rail.bar, 2.6, 2) : 'ok'],
+        [v.spec.engine.diesel ? 'Gazole au-dessus de la pompe' : 'Essence au-dessus de la pompe', `${fr(f.pickupDepth * 1000)} mm`, f.dry ? 'bad' : 'ok'],
+        ['Pression dans la rampe', `${fr(v.engine.rail.bar, 1)} bar`, v.engine.ignition && !v.spec.engine.diesel && !v.spec.engine.thermo.injection.direct ? low(v.engine.rail.bar, 2.6, 2) : 'ok'],
         ['Fuite', f.leakLps > 0.001 ? `${fr(f.leakLps, 2)} L/s` : 'aucune', f.leakLps > 0.001 ? 'bad' : 'ok'],
         ['Richesse λ (1 = idéal)', v.engine.running && v.engine.fuelFlowKgs > 0 ? fr(v.engine.lambda, 2) : '—'],
       ];
@@ -719,7 +875,7 @@ const PAGES: Record<System, Page> = {
         ['Batterie', e.batteryCurrent > 0.5 ? `se vide, ${fr(e.batteryCurrent)} A` : e.batteryCurrent < -0.5 ? `se recharge, ${fr(-e.batteryCurrent)} A` : 'au repos'],
         ['Charge', `${fr(e.soc * 100)} %`, low(e.soc * 100, 50, 25)],
         ['Témoin de charge', e.chargeWarning ? 'allumé' : 'éteint', e.chargeWarning ? 'warn' : 'ok'],
-        ['Couple pris par l’alternateur', `${fr(e.alternatorTorque, 1)} N·m`],
+        ...(v.power ? [] : ([['Couple pris par l’alternateur', `${fr(e.alternatorTorque, 1)} N·m`]] as Row[])),
         ['Phares', e.headlights ? `${fr(v.harness.beamL.flux + v.harness.beamR.flux)} lumens` : 'éteints'],
         ['Filament de phare', `${fr(v.harness.beamL.T - 273)} °C`],
       ];
@@ -732,6 +888,7 @@ const PAGES: Record<System, Page> = {
     draw: drawCooling,
     rows: (v) => {
       const k = v.cooling;
+      if (!v.thermal) return [['Eau du circuit', `${fr(k.water)} °C`], ['Batterie', `${fr(v.power!.battery.temp)} °C`, high(v.power!.battery.temp, 48, 58)], ['Bobinages', `${fr(Math.max(...v.power!.units.flatMap((u) => u.motors.map((q) => q.winding))))} °C`], ['Ventilateur', v.harness.fanOmega > 5 ? `${fr(v.harness.fanOmega * RAD_TO_RPM)} tr/min` : 'arrêté'], ['Eau dans le circuit', `${fr(k.volume, 1)} L`, low(k.volume, 5, 2.5)]];
       return [
         ['Chaleur reçue par les parois', `${fr(Math.max(v.engine.power.wall, 0) / 1000, 1)} kW`],
         ['Chaleur rendue à l’air', `${fr(k.rejected / 1000, 1)} kW`],
@@ -789,10 +946,11 @@ const PAGES: Record<System, Page> = {
   transmission: {
     title: 'Transmission',
     text: 'Le chemin du couple est en vert. Enfonce l’embrayage : le disque se décolle du volant moteur. En virage, les satellites laissent tourner les roues à des vitesses différentes.',
-    height: 160,
+    height: (v) => shafts(v).length * 32,
     draw: drawDrive,
     rows: (v) => {
       const g = v.gearbox;
+      if (v.spec.layout) return driveRows(v);
       const i = g.gear !== 0 ? g.synchroIndex(g.gear) : -1;
       const worst = Math.min(...g.synchro);
       return [
@@ -825,7 +983,7 @@ const PAGES: Record<System, Page> = {
         ['Rayon du virage', R > 0 && R < 400 ? `${fr(R, 1)} m` : 'tout droit'],
         ['Assistance', s.amps > 0.3 ? `${fr(s.amps, 1)} A` : 'au repos', v.engine.ignition && v.harness.supply('direction', v.electrical.voltage) < 9 ? 'bad' : 'ok'],
         ['Pédale de frein', `${fr(v.brakes.pedalTravel * 1000)} mm · ${fr(v.brakes.pedalForce)} N`],
-        ['Accélérateur', `${fr(v.throttleEff * 100)} % → papillon ${fr(v.engine.throttleAngle)}°`],
+        ['Accélérateur', v.thermal && !v.spec.engine.diesel ? `${fr(v.throttleEff * 100)} % → papillon ${fr(v.engine.throttleAngle)}°` : `${fr(v.throttleEff * 100)} %`],
         ['Biellettes', s.broken.some(Boolean) ? 'arrachée' : Math.max(...s.short) > 0.004 ? 'pliée' : 'droites', s.broken.some(Boolean) ? 'bad' : Math.max(...s.short) > 0.004 ? 'warn' : 'ok'],
       ];
     },
@@ -855,7 +1013,62 @@ const PAGES: Record<System, Page> = {
   },
 };
 
-export const SYSTEM_TITLES: Record<System, string> = { ensemble: 'Ensemble', chaine: 'Essence → roues', moteur: 'Moteur', carburant: 'Carburant', electricite: 'Électricité', freins: 'Freins', transmission: 'Transmission', direction: 'Direction', chassis: 'Pneus et châssis', refroidissement: 'Eau et huile', carrosserie: 'Carrosserie' };
+const MODE_TEXT = { auto: 'automatique', electrique: 'électrique', sport: 'sport', recharge: 'recharge' } as const;
+
+/** Transmission d'une voiture du garage : boîte de n'importe quel type, deux ou quatre roues motrices. */
+function driveRows(v: Vehicle): Row[] {
+  const g = v.gearbox;
+  const mech = g.kind !== 'reducteur';
+  const conv = !!v.spec.gearbox.converter;
+  const drive = [v.driveFL, v.driveFR, v.driveL, v.driveR];
+  const on = v.corners.map((c) => c.axle.driven);
+  const rows: Row[] = [];
+  if (mech) {
+    rows.push(['Type', BOX_NAME[g.kind]], [g.kind === 'cvt' ? 'Démultiplication' : 'Rapport', gearText(v)]);
+    rows.push([conv ? 'Couple dans le convertisseur' : 'Couple dans l’embrayage', `${fr(v.clutchTorque)} N·m`], [conv ? 'Glissement' : 'Patinage', `${fr(Math.abs(v.clutchSlipRpm))} tr/min`, conv ? 'ok' : high(Math.abs(v.clutchSlipRpm), 150, 800)]);
+    if (conv) rows.push(['Huile de boîte', `${fr(v.fluidC)} °C`, high(v.fluidC, 120, 150)], ['Pontage du convertisseur', `${fr(g.lockup * 100)} %`]);
+    else rows.push(['Température embrayage', `${fr(v.clutch.liningC)} °C`, high(v.clutch.liningC, 250, 380)], ['Garniture d’embrayage', `${fr(v.clutch.lining * 100)} %`, low(v.clutch.lining * 100, 40, 15)]);
+    if (g.kind === 'double') rows.push(['Relais entre embrayages', g.nextGear ? `${fr(g.share * 100)} % sur le ${g.nextGear}` : 'aucun']);
+    if (g.kind === 'manuelle') rows.push(['Synchro le plus usé', `${fr(Math.min(...g.synchro) * 100)} %`, low(Math.min(...g.synchro) * 100, 60, 25)]);
+    if (v.spec.drive && v.spec.drive.front > 0 && v.spec.drive.front < 1) rows.push(['Couple passé à l’avant par l’accouplement', `${fr(v.centerTorque)} N·m`]);
+  }
+  if (on[0]) rows.push(['Roues avant G / D', `${fr(drive[0])} / ${fr(drive[1])} N·m`]);
+  if (on[2]) rows.push(['Roues arrière G / D', `${fr(drive[2])} / ${fr(drive[3])} N·m`]);
+  rows.push(['Huile du pont', `${fr(v.diffTempC)} °C`, high(v.diffTempC, 120, 150)]);
+  return rows;
+}
+
+/** Systèmes que possède cette voiture. */
+export function systemsOf(v: Vehicle): System[] {
+  const all = Object.keys(PAGES) as System[];
+  return all.filter((s) => (s === 'traction' ? !!v.power : s === 'moteur' || s === 'carburant' ? v.thermal : true));
+}
+
+/** Titre et explication d'une page selon ce qui est sous le capot. */
+function pageOf(sys: System, v: Vehicle | null): Page {
+  const p = PAGES[sys];
+  if (!v?.spec.layout) return p;
+  const e = v.spec.engine;
+  const over = (o: Partial<Page>): Page => ({ ...p, ...o });
+  if (sys === 'moteur') {
+    const n = e.cylinders;
+    const shape = { ligne: 'en ligne', v: 'en V', plat: 'à plat', w: 'en W' }[e.layout?.kind ?? 'ligne'];
+    const title = `${e.diesel ? 'Diesel' : 'Moteur'} ${n} cylindres ${shape}`;
+    const extra = e.boost ? (e.boost.kind === 'turbo' ? ' Le turbo, poussé par les gaz chauds, comprime l’air avant qu’il entre.' : ' Le compresseur, entraîné par la courroie, force l’air à entrer dès les bas régimes.') : '';
+    return over({ title, text: e.diesel ? `Ici, pas de bougie : l’air est si comprimé qu’il dépasse 500 °C, et le gazole injecté s’enflamme tout seul.${extra}` : p.text + extra });
+  }
+  if (sys === 'chaine' && v.power) return over({ title: v.thermal ? 'De l’énergie aux roues' : 'De la batterie aux roues', switches: v.thermal ? p.switches : [], text: v.thermal ? 'Le calculateur choisit à chaque instant qui pousse : l’essence, la batterie, ou les deux. Au freinage, les moteurs électriques reprennent l’énergie de la voiture.' : 'La batterie donne un courant, les bobines en font un champ tournant, le rotor pousse les roues. Au freinage, tout marche à l’envers et la batterie se remplit.' });
+  if (sys === 'transmission') {
+    const k = v.gearbox.kind;
+    const text = k === 'double' ? 'Deux embrayages, deux arbres emboîtés : les rapports pairs sur l’un, les impairs sur l’autre. Pendant que l’un pousse (vert), l’autre a déjà enclenché le suivant (bleu) : le relais se fait sans coupure.' : k === 'automatique' ? 'Des trains de pignons tournent en permanence ; serrer certains embrayages (en vert) bloque une roue ou une autre et change la démultiplication. L’huile du convertisseur remplace la pédale.' : k === 'cvt' ? 'Une courroie d’acier entre deux poulies dont les flasques s’écartent ou se resserrent : la démultiplication glisse sans aucun à-coup, le moteur reste au bon régime.' : k === 'reducteur' ? 'Pas de boîte : un moteur électrique pousse dès l’arrêt et monte très haut en régime. Un simple réducteur suffit entre lui et les roues.' : k === 'sequentielle' ? 'Le chemin du couple est en vert. Un tambour tourne d’un cran à chaque impulsion : les rapports passent l’un après l’autre, en trois centièmes de seconde.' : p.text;
+    return over({ title: k === 'reducteur' ? 'Transmission directe' : BOX_NAME[k], text });
+  }
+  if (sys === 'refroidissement' && !v.thermal) return over({ title: 'Refroidissement', height: 0, text: 'Les moteurs électriques, l’onduleur et la batterie chauffent peu, mais ils craignent la chaleur : un circuit d’eau les relie au radiateur.' });
+  if (sys === 'carburant' && e.diesel) return over({ title: 'Gazole', text: 'Une pompe à très haute pression remplit la rampe ; chaque injecteur s’ouvre moins d’un millième de seconde. Le liquide du réservoir est calculé vague par vague.' });
+  return p;
+}
+
+export const SYSTEM_TITLES: Record<System, string> = { ensemble: 'Ensemble', chaine: 'Essence → roues', moteur: 'Moteur', traction: 'Moteurs électriques', carburant: 'Carburant', electricite: 'Électricité', freins: 'Freins', transmission: 'Transmission', direction: 'Direction', chassis: 'Pneus et châssis', refroidissement: 'Eau et huile', carrosserie: 'Carrosserie' };
 
 /** Panneau de droite : explication courte, schéma vivant, valeurs réelles. */
 export class TechPanel {
@@ -885,16 +1098,30 @@ export class TechPanel {
     this.el.append(this.title, this.text, this.box, this.canvas, this.table);
   }
 
+  /** Nouvelle voiture : ses interrupteurs ne sont plus les mêmes. */
+  setCar(v: Vehicle): void {
+    this.car = v;
+    this.switches = [];
+    this.box.replaceChildren();
+    history.length = 0;
+  }
+
   show(sys: System): void {
-    this.page = PAGES[sys];
+    this.page = pageOf(sys, this.car);
     this.title.textContent = this.page.title;
     this.text.textContent = this.page.text;
-    this.canvas.style.display = this.page.height ? 'block' : 'none';
-    this.canvas.style.height = `${this.page.height}px`;
+    const tall = this.tall;
+    this.canvas.style.display = tall ? 'block' : 'none';
+    this.canvas.style.height = `${tall}px`;
     this.canvas.style.cursor = this.page.click ? 'pointer' : '';
     this.canvas.setAttribute('aria-label', `Schéma animé : ${this.page.title}. Les valeurs sont reprises dans le tableau dessous.`);
     this.box.style.display = this.page.switches ? '' : 'none';
     this.acc = 1;
+  }
+
+  private get tall(): number {
+    const h = this.page.height;
+    return typeof h === 'number' ? h : this.car ? h(this.car) : 0;
   }
 
   /** Interrupteurs et essais. Le clavier reste à la conduite après un clic. */
@@ -913,7 +1140,7 @@ export class TechPanel {
     };
     const h = v.harness;
     const a = this.actions;
-    v.engine.plugs.forEach((_, i) => mk('plugs', `Bougie ${i + 1}`, () => (v.engine.plugs[i] = !v.engine.plugs[i]), () => v.engine.plugs[i], i));
+    if (v.thermal) v.engine.plugs.forEach((_, i) => mk('plugs', `${v.spec.engine.diesel ? 'Injecteur' : 'Bougie'} ${i + 1}`, () => (v.engine.plugs[i] = !v.engine.plugs[i]), () => v.engine.plugs[i], i));
     mk('pump', 'Pompe', () => (v.pumpPlugged = !v.pumpPlugged), () => v.pumpPlugged);
     v.tires.forEach((t, i) => mk('tyre', WHEELS[i], () => (t.hole > 0 || t.carcass < 1 || v.corners[i].lost ? v.fixWheel(i) : t.puncture(45)), () => t.hole === 0 && t.carcass === 1 && !v.corners[i].lost, i));
     mk('steerFuse', 'Fusible de direction', () => h.replaceFuse('direction'), () => !h.get('direction').blown);
@@ -929,7 +1156,7 @@ export class TechPanel {
       mk('pole', 'Poteau de côté à 32 km/h', () => a.crash('pole'));
       mk('parking', 'Choc de parking à 8 km/h', () => a.crash('parking'));
     }
-    for (const [k, id] of [['doorL', 'porteG'], ['doorR', 'porteD'], ['hood', 'capot'], ['trunk', 'coffre']] as const) mk(k, v.panel(id).spec.label, () => v.panel(id).toggle(), () => v.panel(id).isOpen);
+    for (const [k, id] of [['doorL', 'porteG'], ['doorR', 'porteD'], ['hood', 'capot'], ['trunk', 'coffre']] as const) if (v.panels.some((p) => p.spec.id === id)) mk(k, v.panel(id).spec.label, () => v.panel(id).toggle(), () => v.panel(id).isOpen);
     if (a) mk('repair', 'Réparer', a.repair);
     if (a) mk('audit', 'Contrôle technique : la voiture est-elle réaliste ?', a.audit);
   }
@@ -946,7 +1173,7 @@ export class TechPanel {
     }
   }
 
-  update(dt: number, v: Vehicle, m: Mechanics): void {
+  update(dt: number, v: Vehicle, m: MechView): void {
     this.hist += dt;
     if (this.hist > 0.05) {
       this.hist = 0;
@@ -956,17 +1183,18 @@ export class TechPanel {
     this.car = v;
     const p = this.page;
     if (this.el.offsetParent === null && getComputedStyle(this.el).display === 'none') return;
-    if (p.height) {
+    const tall = this.tall;
+    if (tall) {
       const w = this.canvas.clientWidth;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(p.height * dpr)) {
+      if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(tall * dpr)) {
         this.canvas.width = Math.round(w * dpr);
-        this.canvas.height = Math.round(p.height * dpr);
+        this.canvas.height = Math.round(tall * dpr);
       }
       const c = this.canvas.getContext('2d')!;
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c.clearRect(0, 0, w, p.height);
-      p.draw(c, w, p.height, v, m);
+      c.clearRect(0, 0, w, tall);
+      p.draw(c, w, tall, v, m);
     }
     this.acc += dt;
     if (this.acc < 0.12) return;

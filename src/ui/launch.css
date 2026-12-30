@@ -1,0 +1,42 @@
+.ico { fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+#launch { position:fixed; inset:0; z-index:20; display:flex; color:var(--ink); background:#0b0e12; overflow:hidden; transition:opacity .4s; }
+#launch.gone { opacity:0; pointer-events:none; }
+.l-back { position:absolute; inset:0; background:#141a21 url(/accueil.webp) 62% 50% / cover no-repeat; animation:l-pan 34s ease-in-out infinite alternate; }
+.l-back::after { content:''; position:absolute; inset:0; background:linear-gradient(90deg, rgba(8,10,13,.93) 0, rgba(8,10,13,.8) 34%, rgba(8,10,13,.12) 66%, rgba(8,10,13,.3)); }
+@keyframes l-pan { from { transform:scale(1.02) } to { transform:scale(1.09) translateX(-1.2%) } }
+.l-col { position:relative; display:flex; flex-direction:column; gap:26px; width:min(590px, 100%); max-height:100%; overflow-y:auto; scrollbar-width:none; padding:clamp(22px, 6vh, 64px) clamp(20px, 4.6vw, 72px); }
+.l-title h1 { margin:0; font-size:clamp(44px, 6.4vw, 82px); line-height:.95; font-weight:800; letter-spacing:-.045em; }
+.l-title p { margin:8px 0 0; font-size:17px; color:#c3cbd6; }
+.l-stage { display:flex; flex-direction:column; gap:10px; margin:auto 0; }
+.l-stage h2 { margin:6px 0 4px; font-size:19px; font-weight:650; }
+#launch button { font:inherit; color:inherit; cursor:pointer; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+#launch button:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+#launch .l-card { display:flex; align-items:center; gap:18px; width:100%; min-height:84px; padding:16px 18px; border:1px solid var(--line); border-radius:14px; background:rgba(14,18,23,.78); text-align:left; transition:border-color .15s, background .15s; }
+#launch .l-card:hover { border-color:var(--accent); background:rgba(28,31,33,.9); }
+.l-card .ico { flex:none; width:36px; height:36px; color:var(--accent); }
+.l-txt { flex:1; }
+.l-txt b { display:block; font-size:19px; font-weight:700; letter-spacing:-.01em; }
+.l-txt small { display:block; margin-top:3px; font-size:14px; line-height:1.4; color:#b4bdc9; }
+.l-card em { flex:none; font-style:normal; font-size:12.5px; color:var(--dim); }
+#launch .l-resume { display:flex; align-items:baseline; justify-content:space-between; gap:16px; width:100%; margin-bottom:12px; padding:17px 20px; border:0; border-radius:14px; background:var(--accent); color:#14181f; font-size:19px; font-weight:750; }
+.l-resume small { font-size:13.5px; font-weight:550; text-align:right; }
+#launch .l-resume:hover { background:#ffc04f; }
+#launch .l-link { align-self:flex-start; padding:7px 0; border:0; background:none; color:#ffd48a; font-size:14.5px; text-align:left; text-decoration:underline; text-decoration-color:rgba(255,212,138,.35); text-underline-offset:4px; }
+#launch .l-link:hover { text-decoration-color:currentColor; }
+.l-account { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; padding-top:18px; border-top:1px solid var(--line); font-size:14px; }
+.l-say { flex:1 1 220px; color:#b4bdc9; line-height:1.4; }
+#launch .l-google { padding:11px 18px; border:1px solid rgba(255,255,255,.35); border-radius:11px; background:rgba(255,255,255,.08); font-weight:650; }
+#launch .l-google:hover:not(:disabled) { background:#fff; color:#14181f; }
+#launch .l-google:disabled { opacity:.5; cursor:default; }
+.l-account .cloud { flex:1 1 100%; margin:6px 0 0; }
+.l-account .cloud button { border:1px solid var(--line); background:rgba(255,255,255,.07); border-radius:8px; padding:7px 12px; }
+@media (max-width:760px) { .l-back::after { background:linear-gradient(180deg, rgba(8,10,13,.62), rgba(8,10,13,.9) 46%); } }
+@media (max-height:560px) and (min-width:620px) {
+  .l-col { display:grid; grid-template-columns:minmax(190px, 34%) 1fr; grid-template-rows:1fr auto; gap:12px 34px; width:min(1000px, 100%); padding:18px max(22px, env(safe-area-inset-left)); align-items:center; }
+  .l-title { align-self:center; } .l-title h1 { font-size:clamp(38px, 6.4vw, 60px); } .l-title p { font-size:15px; }
+  .l-stage { gap:8px; } .l-stage h2 { margin:2px 0; font-size:16.5px; }
+  #launch .l-card { min-height:62px; padding:10px 14px; } .l-txt b { font-size:17px; } .l-txt small { font-size:13px; } .l-card .ico { width:30px; height:30px; }
+  #launch .l-resume { margin-bottom:2px; padding:12px 16px; font-size:17px; }
+  .l-account { grid-column:1 / -1; padding-top:10px; }
+}
+@media (prefers-reduced-motion:reduce) { .l-back { animation:none; } }

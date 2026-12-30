@@ -69,13 +69,22 @@ export class Sound {
     }
   }
 
-  private play(kind: 'choc' | 'verre' | 'pneu' | 'porte' | 'levier' | 'relais', a: number): void {
+  /** Bruits du garage : porte qui se lève, néon qui s'allume, voiture reposée sur ses roues. */
+  garage(kind: 'rideau' | 'neon' | 'pose', a = 0.6): void {
+    this.play(kind, a);
+  }
+
+  private play(kind: 'choc' | 'verre' | 'pneu' | 'porte' | 'levier' | 'relais' | 'rideau' | 'neon' | 'pose', a: number): void {
     this.node?.port.postMessage({ type: 'hit', kind, a: clamp(a, 0, 1.6) });
   }
 
   /** Débit de chaque soupape sur un cycle, à partir des pressions et températures calculées dans les cylindres. */
   private cycle(v: Vehicle): void {
     const e = v.engine;
+    if (!v.thermal) {
+      this.node?.port.postMessage({ type: 'cycle', ex: [], inl: [], offsets: [], bank: [], size: 1 });
+      return;
+    }
     const th = v.spec.engine.thermo;
     const ex: Float32Array[] = [];
     const inl: Float32Array[] = [];
@@ -95,7 +104,12 @@ export class Sound {
       inl.push(b);
       offsets.push((e.fireOffset(c) * 180) / Math.PI);
     }
-    this.node?.port.postMessage({ type: 'cycle', ex, inl, offsets });
+    const lay = v.spec.engine.layout;
+    // rangée de chaque cylindre : une ligne d'échappement par côté du V
+    const bank = offsets.map((_, c) => (lay && lay.kind !== 'ligne' && lay.axis[c] > 0 ? 1 : 0));
+    // un gros cylindre souffle plus fort qu'un petit, mais l'oreille s'y habitue
+    const size = Math.pow(0.0005 / Math.max(v.spec.engine.bore ** 2 * v.spec.engine.stroke * 0.785, 1e-4), 0.45);
+    this.node?.port.postMessage({ type: 'cycle', ex, inl, offsets, bank, size });
   }
 
   /** @param rate vitesse du temps : au ralenti, tout descend dans le grave, comme un film ralenti. */
@@ -146,6 +160,20 @@ export class Sound {
       if (bangs[i] > 0) this.play('pneu', bangs[i] * 1.2);
     });
     if (v.crash.total > 2500 && speed > 2) grind = Math.max(grind, 0.5 * smoothstep(2, 12, speed));
+    // turbo ou compresseur, moteurs électriques
+    const b = v.thermal ? e.boost : null;
+    const turbo = b && b.spec.kind === 'turbo';
+    let em = 0;
+    let emHz = 0;
+    let emW = 0;
+    for (const u of v.power?.units ?? [])
+      for (const m of u.motors) {
+        const w0 = Math.abs(m.omega);
+        const k = smoothstep(8, 60, w0) * (0.25 + 0.75 * Math.min(1, Math.abs(m.torque) / Math.max(m.spec.torque, 1)));
+        em += k;
+        emHz += k * w0;
+        emW += (k * Math.abs(m.torque)) / Math.max(m.spec.torque, 1);
+      }
     const near = ear.inside ? 1 : 1 / (1 + (Math.max(ear.distance - 5, 0) / 9) ** 1.3);
     const g = v.gearbox;
     const p = {
@@ -171,6 +199,15 @@ export class Sound {
       abs: v.brakes.absActive.some(Boolean) && speed > 1.5 ? 1 : 0,
       whine: (g.gear === -1 ? 1 : 0.22) * smoothstep(40, 260, Math.abs(v.inputOmega)) * clamp(Math.abs(v.clutchTorque) / 160, 0.1, 1),
       whineHz: clamp((Math.abs(v.inputOmega) / 6.283) * g.spec.inputStage[0] * rate, 10, 4200),
+      knock: v.thermal && v.spec.engine.diesel && e.running ? 1 : 0,
+      whistle: turbo && e.running ? smoothstep(0.02, 1.1, b.bar) * 0.9 + 0.05 : 0,
+      whistleHz: turbo ? clamp((b.omega / 6.283) * 2.6 * rate, 60, 9000) : 800,
+      vent: turbo ? clamp(b.vent * 1.2, 0, 1) : 0,
+      blower: b && !turbo && e.running ? 0.35 + 0.65 * smoothstep(0.05, 0.6, b.bar) : 0,
+      blowerHz: b && !turbo ? clamp((b.omega / 6.283) * 4 * rate, 10, 5200) : 100,
+      motor: Math.min(em, 1.6) * 0.8,
+      motorHz: em > 0.001 ? clamp((emHz / em / 6.283) * 12 * rate, 10, 5200) : 100,
+      motorLoad: em > 0.001 ? Math.min(1, emW / em) : 0,
     };
     this.node.port.postMessage({ type: 'state', p });
 

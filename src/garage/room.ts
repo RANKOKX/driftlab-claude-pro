@@ -1,0 +1,471 @@
+import * as THREE from 'three';
+import { Kit } from '../city/kit';
+import { GLOW } from '../render/hdr';
+import { fbm, makePBR } from '../render/materials';
+import { WET } from '../render/wet';
+import type { PhysicsWorld } from '../sim/world';
+import { SectionalDoor, signTexture } from './site';
+
+/** Dimensions intérieures (demi-longueur, demi-largeur, hauteur) et place dans le monde : très loin de la ville, donc jamais visible d'elle. */
+const HX = 12.6;
+const HZ = 8.3;
+const H = 5.5;
+export const ROOM = { x: 3000, y: 400, z: 3000 };
+/** Rayon du plateau tournant. */
+const PLATE = 4.15;
+const LAMP_Y = 4.62;
+
+/** Six zones de lumière au plafond (repère du monde ; w : force), allumées rangée par rangée. */
+const LAMPS = { value: [-4.4, 0, 4.4].flatMap((x) => [-1.7, 1.7].map((z) => new THREE.Vector4(ROOM.x + x, ROOM.y + LAMP_Y, ROOM.z + z, 0))) };
+const FILL = { value: 0 };
+
+const HALL_GLSL = /* glsl */ `
+uniform vec4 uLamps[6]; uniform float uFill; varying vec3 vHall;
+/** Lumière des dalles de néons : chaque zone éclaire vers le bas, d'autant moins qu'on en est loin. */
+vec3 hallLight(vec3 p, vec3 n) {
+  float e = 0.0;
+  for (int i = 0; i < 6; i++) { vec3 d = uLamps[i].xyz - p; float q = dot(d, d); vec3 l = d * inversesqrt(q); e += uLamps[i].w * max(dot(n, l) * 0.82 + 0.18, 0.0) * (0.12 + 0.88 * max(l.y, 0.0)) / (q + 2.2); }
+  // lumière renvoyée par le sol et les murs
+  float up = 0.5 + 0.5 * n.y;
+  return vec3(1.0, 0.972, 0.93) * e + uFill * mix(vec3(0.075, 0.07, 0.065), vec3(0.05, 0.055, 0.065), up);
+}`;
+
+/** Matière du décor : couleur, métal, rugosité et éclat propre lus sur les sommets, lumière des néons calculée sur place. */
+function hallMaterial(): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  m.customProgramCacheKey = () => 'atelier-decor';
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uLamps = LAMPS;
+    sh.uniforms.uFill = FILL;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aMat; varying vec3 vMat; varying vec3 vHall;').replace('#include <project_vertex>', '#include <project_vertex>\n vMat = aMat; vHall = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vMat;\n${HALL_GLSL}`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vMat.y;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vMat.x;')
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * (1.0 - 0.75 * metalnessFactor) * hallLight(vHall, inverseTransformDirection(normal, viewMatrix)) + vColor.rgb * vMat.z * uFill;');
+  };
+  return m;
+}
+
+/** Sol en béton ciré : il renvoie l'image nette de ce qui est posé dessus, un peu plus floue en s'éloignant. */
+function floorMaterial(aniso: number): THREE.MeshStandardMaterial {
+  const p = makePBR(512, (u, v, o) => {
+    const a = fbm(u, v, 5, 5, 3);
+    const b = fbm(u, v, 40, 3, 9);
+    const w = fbm(u, v, 14, 3, 21);
+    const s = 0.17 + 0.075 * (a - 0.5) + 0.022 * (b - 0.5);
+    o[0] = s * 1.0;
+    o[1] = s * 1.02;
+    o[2] = s * 1.06;
+    o[3] = 0.2 + 0.22 * w * a;
+    o[4] = 0;
+    o[5] = 0.4 * b;
+  }, 0.35);
+  for (const t of [p.map, p.normalMap, p.orm]) {
+    t.repeat.set((2 * HX) / 5, (2 * HZ) / 5);
+    t.anisotropy = aniso;
+  }
+  const m = new THREE.MeshStandardMaterial({ map: p.map, normalMap: p.normalMap, roughnessMap: p.orm, metalness: 0 });
+  m.customProgramCacheKey = () => 'atelier-sol';
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, { uLamps: LAMPS, uFill: FILL, uPlanar: WET.uPlanar, uPlanarM: WET.uPlanarM, uPlanarOn: WET.uPlanarOn });
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vHall;').replace('#include <project_vertex>', '#include <project_vertex>\n vHall = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform sampler2D uPlanar; uniform mat4 uPlanarM; uniform float uPlanarOn;\n${HALL_GLSL}`)
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * hallLight(vHall, inverseTransformDirection(normal, viewMatrix));')
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+        { vec4 q = uPlanarM * vec4(vHall, 1.0); vec3 V = normalize(vViewPosition); float F = 0.035 + 0.6 * pow(1.0 - clamp(dot(normal, V), 0.0, 1.0), 4.0);
+          if (uPlanarOn > 0.5 && q.w > 0.0) {
+            vec2 uv = q.xy / q.w + (normal.xy - normalize(vNormal).xy) * 0.035; float r = roughnessFactor * 5.5; vec3 c = vec3(0.0);
+            for (int i = -1; i <= 1; i++) c += textureLod(uPlanar, clamp(uv + vec2(0.0, float(i) * 0.006 * (1.0 + r)), 0.002, 0.998), r).rgb * (i == 0 ? 0.5 : 0.25);
+            reflectedLight.indirectSpecular = c * F;
+          } }`,
+      );
+  };
+  return m;
+}
+
+/** Dessin d'un hexagone de néons : segments du contour, sans doubler ceux des voisins. */
+function hexGrid(cols: number, rows: number, a: number): { x: number; z: number; r: number }[][] {
+  const out: { x: number; z: number; r: number }[][] = [[], [], []];
+  const seen = new Set<string>();
+  const w = Math.sqrt(3) * a;
+  for (let j = 0; j < rows; j++)
+    for (let i = 0; i < cols - (j % 2); i++) {
+      const cx = (i - (cols - 1) / 2 + (j % 2) * 0.5) * w;
+      const cz = (j - (rows - 1) / 2) * 1.5 * a;
+      const zone = cx < -w * 0.9 ? 0 : cx > w * 0.9 ? 2 : 1;
+      for (let k = 0; k < 6; k++) {
+        const t = (k * Math.PI) / 3;
+        const [x, z] = [cx + Math.cos(t) * (w / 2), cz + Math.sin(t) * (w / 2)];
+        const id = `${Math.round(x * 50)} ${Math.round(z * 50)}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out[zone].push({ x, z, r: -t + Math.PI / 2 });
+      }
+    }
+  return out;
+}
+
+/** Le grand atelier : plateau, plafond de néons en nid d'abeille, outillage, pneus, pont élévateur, verrière. */
+export class GarageRoom {
+  readonly group = new THREE.Group();
+  /** Porte d'entrée, derrière la voiture, et porte de sortie, devant elle. */
+  readonly door: SectionalDoor;
+  readonly exit: SectionalDoor;
+  /** Reflets de l'atelier, pour la peinture de la voiture. */
+  env: THREE.Texture | null = null;
+  /** Lumière d'ambiance simple, pour le décor lui-même. */
+  readonly base: THREE.Texture;
+  /** Zone où la caméra peut se promener. */
+  readonly bounds = new THREE.Box3(new THREE.Vector3(ROOM.x - HX + 0.7, ROOM.y + 0.12, ROOM.z - HZ + 0.9), new THREE.Vector3(ROOM.x + HX - 0.7, ROOM.y + H - 1.1, ROOM.z + HZ - 0.5));
+  readonly floor = new THREE.Vector3(ROOM.x, ROOM.y, ROOM.z);
+  private readonly tubes: THREE.MeshBasicMaterial[] = [];
+  private readonly accents: { m: THREE.MeshBasicMaterial; hex: number; k: number }[] = [];
+  private readonly lit = [0, 0, 0];
+  private readonly want = [0, 0, 0];
+  /** Secondes avant que chaque rangée s'allume. */
+  private readonly wait = [0, 0, 0];
+  /** Secondes depuis l'allumage de chaque rangée. */
+  private readonly since = [0, 0, 0];
+  private accent = 0;
+  private dimmed = 1;
+  private readonly cube: THREE.WebGLCubeRenderTarget;
+  private readonly pmrem: THREE.PMREMGenerator;
+  private out: THREE.WebGLRenderTarget | null = null;
+  /** Appelé quand une rangée de néons s'allume (son). */
+  onLamp: (row: number) => void = () => undefined;
+
+  constructor(private readonly r: THREE.WebGLRenderer, physics: PhysicsWorld) {
+    this.group.position.set(ROOM.x, ROOM.y, ROOM.z);
+    this.group.visible = false;
+    const mat = hallMaterial();
+    const k = new Kit();
+    // `mt(couleur, rugosité, métal, éclat)`
+    const wall = 0x3a4048;
+    const dark = 0x15181c;
+    const plaster = 0x8d949c;
+
+    // ---------------------------------------------------------------- murs, plafond
+    const face = (w: number, h: number, x: number, y: number, z: number, ry: number, hex: number, rough: number): void => void k.move(x, y, z, 0, ry).mt(hex, rough).add(new THREE.PlaneGeometry(w, h)).move();
+    for (const [w, x, z, ry] of [[2 * HX, 0, -HZ, 0], [2 * HX, 0, HZ, Math.PI], [2 * HZ, -HX, 0, Math.PI / 2], [2 * HZ, HX, 0, -Math.PI / 2]] as const) {
+      face(w, 1.25, x, 0.625, z, ry, 0x1d2126, 0.45);
+      face(w, H - 1.25, x, 1.25 + (H - 1.25) / 2, z, ry, plaster, 0.85);
+    }
+    k.move(0, H, 0, Math.PI / 2).mt(0x101216, 0.95).add(new THREE.PlaneGeometry(2 * HX, 2 * HZ)).move();
+    // liseré jaune et plinthe
+    for (const [w, d, x, z] of [[2 * HX, 0.03, 0, -HZ + 0.015], [2 * HX, 0.03, 0, HZ - 0.015], [0.03, 2 * HZ, -HX + 0.015, 0], [0.03, 2 * HZ, HX - 0.015, 0]] as const) {
+      k.mt(0xe9a81d, 0.5).box(w, 0.045, d, x, 1.26, z);
+      k.mt(dark, 0.6).box(w + (w < 1 ? 0.02 : 0), 0.14, d + (d < 1 ? 0.02 : 0), x, 0.07, z);
+    }
+    // poteaux d'acier et poutres treillis
+    for (const x of [-HX + 0.2, -6.3, 6.3, HX - 0.2]) {
+      for (const s of [-1, 1]) {
+        k.mt(wall, 0.5, 0.4).box(0.24, H, 0.05, x, H / 2, s * (HZ - 0.06)).box(0.24, H, 0.05, x, H / 2, s * (HZ - 0.3)).box(0.05, H, 0.24, x, H / 2, s * (HZ - 0.18));
+        k.mt(0xe9a81d, 0.5).box(0.26, 0.5, 0.3, x, 0.36, s * (HZ - 0.18));
+      }
+      k.mt(0x23272d, 0.5, 0.5).box(0.12, 0.1, 2 * HZ, x, H - 0.12, 0).box(0.12, 0.08, 2 * HZ, x, H - 0.66, 0);
+      for (let i = 0; i < 18; i++) k.move(x, H - 0.39, -HZ + 0.46 + i * 0.92, i % 2 ? 0.72 : -0.72).mt(0x23272d, 0.5, 0.5).box(0.05, 0.72, 0.05).move();
+    }
+    // gaines de ventilation
+    k.move(0, H - 0.62, -HZ + 1.05, 0, 0, Math.PI / 2).mt(0x9ba3ab, 0.32, 0.9).add(new THREE.CylinderGeometry(0.3, 0.3, 2 * HX - 1, 24)).move();
+    for (let i = 0; i < 9; i++) k.move(-HX + 1.4 + i * 2.9, H - 0.62, -HZ + 1.05, 0, 0, Math.PI / 2).mt(0x838b93, 0.35, 0.9).add(new THREE.CylinderGeometry(0.325, 0.325, 0.06, 24)).move();
+
+    // ---------------------------------------------------------------- mur du fond (−z) : établi, armoires, panneau d'outils
+    const zW = -HZ;
+    for (let i = 0; i < 7; i++) {
+      const x = -4.9 + i * 1.16;
+      k.mt(0xa8131c, 0.28, 0.1).box(1.12, 0.92, 0.62, x, 0.5, zW + 0.36);
+      for (let q = 0; q < 4; q++) {
+        k.mt(0xc01a24, 0.25, 0.1).box(1.04, 0.19, 0.02, x, 0.17 + q * 0.215, zW + 0.68);
+        k.mt(0xc9ced4, 0.25, 1).box(0.62, 0.022, 0.03, x, 0.235 + q * 0.215, zW + 0.7);
+      }
+      k.mt(dark, 0.7).cyl(0.05, 0.05, 0.06, 12, x - 0.45, 0, zW + 0.55).cyl(0.05, 0.05, 0.06, 12, x + 0.45, 0, zW + 0.55);
+    }
+    k.mt(0x8a5a34, 0.5).box(8.2, 0.055, 0.72, -1.42, 0.99, zW + 0.38);
+    k.mt(0x2b3037, 0.6).box(8.2, 1.35, 0.04, -1.42, 1.95, zW + 0.03);
+    for (let i = 0; i < 40; i++) for (let j = 0; j < 6; j++) k.mt(0x14171b, 0.9).box(0.02, 0.02, 0.006, -5.36 + i * 0.202, 1.42 + j * 0.21, zW + 0.053);
+    // clés plates, marteaux, tournevis, pinces
+    for (let i = 0; i < 12; i++) {
+      const [x, l] = [-5.1 + i * 0.17, 0.44 - i * 0.022];
+      k.mt(0xd5dae0, 0.18, 1).box(0.032, l, 0.012, x, 2.3 - l / 2, zW + 0.07).cyl(0.034, 0.034, 0.014, 12, x, 2.3, zW + 0.065);
+      k.move(x, 2.3, zW + 0.07, Math.PI / 2).add(new THREE.TorusGeometry(0.03, 0.011, 8, 16).rotateX(Math.PI / 2)).move();
+    }
+    for (let i = 0; i < 9; i++) k.mt([0xd6341f, 0x1f63c0, 0xe9a81d][i % 3], 0.4).cyl(0.019, 0.019, 0.13, 10, -2.85 + i * 0.12, 2.18, zW + 0.08).mt(0xd5dae0, 0.2, 1).cyl(0.006, 0.006, 0.2, 8, -2.85 + i * 0.12, 1.98, zW + 0.08);
+    for (let i = 0; i < 4; i++) k.mt(0x7a4d28, 0.6).box(0.03, 0.34, 0.03, -1.5 + i * 0.24, 2.12, zW + 0.08).mt(0x9aa2ab, 0.3, 1).box(0.15, 0.05, 0.05, -1.5 + i * 0.24, 2.31, zW + 0.08);
+    for (let i = 0; i < 5; i++) k.move(-0.4 + i * 0.2, 2.24, zW + 0.08, 0, 0, 0.12).mt(0xc01a24, 0.45).box(0.022, 0.2, 0.02, -0.02, -0.1).box(0.022, 0.2, 0.02, 0.03, -0.1).mt(0x8b939b, 0.3, 1).box(0.05, 0.09, 0.02, 0.005, 0.03).move();
+    for (let i = 0; i < 8; i++) k.mt(0xb9c0c8, 0.2, 1).cyl(0.03 + i * 0.004, 0.03 + i * 0.004, 0.07, 14, 1.0 + i * 0.115, 1.52, zW + 0.1);
+    k.mt(0x23272d, 0.5).box(1.0, 0.03, 0.12, 1.4, 1.5, zW + 0.1);
+    // étau, bidons, perceuse sur l'établi
+    k.mt(0x1f63c0, 0.35, 0.2).box(0.24, 0.16, 0.3, 1.95, 1.1, zW + 0.5).box(0.1, 0.12, 0.34, 1.95, 1.22, zW + 0.55).mt(0xc9ced4, 0.25, 1).cyl(0.016, 0.016, 0.3, 10, 1.95, 1.0, zW + 0.78);
+    for (let i = 0; i < 4; i++) k.mt([0xe9a81d, 0x2b3037, 0xd6341f, 0x2f8a4c][i], 0.35).box(0.17, 0.27, 0.1, -4.9 + i * 0.22, 1.155, zW + 0.24).mt(dark, 0.5).cyl(0.025, 0.025, 0.04, 10, -4.95 + i * 0.22, 1.29, zW + 0.24);
+    // extincteur, compresseur d'air rouge
+    k.mt(0xc01a24, 0.3).cyl(0.085, 0.085, 0.5, 18, 3.35, 0.9, zW + 0.16).mt(dark, 0.4).cyl(0.03, 0.03, 0.1, 10, 3.35, 1.4, zW + 0.16);
+    k.move(4.9, 0.5, zW + 0.6, 0, 0, Math.PI / 2).mt(0xc01a24, 0.32).add(new THREE.CylinderGeometry(0.27, 0.27, 1.15, 26)).add(new THREE.SphereGeometry(0.27, 26, 10, 0, 6.283, 0, 1.571).translate(0, 0.575, 0)).add(new THREE.SphereGeometry(0.27, 26, 10, 0, 6.283, 1.571, 1.571).translate(0, -0.575, 0)).move();
+    k.mt(0x23272d, 0.5, 0.4).box(0.5, 0.3, 0.3, 4.7, 0.95, zW + 0.6).mt(0x9aa2ab, 0.3, 1).cyl(0.13, 0.13, 0.24, 20, 5.15, 0.82, zW + 0.6);
+
+    // ---------------------------------------------------------------- mur de la porte (−x) : râteliers de pneus
+    const tyre = (x: number, y: number, z: number, R = 0.33, w = 0.12): void => {
+      k.move(x, y, z).mt(0x17181a, 0.92).add(new THREE.TorusGeometry(R - w * 0.82, w, 12, 30)).move();
+    };
+    for (const s of [-1, 1]) {
+      const zc = s * 5.55;
+      for (const e of [-1, 1]) for (const dx of [0.12, 0.62]) k.mt(0xe9a81d, 0.45, 0.3).box(0.06, 2.9, 0.06, -HX + dx, 1.45, zc + e * 1.95);
+      for (let q = 0; q < 3; q++) {
+        for (const dx of [0.17, 0.57]) k.mt(0x4a5059, 0.45, 0.5).box(0.05, 0.05, 3.9, -HX + dx, 0.36 + q * 0.92, zc);
+        for (let i = 0; i < 13; i++) tyre(-HX + 0.37, 0.72 + q * 0.92, zc - 1.72 + i * 0.287);
+      }
+    }
+    // ---------------------------------------------------------------- mur opposé (+x) : étagères de pièces et jantes accrochées
+    for (const zc of [-5.2, 5.2]) {
+      for (let q = 0; q < 5; q++) k.mt(0x4a5059, 0.45, 0.5).box(0.6, 0.035, 3.8, HX - 0.34, 0.1 + q * 0.62, zc);
+      for (const e of [-1, 0, 1]) for (const dx of [0.06, 0.62]) k.mt(0x2b3037, 0.5, 0.5).box(0.045, 2.62, 0.045, HX - dx, 1.31, zc + e * 1.88);
+      const tones = [0x9c7b52, 0x2f5f9e, 0x40464e, 0xa8131c, 0xb8bec5, 0x7c8f6a];
+      let n = zc > 0 ? 3 : 11;
+      for (let q = 0; q < 4; q++)
+        for (let z = -1.75; z < 1.55; ) {
+          n = (n * 16807) % 2147483647;
+          const [w, h, d] = [0.26 + (n % 7) * 0.05, 0.2 + (n % 5) * 0.06, 0.34 + (n % 4) * 0.05];
+          k.mt(tones[n % 6], 0.7).box(d, h, w, HX - 0.34, 0.12 + q * 0.62 + h / 2, zc + z + w / 2);
+          if (n % 3 === 0) k.mt(0xe8eaec, 0.8).box(0.004, h * 0.4, w * 0.5, HX - 0.34 - d / 2 - 0.003, 0.12 + q * 0.62 + h / 2, zc + z + w / 2);
+          z += w + 0.05 + (n % 3) * 0.04;
+        }
+    }
+    for (let i = 0; i < 6; i++) {
+      const z = [-6.5, -5.2, -3.9, 3.9, 5.2, 6.5][i];
+      const rimTone = [0xc9ced4, 0x2b3037, 0xb0813c, 0xc9ced4, 0x7f858c, 0x2b3037][i];
+      k.move(HX - 0.1, 3.55, z, 0, -Math.PI / 2);
+      k.mt(rimTone, 0.22, 1).add(new THREE.TorusGeometry(0.43, 0.035, 10, 44)).add(new THREE.TorusGeometry(0.39, 0.02, 8, 44).translate(0, 0, -0.03));
+      const arms = [5, 10, 7, 6, 12, 9][i];
+      for (let a = 0; a < arms; a++) k.add(new THREE.BoxGeometry(0.34, 0.24 / arms + 0.022, 0.035).translate(0.23, 0, 0).rotateZ((a * 2 * Math.PI) / arms));
+      k.add(new THREE.CylinderGeometry(0.075, 0.09, 0.06, 24).rotateX(Math.PI / 2)).move();
+    }
+    // ---------------------------------------------------------------- côté vitré (+z) : verrière, canapé, pont élévateur
+    for (let i = 0; i < 6; i++)
+      for (let j = 0; j < 2; j++) {
+        const [w, h, x, y] = [1.62, 1.28, -4.45 + i * 1.78, 2.25 + j * 1.42];
+        k.mt(dark, 0.5, 0.3).box(w + 0.12, h + 0.12, 0.06, x, y, HZ - 0.04);
+      }
+    for (const s of [-1, 1]) {
+      const x = 9.2 + s * 1.5;
+      k.mt(0x1f63c0, 0.35, 0.2).box(0.34, 3.5, 0.3, x, 1.75, HZ - 1.2).mt(0x14171b, 0.6).box(0.5, 0.05, 0.6, x, 0.025, HZ - 1.2);
+      for (const e of [-1, 1]) k.move(x - s * 0.1, 0.42, HZ - 1.2, 0, e * s * 0.55).mt(0xe9a81d, 0.45, 0.2).box(1.05, 0.1, 0.13, -s * 0.52).mt(0x14171b, 0.9).cyl(0.07, 0.07, 0.07, 14, -s * 1.0, 0.04).move();
+    }
+    k.mt(0x1f63c0, 0.35, 0.2).box(3.34, 0.16, 0.22, 9.2, 3.42, HZ - 1.2);
+    k.mt(0x2b1d17, 0.6).box(2.3, 0.4, 0.86, -8.4, 0.3, HZ - 0.8).box(2.3, 0.5, 0.2, -8.4, 0.66, HZ - 0.44).box(0.22, 0.32, 0.86, -9.5, 0.62, HZ - 0.8).box(0.22, 0.32, 0.86, -7.3, 0.62, HZ - 0.8);
+    k.mt(0x8a5a34, 0.5).box(1.0, 0.05, 0.55, -8.4, 0.42, HZ - 1.75).mt(dark, 0.5).box(0.9, 0.38, 0.45, -8.4, 0.2, HZ - 1.75);
+    // fûts
+    for (let i = 0; i < 3; i++) k.mt([0x1f63c0, 0xe9a81d, 0x2f8a4c][i], 0.4, 0.2).cyl(0.29, 0.29, 0.88, 26, 5.6 + i * 0.66, 0, -HZ + 0.5 + (i % 2) * 0.05).mt(0x14171b, 0.5, 0.4).cyl(0.297, 0.297, 0.03, 26, 5.6 + i * 0.66, 0.29, -HZ + 0.5 + (i % 2) * 0.05).cyl(0.297, 0.297, 0.03, 26, 5.6 + i * 0.66, 0.58, -HZ + 0.5 + (i % 2) * 0.05);
+    // support de moteur : bloc, culasse, volant
+    k.move(8.3, 0, -HZ + 1.6, 0, 0.5);
+    k.mt(0xd6341f, 0.4, 0.2).box(0.09, 0.95, 0.09, 0.62, 0.48, 0).box(0.95, 0.08, 0.08, 0.2, 0.06, 0.3).box(0.95, 0.08, 0.08, 0.2, 0.06, -0.3).box(0.08, 0.08, 0.68, 0.62, 0.06, 0);
+    k.mt(0x9aa2ab, 0.38, 0.9).box(0.62, 0.3, 0.36, 0.08, 0.92, 0).mt(0x2b3037, 0.5, 0.3).box(0.6, 0.12, 0.24, 0.08, 1.13, 0).mt(0xb9c0c8, 0.25, 1);
+    k.add(new THREE.CylinderGeometry(0.13, 0.13, 0.04, 28).rotateZ(Math.PI / 2).translate(-0.27, 0.84, 0));
+    for (let i = 0; i < 4; i++) k.mt(0x7a4d28, 0.35, 0.9).add(new THREE.CylinderGeometry(0.022, 0.022, 0.2, 12).rotateX(1.1).translate(-0.14 + i * 0.15, 0.97, 0.25));
+    k.move();
+
+    // ---------------------------------------------------------------- plateau tournant : disque strié, bord poli
+    k.mt(0x565e67, 0.34, 0.55).add(new THREE.CylinderGeometry(PLATE, PLATE, 0.02, 128).translate(0, 0.006, 0));
+    for (let i = 1; i < 7; i++) k.mt(0x8a929b, 0.25, 0.9).add(new THREE.RingGeometry(i * 0.62 - 0.008, i * 0.62 + 0.008, 110).rotateX(-Math.PI / 2).translate(0, 0.0175, 0));
+    k.mt(0xb9c0c8, 0.2, 1).add(new THREE.RingGeometry(PLATE - 0.09, PLATE + 0.05, 128).rotateX(-Math.PI / 2).translate(0, 0.0185, 0));
+    const deco = new THREE.Mesh(k.build(), mat);
+    deco.castShadow = false;
+    deco.receiveShadow = true;
+    this.group.add(deco);
+
+    // ---------------------------------------------------------------- sol
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(2 * HX, 2 * HZ).rotateX(-Math.PI / 2), floorMaterial(r.capabilities.getMaxAnisotropy()));
+    ground.receiveShadow = true;
+    this.group.add(ground);
+
+    // ---------------------------------------------------------------- lumières visibles
+    const a = 0.98;
+    for (const zone of hexGrid(5, 3, a)) {
+      const q = new Kit();
+      for (const s of zone) q.move(s.x, LAMP_Y, s.z, 0, s.r).box(a - 0.1, 0.05, 0.05).move();
+      const m = new THREE.MeshBasicMaterial({ color: 0x000000 });
+      this.tubes.push(m);
+      const mesh = new THREE.Mesh(q.build(), m);
+      this.group.add(mesh);
+      // suspentes
+    }
+    const glowing = (g: THREE.BufferGeometry, hex: number, power: number): void => {
+      const m = new THREE.MeshBasicMaterial({ color: 0 });
+      this.accents.push({ m, hex, k: power });
+      this.group.add(new THREE.Mesh(g, m));
+    };
+    // verrière : ciel laiteux ; anneau du plateau ; liserés sous l'établi et derrière les râteliers
+    const panes = new Kit();
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) for (const [dx, dy] of [[-0.41, -0.32], [0.41, -0.32], [-0.41, 0.32], [0.41, 0.32]]) panes.move(-4.45 + i * 1.78 + dx, 2.25 + j * 1.42 + dy, HZ - 0.075, 0, Math.PI).add(new THREE.PlaneGeometry(0.77, 0.6)).move();
+    glowing(panes.build(), 0xcfe2f5, 1.5);
+    glowing(new THREE.RingGeometry(PLATE + 0.06, PLATE + 0.095, 128).rotateX(-Math.PI / 2).translate(0, 0.012, 0), 0xffb020, 4.5);
+    const strips = new Kit();
+    strips.box(8.1, 0.025, 0.03, -1.42, 2.66, zW + 0.09);
+    for (const s of [-1, 1]) strips.box(0.03, 0.03, 3.8, -HX + 0.05, 3.05, s * 5.55).box(0.03, 0.03, 3.7, HX - 0.05, 2.78, s * 5.2);
+    glowing(strips.build(), 0xfff0d8, 7);
+    // enseigne au néon
+    const sign = new THREE.MeshBasicMaterial({ map: neon('DRIFTLAB'), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 1.4), sign);
+    plate.position.set(-1.4, 3.62, -HZ + 0.06);
+    this.accents.push({ m: sign, hex: 0xffffff, k: 5 });
+    this.group.add(plate);
+    for (const s of [-1, 1]) {
+      const board = new THREE.MeshBasicMaterial({ map: signTexture(s < 0 ? 'ENTRÉE' : 'SORTIE', '', 512, 128) });
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.375).rotateY((-s * Math.PI) / 2), board);
+      m.position.set(s * (HX - 0.08), 3.95, 0);
+      this.accents.push({ m: board, hex: 0xffffff, k: 0.9 });
+      this.group.add(m);
+    }
+
+    // ---------------------------------------------------------------- portes : on entre par l'une, on sort par l'autre
+    this.door = new SectionalDoor(4.7, 3.1, 5, mat, 0x2b3037, 0x9fb4c4);
+    this.door.group.rotation.y = Math.PI / 2;
+    this.door.group.position.set(-HX + 0.09, 0, 0);
+    this.exit = new SectionalDoor(4.7, 3.1, 5, mat, 0x2b3037, 0x9fb4c4);
+    this.exit.group.rotation.y = -Math.PI / 2;
+    this.exit.group.position.set(HX - 0.09, 0, 0);
+    this.group.add(this.door.group, this.exit.group);
+    const outside = new THREE.MeshBasicMaterial({ color: 0 });
+    this.accents.push({ m: outside, hex: 0xe4eefb, k: 2.2 });
+    for (const s of [-1, 1]) {
+      const day = new THREE.Mesh(new THREE.PlaneGeometry(4.7, 3.1).rotateY((-s * Math.PI) / 2), outside);
+      day.position.set(s * (HX - 0.02), 1.55, 0);
+      this.group.add(day);
+    }
+
+    physics.addSlab(new THREE.Vector3(ROOM.x, ROOM.y - 0.5, ROOM.z), new THREE.Vector3(HX + 4, 0.5, HZ + 1), 'beton');
+
+    // ambiance de départ du décor : une boîte sombre et des dalles claires au plafond
+    const s = new THREE.Scene();
+    s.add(new THREE.Mesh(new THREE.BoxGeometry(24, 6, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.09, 0.095, 0.105), side: THREE.BackSide })));
+    for (let i = -1; i < 2; i++) {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 4.6), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.46, 1.4) }));
+      p.rotation.x = Math.PI / 2;
+      p.position.set(i * 4.4, 2.6, 0);
+      s.add(p);
+    }
+    this.pmrem = new THREE.PMREMGenerator(r);
+    this.base = this.pmrem.fromScene(s, 0.02).texture;
+    this.cube = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, depthBuffer: true });
+  }
+
+  /** Photographie l'atelier depuis la place de la voiture, toutes lumières allumées. */
+  capture(scene: THREE.Scene, car: THREE.Object3D): void {
+    const now = [...this.lit];
+    const [acc, dim] = [this.accent, this.dimmed];
+    this.lit.fill(1);
+    this.accent = 1;
+    this.dimmed = 1;
+    this.shine();
+    const was = car.visible;
+    car.visible = false;
+    const on = WET.uPlanarOn.value;
+    WET.uPlanarOn.value = 0;
+    const cam = new THREE.CubeCamera(0.1, 60, this.cube);
+    cam.layers.enable(GLOW);
+    cam.position.set(ROOM.x, ROOM.y + 0.95, ROOM.z);
+    const sh = this.r.shadowMap.autoUpdate;
+    this.r.shadowMap.autoUpdate = false;
+    const old = this.r.getRenderTarget();
+    cam.updateMatrixWorld();
+    cam.update(this.r, scene);
+    this.r.setRenderTarget(old);
+    this.r.shadowMap.autoUpdate = sh;
+    car.visible = was;
+    WET.uPlanarOn.value = on;
+    this.out?.dispose();
+    this.out = this.pmrem.fromCubemap(this.cube.texture);
+    this.env = this.out.texture;
+    now.forEach((v, i) => (this.lit[i] = v));
+    this.accent = acc;
+    this.dimmed = dim;
+    this.shine();
+  }
+
+  /** Coupe tout d'un coup, ou rallume rangée par rangée. */
+  lights(on: boolean, delay = 0): void {
+    for (let i = 0; i < 3; i++) {
+      this.want[i] = on ? 1 : 0;
+      this.wait[i] = on ? delay + [0.05, 0.42, 0.74][i] : 0;
+      this.since[i] = 0;
+      if (!on) this.lit[i] = 0;
+    }
+    if (!on) {
+      this.accent = 0;
+      this.shine();
+    }
+  }
+  /** Baisse passagère, le temps de changer de voiture (1 pleine lumière). */
+  shade = 1;
+
+  /** Niveau général de la lumière (0 à 1), pour la voiture et l'ambiance. */
+  get level(): number {
+    return ((this.lit[0] + this.lit[1] + this.lit[2]) / 3) * this.dimmed;
+  }
+
+  private shine(): void {
+    const d = this.dimmed;
+    this.tubes.forEach((m, i) => m.color.setRGB(1, 0.985, 0.95).multiplyScalar(0.02 + 11 * this.lit[i] * d));
+    LAMPS.value.forEach((v, i) => (v.w = 11.5 * this.lit[Math.floor(i / 2)] * d));
+    FILL.value = 0.09 + 1.25 * this.level;
+    for (const { m, hex, k } of this.accents) m.color.setHex(hex).multiplyScalar(k * this.accent * (0.35 + 0.65 * d));
+  }
+
+  update(dt: number): void {
+    let row = 0;
+    for (let i = 0; i < 3; i++) {
+      if (this.wait[i] > 0) {
+        this.wait[i] -= dt;
+        if (this.wait[i] <= 0 && this.want[i]) this.onLamp(i);
+        continue;
+      }
+      if (this.want[i] && this.lit[i] < 1) {
+        this.since[i] += dt;
+        this.lit[i] = strike(this.since[i]);
+      }
+      row += this.want[i];
+    }
+    this.accent += ((row ? 1 : 0) - this.accent) * (1 - Math.exp(-2.4 * dt));
+    this.dimmed += (this.shade - this.dimmed) * (1 - Math.exp(-14 * dt));
+    this.shine();
+    this.door.update(dt, 1.5);
+    this.exit.update(dt, 1.3);
+  }
+
+  /** La caméra reste entre les murs. */
+  keep(p: THREE.Vector3): void {
+    this.bounds.clampPoint(p, p);
+  }
+}
+
+/** Un tube fluorescent qui s'allume : deux éclats, une hésitation, puis la pleine lumière. */
+const strike = (s: number): number => (s < 0.05 ? 0.55 : s < 0.12 ? 0.06 : s < 0.17 ? 0.75 : s < 0.27 ? 0.18 : Math.min(1, 0.7 + (s - 0.27) * 1.4));
+
+/** Mot écrit au tube de néon : halo large, tube net, cœur blanc. */
+function neon(text: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 256;
+  const g = c.getContext('2d')!;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = 'italic 800 150px system-ui, "Segoe UI", sans-serif';
+  g.lineJoin = g.lineCap = 'round';
+  g.shadowColor = '#ff8a10';
+  for (const [blur, w, color] of [[46, 7, 'rgba(255,130,20,.34)'], [20, 6, 'rgba(255,150,40,.6)'], [6, 5, '#ffb648']] as const) {
+    g.shadowBlur = blur;
+    g.lineWidth = w;
+    g.strokeStyle = color;
+    g.strokeText(text, 512, 132);
+  }
+  g.shadowBlur = 0;
+  g.lineWidth = 1.8;
+  g.strokeStyle = '#fff3d8';
+  g.strokeText(text, 512, 132);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}

@@ -1,4 +1,5 @@
-import type { EngineSpec, ValveSpec } from '../vehicles/types';
+import type { DieselSpec, EngineSpec, ValveSpec } from '../vehicles/types';
+import { Booster } from './boost';
 import { autoIgnitionDelay, flameArea, flameRadius, flameVolume, laminarSpeed } from './flame';
 import { FuelRail } from './fuelRail';
 import { AFR_STOICH, LATENT, LHV, R_AIR, R_FUEL, R_PROD, energy, hAir, solveT } from './gas';
@@ -14,7 +15,6 @@ const IDLE_0 = 0.05;
 const IDLE_I = 5e-5;
 const IDLE_P = 6e-5;
 const IDLE_S = 0.06;
-const MAX_DTHETA = 2 * DEG; // pas de sous-intégration maximal en angle de vilebrequin
 
 /**
  * Cinématique bielle-manivelle d'un cylindre.
@@ -122,7 +122,9 @@ export interface Cyl {
   pr: number; // pression (Pa), volume (m³) et température (K) à la fermeture de l'admission : référence des pertes thermiques
   vr: number;
   tr: number;
-  knock: number; // intégrale d'auto-inflammation (1 = cliquetis)
+  knock: number; // intégrale d'auto-inflammation (1 = cliquetis ; diesel : 1 = le jet s'enflamme)
+  sprayed: number; // diesel : gazole injecté et gazole brûlé pendant ce cycle (kg)
+  burnt: number;
   side: number; // N, poussée latérale sur la chemise
   gasForce: number; // N, poussée des gaz sur le piston
   rodForce: number; // N, effort dans la bielle (> 0 : compression)
@@ -161,16 +163,21 @@ export interface EngineSnapshot {
 
 const BINS = 180;
 const newTrace = (): CycleTrace => ({ p: new Float32Array(BINS).fill(P_ATM), T: new Float32Array(BINS).fill(T_AMB), Tb: new Float32Array(BINS).fill(T_AMB), x: new Float32Array(BINS), r: new Float32Array(BINS), gas: new Float32Array(BINS), rod: new Float32Array(BINS), torque: new Float32Array(BINS) });
-const H_IN = hAir(T_AMB); // J/kg, enthalpie de l'air admis
+/** Gazole : rapport stœchiométrique et pouvoir calorifique (J/kg). */
+const AFR_D = 14.5;
+const LHV_D = 42.8e6;
 
 /**
- * Moteur à essence 4 temps calculé de bout en bout, sans courbe de couple ni durée de combustion imposée (sous-pas ≤ 2° de vilebrequin) :
+ * Moteur 4 temps calculé de bout en bout, sans courbe de couple ni durée de combustion imposée (sous-pas ≤ 2° de vilebrequin) :
  *
  *   rampe d'essence sous pression → injecteur (Bernoulli) → évaporation sur la soupape chaude et dans le cylindre
  *   papillon → collecteur → conduits (inertie du gaz) → soupapes → air + vapeur + gaz résiduels
  *   étincelle → front de flamme (chimie × turbulence × surface) → chaleur dégagée, limitée par l'oxygène
  *   1re loi de la thermodynamique (cp réels, dissociation, pertes aux parois) → pression
  *   pression × surface → 2e loi de Newton sur chaque piston → effort de bielle → couple sur le vilebrequin → accélération angulaire
+ *
+ * Diesel : pas de papillon ni d'étincelle ; le gazole injecté à très haute pression s'enflamme seul dans l'air comprimé, après un délai qui dépend
+ * de sa température et de sa pression, puis brûle à la vitesse où le jet se mélange à l'air. Suralimentation : voir `boost.ts`.
  *
  * Le vilebrequin n'est entraîné QUE par les bielles (et par le démarreur ou les roues, à travers l'embrayage). Débrancher une bougie,
  * couper la pompe ou l'étincelle change donc réellement le mouvement.
@@ -181,6 +188,20 @@ export class Engine {
   private readonly firingIndex: number[];
   readonly cyl: Cyl[] = [];
   readonly rail: FuelRail;
+  readonly boost: Booster | null;
+  /** Pas de sous-intégration maximal en angle de vilebrequin : avec beaucoup de cylindres les poussées se recouvrent, un pas plus large suffit. */
+  private readonly maxTheta: number;
+  private readonly diesel: DieselSpec | null;
+  /** Air dans le collecteur : température (K) et enthalpie (J/kg). */
+  Tin = T_AMB;
+  private hIn = hAir(T_AMB);
+  /** Diesel : quantité demandée par cylindre et par cycle (kg), et régulateur de ralenti. */
+  dose = 0;
+  private governor = 0;
+  /** Débits du dernier sous-pas de `gasStep` : admission, échappement (kg). */
+  private dmIn = 0;
+  private dmOut = 0;
+  private exSum = 0;
 
   omega = 0; // rad/s
   /** Angle de cycle 0..4π (vilebrequin : 2 tours par cycle). */
@@ -191,6 +212,12 @@ export class Engine {
   starter = false;
   starterTorque = 0;
   alternatorTorque = 0;
+  /** Couple d'un moteur électrique monté en bout de vilebrequin (hybride). */
+  crankAid = 0;
+  /** Part du couple que l'antipatinage veut effacer tout de suite (0..1) : étincelle retardée, puis injection coupée. */
+  calm = 0;
+  /** Arrêt demandé par le calculateur d'une hybride : contact mis, mais ni carburant ni étincelle. */
+  parked = false;
   /** Calculateur alimenté (tension batterie suffisante). */
   ecuPowered = true;
   /** Voyant « moteur tournant » du calculateur : ne pousse rien, sert au ralenti, à l'enrichissement et à l'affichage. */
@@ -205,6 +232,8 @@ export class Engine {
   idleOpen = 0;
   private idleI = IDLE_0;
   private idleSpark = 0;
+  private slope = 0; // tr/min par seconde, lissé
+  private rpmBefore = 0;
   netTorque = 0;
   gasMean = 0; // couple moyen des gaz (pompage inclus) sur le pas
   indicatedMean = 0;
@@ -212,6 +241,8 @@ export class Engine {
   /** Santé mécanique (1 = neuf) : un moteur abîmé perd sa compression par les segments. */
   health = 1;
 
+  /** Calage variable de l'arbre à cames d'admission (° de retard en ce moment). */
+  camShift = 0;
   pm = P_ATM; // Pa, collecteur d'admission
   pe = P_ATM; // Pa, collecteur d'échappement
   Te = T_AMB; // K
@@ -253,6 +284,9 @@ export class Engine {
     this.spec = spec;
     this.kin = new SliderCrank(spec);
     this.rail = new FuelRail(spec.thermo.injection);
+    this.boost = spec.boost ? new Booster(spec.boost, spec.thermo.exhaust.mufflerArea) : null;
+    this.diesel = spec.diesel ?? null;
+    this.maxTheta = (spec.cylinders > 6 ? 3 : 2) * DEG;
     this.firingIndex = [];
     spec.firingOrder.forEach((cyl, k) => (this.firingIndex[cyl - 1] = k));
     this.plugs = new Array(spec.cylinders).fill(true);
@@ -274,7 +308,7 @@ export class Engine {
     for (let c = 0; c < this.spec.cylinders; c++) {
       const V = this.kin.volume(wrap(this.psi - this.fireOffset(c), TAU));
       const m = (P_ATM * V) / (R_AIR * T_AMB);
-      this.cyl.push({ uA: m, uF: 0, uR: 0, L: 0, bA: 0, bP: 0, bF: 0, U: energy(m, 0, 0, T_AMB, P_ATM), T: T_AMB, Tu: T_AMB, Tb: T_AMB, p: P_ATM, pAvg: P_ATM, portP: P_ATM, runnerQ: 0, pF: 0, pB: 0, pL: 0, air: 0, airPm: P_ATM, injLeft: 0, injArmed: true, burning: false, entrained: 0, radius: 0, rho0: 1.2, pr: P_ATM, vr: V, tr: T_AMB, knock: 0, side: 0, gasForce: 0, rodForce: 0, torque: 0 });
+      this.cyl.push({ uA: m, uF: 0, uR: 0, L: 0, bA: 0, bP: 0, bF: 0, U: energy(m, 0, 0, T_AMB, P_ATM), T: T_AMB, Tu: T_AMB, Tb: T_AMB, p: P_ATM, pAvg: P_ATM, portP: P_ATM, runnerQ: 0, pF: 0, pB: 0, pL: 0, air: 0, airPm: P_ATM, injLeft: 0, injArmed: true, burning: false, entrained: 0, radius: 0, rho0: 1.2, pr: P_ATM, vr: V, tr: T_AMB, knock: 0, sprayed: 0, burnt: 0, side: 0, gasForce: 0, rodForce: 0, torque: 0 });
     }
   }
 
@@ -310,7 +344,7 @@ export class Engine {
 
   intakeLift(c: number): number {
     const v = this.spec.thermo.intakeValve;
-    return valveLift(this.cylinderPhaseDeg(c), v.open, v.close, v.maxLift);
+    return valveLift(this.cylinderPhaseDeg(c), v.open + this.camShift, v.close + this.camShift, v.maxLift);
   }
 
   exhaustLift(c: number): number {
@@ -323,7 +357,7 @@ export class Engine {
     const sp = this.spec.thermo.spark;
     if (!this.running) return 6; // avance faible au lancement
     const light = clamp((rpm - 1000) / 800, 0, 1) * sp.lightLoadGain * (1 - clamp(load, 0, 1));
-    return clamp(interp(sp.map, rpm) + light + this.idleSpark - this.knockRetard, 0, 48);
+    return clamp(interp(sp.map, rpm) + light + this.idleSpark - this.knockRetard, this.boost ? -12 : 0, 48);
   }
 
   get exhaustTempC(): number {
@@ -342,7 +376,7 @@ export class Engine {
   }
 
   /** Gaz d'un cylindre pendant h secondes, le volume passant de V0 à V1. */
-  private gasStep(i: number, h: number, phi0: number, dpsi: number, V0: number, V1: number, hc: number, fire: boolean, rpm: number): { dmIn: number; dmOut: number; exH: number } {
+  private gasStep(i: number, h: number, phi0: number, dpsi: number, V0: number, V1: number, hc: number, fire: boolean, rpm: number): void {
     const th = this.spec.thermo;
     const cb = th.combustion;
     const cy = this.cyl[i];
@@ -354,13 +388,15 @@ export class Engine {
     let m = Engine.mass(cy);
 
     // ---- soupapes : débits signés, plafonnés à 40 % de ce qui égalise les pressions (stabilité)
-    const Ai = valveArea(iv, valveLift(phiM, iv.open, iv.close, iv.maxLift));
+    const cam = this.camShift;
+    const ivc = iv.close + cam;
+    const Ai = valveArea(iv, valveLift(phiM, iv.open + cam, ivc, iv.maxLift));
     const Ae = valveArea(ev, valveLift(phiM, ev.open, ev.close, ev.maxLift));
     let dmIn = 0;
     let dmOut = 0;
     if (Ai > 0) {
       const cap = (0.4 * Math.abs(cy.portP - cy.p) * Math.min(V0, th.runner.portVolume)) / (R_GAS * Math.max(cy.T, 250));
-      dmIn = clamp(massFlow(Ai, cy.portP, T_AMB, cy.p, cy.T) * h, -cap, cap);
+      dmIn = clamp(massFlow(Ai, cy.portP, this.Tin, cy.p, cy.T) * h, -cap, cap);
     }
     if (Ae > 0) {
       const cap = (0.4 * Math.abs(cy.p - this.pe) * Math.min(V0, th.exhaust.plenumVolume)) / (R_GAS * Math.max(cy.T, 250));
@@ -405,7 +441,7 @@ export class Engine {
     }
     if (leak < 0) {
       cy.uA -= leak;
-      dU -= leak * H_IN;
+      dU -= leak * this.hIn;
     }
 
     // ---- essence dans le conduit : évaporation sur la soupape chaude, entraînement par l'air
@@ -415,7 +451,7 @@ export class Engine {
       cy.pF += ev1;
     }
     if (dmIn > 0) {
-      const mp = (cy.portP * th.runner.portVolume) / (R_AIR * T_AMB);
+      const mp = (cy.portP * th.runner.portVolume) / (R_AIR * this.Tin);
       const f = Math.min(dmIn / mp, 0.9);
       const vap = Math.min(cy.pF * f, 0.5 * dmIn);
       const res = Math.min(cy.pB * f, 0.45 * dmIn);
@@ -427,10 +463,10 @@ export class Engine {
       cy.uR += res;
       cy.uA += dmIn - vap - res;
       cy.L += liq;
-      dU += dmIn * H_IN;
+      dU += dmIn * this.hIn;
     }
     // ---- gouttelettes dans le cylindre : elles s'évaporent d'autant plus vite que le gaz est chaud, et le refroidissent
-    if (cy.L > 1e-12) {
+    if (cy.L > 1e-12 && !this.diesel) {
       const dE = cy.L * (1 - Math.exp(-h / (0.0025 * Math.exp(900 / cy.T - 2.25))));
       cy.L -= dE;
       cy.uF += dE;
@@ -439,10 +475,10 @@ export class Engine {
     }
 
     // ---- fermeture de l'admission : remplissage réel, mesuré par le calculateur
-    if (phi < iv.close && phi + dphi >= iv.close) {
+    if (phi < ivc && phi + dphi >= ivc) {
       cy.air = cy.uA;
       cy.airPm = this.pm;
-      cy.knock = 0;
+      cy.knock = cy.sprayed = cy.burnt = 0;
       m = Engine.mass(cy);
       cy.rho0 = m / V0;
       cy.pr = cy.p;
@@ -452,8 +488,11 @@ export class Engine {
     }
 
     // ---- étincelle
+    let Q = 0;
+    if (this.diesel) Q = this.jet(cy, i, h, phi, dphi, Ae > 0 || Ai > 0);
     const phiS = 720 - this.sparkAdv;
-    if (fire && this.plugs[i] && !cy.burning && phi < phiS && phi + dphi >= phiS && cy.uF > 0) {
+    const phiT = phi < 180 ? phi + 720 : phi; // l'étincelle peut tomber après le PMH (fort taux de suralimentation)
+    if (!this.diesel && fire && this.plugs[i] && !cy.burning && phiT < phiS && phiT + dphi >= phiS && cy.uF > 0) {
       const mu = cy.uA + cy.uF + cy.uR;
       const rich = (cy.uF * AFR_STOICH) / Math.max(cy.uA, 1e-9);
       if (rich > 0.4) this.lambda += (1 / rich - this.lambda) * 0.2;
@@ -468,9 +507,8 @@ export class Engine {
     }
 
     // ---- propagation de la flamme
-    let Q = 0;
     const R = this.spec.bore / 2;
-    if (cy.burning) {
+    if (cy.burning && !this.diesel) {
       const mu = cy.uA + cy.uF + cy.uR;
       let mb = cy.bA + cy.bP + cy.bF;
       const tot = mu + mb;
@@ -529,7 +567,7 @@ export class Engine {
     const A = 2 * this.kin.area + Math.PI * this.spec.bore * hc;
     // vitesse des gaz : brassage par le piston, plus l'expansion de la combustion (écart à la pression sans combustion)
     let w = Math.max((4.56 * this.spec.stroke * rpm) / 60, 0.3);
-    if (cy.bP > 0 && Ae === 0) w += Math.max(0, 0.00324 * ((this.kin.vSwept * cy.tr) / (cy.pr * cy.vr)) * (cy.p - cy.pr * Math.pow(cy.vr / V1, 1.32)));
+    if ((cy.bP > 0 || cy.burnt > 0) && Ae === 0) w += Math.max(0, 0.00324 * ((this.kin.vSwept * cy.tr) / (cy.pr * cy.vr)) * (cy.p - cy.pr * Math.pow(cy.vr / V1, 1.32)));
     const hCoef = 3.26 * this.boreTerm * Math.exp(0.8 * Math.log((Math.max(cy.p, 1e4) / 1000) * w) - 0.55 * Math.log(cy.T)) * cb.heatTransfer;
     const Qw = hCoef * A * (cy.T - (this.wallK || cb.wallTemp)) * h;
 
@@ -543,9 +581,76 @@ export class Engine {
     if (cy.p > this.pStepMax) this.pStepMax = cy.p;
     this.acc.chemical += Q;
     this.acc.wall += Qw;
-    this.acc.exhaust += exH - (dmIn > 0 ? dmIn * H_IN : 0);
-    return { dmIn, dmOut, exH };
+    this.acc.exhaust += exH - (dmIn > 0 ? dmIn * this.hIn : 0);
+    this.dmIn = dmIn;
+    this.dmOut = dmOut;
   }
+
+  /**
+   * Diesel : le jet entre dans l'air comprimé, se mélange, s'enflamme seul après un délai (loi de Wolfer), puis brûle au rythme du mélange.
+   * @returns chaleur dégagée pendant ce sous-pas (J).
+   */
+  private jet(cy: Cyl, i: number, h: number, phi: number, dphi: number, open: boolean): number {
+    const d = this.diesel!;
+    const rpm = this.rpm;
+    const at = (deg: number): boolean => phi < deg && phi + dphi >= deg;
+    const soi = 720 - interp(d.timing, rpm);
+    const hc = this.spec.thermo.combustion;
+    // calculateur : une petite injection pilote, puis la principale ; la durée d'ouverture suppose la pression du moment
+    const q = Math.min(this.dose, cy.air / (AFR_D * d.smokeLambda));
+    const rate = (): number => Math.max(this.rail.injectorFlow(cy.p), 1e-6);
+    if (at(soi - 9) && q > 0 && this.plugs[i]) cy.injLeft = (q * d.pilot) / rate();
+    if (at(soi) && q > 0 && this.plugs[i]) {
+      cy.injLeft += (q * (1 - d.pilot)) / rate();
+      this.injDeg = cy.injLeft * rpm * 6;
+    }
+    if (cy.injLeft > 0) {
+      const dt = Math.min(cy.injLeft, h);
+      cy.injLeft -= dt;
+      const dm = this.rail.injectorFlow(cy.p) * dt;
+      cy.L += dm;
+      cy.sprayed += dm;
+      this.jetSum += dm;
+    }
+    if (open) {
+      cy.burning = false;
+      cy.L *= 0.98;
+      return 0;
+    }
+    if (cy.sprayed <= 0) return 0;
+    // mélange : plus la rampe est haute, plus les gouttes sont fines et le jet rapide
+    const tau = d.mixing * Math.sqrt(1e8 / Math.max(this.rail.p, 1e7)) * Math.pow(Math.max(cy.rho0, 0.6) / 2.4, 0.15);
+    const mix = cy.L * (1 - Math.exp(-h / tau));
+    cy.L -= mix;
+    cy.uF += mix;
+    cy.U -= mix * LATENT * 0.75;
+    if (!cy.burning) {
+      const bar = cy.p / 1e5;
+      cy.knock += h / (4.4e-4 * Math.pow(bar, -1.19) * Math.exp(4650 / cy.T));
+      if (cy.knock < 1) return 0;
+      cy.burning = true;
+      this.x10[i] = 0;
+    }
+    // tout ce qui s'est mélangé pendant le délai brûle d'un coup : c'est le claquement du diesel
+    const lean = clamp((cy.uA / Math.max(cy.uF, 1e-9) / AFR_D - 0.75) / 0.6, 0.12, 1);
+    const f = cy.uF * (1 - Math.exp((-h * lean) / 2.2e-4));
+    const b = Math.min(f, cy.uA / AFR_D) * hc.efficiency;
+    cy.uF -= b;
+    cy.uA -= b * AFR_D;
+    cy.uR += b * (1 + AFR_D);
+    cy.burnt += b;
+    const x = cy.burnt / Math.max(cy.sprayed, 1e-9);
+    const p = phi < 400 ? phi + 720 : phi;
+    if (this.x10[i] === 0 && x > 0.1) this.x10[i] = p;
+    if (this.x10[i] > 0 && x > 0.9 && cy.injLeft <= 0) {
+      this.burnDeg += (p - this.x10[i] - this.burnDeg) * 0.3;
+      this.x10[i] = -1;
+    }
+    cy.radius = Math.sqrt(clamp(x, 0, 1)) * 0.46 * this.spec.bore;
+    if (cy.injLeft <= 0) this.lambda += (cy.air / Math.max(cy.sprayed * AFR_D, 1e-9) - this.lambda) * 0.02;
+    return b * LHV_D;
+  }
+  private jetSum = 0;
 
   private get boreTerm(): number {
     return this._bt || (this._bt = Math.pow(this.spec.bore, -0.2));
@@ -569,7 +674,8 @@ export class Engine {
     } else {
       cy.T = solveT(cy.U, cy.uA + cy.bA, cy.uR + cy.bP + cy.bF, cy.uF, cy.T, p0);
       cy.p = ((rU + rB) * cy.T) / V;
-      if (x >= 0.99) cy.Tb = cy.T;
+      if (this.diesel) cy.Tb = cy.burning && cy.uF + cy.L > 0.02 * cy.sprayed ? Math.min(cy.T + 950, 2780) : cy.T; // flamme autour du jet
+      else if (x >= 0.99) cy.Tb = cy.T;
       else if (!cy.burning) cy.Tu = cy.Tb = cy.T;
     }
     if (cy.burning) cy.Tu = clamp(cy.Tu * Math.pow(cy.p / p0, 0.27), 250, 1400);
@@ -578,12 +684,14 @@ export class Engine {
   /** Calculateur : ouvre l'injecteur assez tôt pour finir avant l'ouverture de l'admission. Le temps d'ouverture suppose la pression nominale. */
   private injectStep(cy: Cyl, phi: number, h: number, on: boolean, rpm: number): number {
     const inj = this.spec.thermo.injection;
-    const xi = wrap(phi - this.spec.thermo.intakeValve.close, 720); // ° depuis la fermeture de l'admission
+    const close = this.spec.thermo.intakeValve.close + this.camShift;
+    const xi = wrap(phi - close, 720); // ° depuis la fermeture de l'admission
     if (xi < 20) cy.injArmed = true;
     if (cy.injArmed && on) {
       const air = cy.air > 0 ? cy.air * (this.pm / cy.airPm) : (0.8 * this.pm * this.kin.vSwept) / (R_AIR * T_AMB);
       const t = air / (AFR_STOICH * this.lambdaTarget) / inj.staticFlow;
-      const soi = Math.max(20, 440 - t * Math.max(rpm, 60) * 6);
+      // injection directe : pendant l'admission ; indirecte : le plus tard possible avant l'ouverture de l'admission
+      const soi = inj.direct ? 410 - close + 720 : Math.max(20, 440 - t * Math.max(rpm, 60) * 6);
       if (xi >= soi && xi < 700) {
         cy.injArmed = false;
         cy.injLeft = t;
@@ -593,6 +701,11 @@ export class Engine {
     if (cy.injLeft <= 0) return 0;
     const dt = Math.min(cy.injLeft, h);
     cy.injLeft -= dt;
+    if (inj.direct) {
+      const dm = this.rail.injectorFlow(cy.p) * dt;
+      cy.L += dm;
+      return dm;
+    }
     const dm = this.rail.injectorFlow(cy.portP) * dt;
     cy.pL += dm;
     return dm;
@@ -603,25 +716,31 @@ export class Engine {
     const s = this.spec;
     const th = s.thermo;
     const rpm = this.rpm;
-    const powered = this.ignition && this.ecuPowered && !this.dead;
+    const powered = this.ignition && this.ecuPowered && !this.dead && !this.parked;
+    if (th.camShift) this.camShift += (th.camShift * (1 - clamp((this.load - 0.45) / 0.35, 0, 1)) - this.camShift) * (1 - Math.exp(-dt / 0.08));
     if (powered && !this.running && rpm > s.startedRpm) this.running = true;
     if (this.running && (!powered || rpm < s.stallRpm)) this.running = false;
 
     if (rpm > s.limiterRpm) this.fuelCut = true;
     else if (rpm < s.limiterRpm - s.limiterHysteresis) this.fuelCut = false;
-    // coupure d'injection en décélération : pied levé au-dessus de 1 500 tr/min, reprise sous 1 150
-    if (!this.dfco && this.running && this.pedal < 0.02 && rpm > 1500) this.dfco = true;
-    else if (this.dfco && (this.pedal > 0.05 || rpm < 1150 || !this.running)) this.dfco = false;
+    // un moteur léger tombe vite de régime : le calculateur anticipe (rallumage plus tôt, bouffée d'air)
+    this.slope += ((rpm - this.rpmBefore) / dt - this.slope) * (1 - Math.exp(-dt / 0.06));
+    this.rpmBefore = rpm;
+    // coupure d'injection en décélération : pied levé 650 tr/min au-dessus du ralenti, reprise à + 300
+    if (!this.dfco && this.running && this.pedal < 0.02 && rpm > s.idleRpm + 650) this.dfco = true;
+    else if (this.dfco && (this.pedal > 0.05 || rpm + 0.3 * this.slope < s.idleRpm + 50 || rpm < s.idleRpm + 300 || !this.running)) this.dfco = false;
 
     // régulation de ralenti : l'air (by-pass) agit lentement, l'avance à l'allumage corrige aussitôt, comme sur un vrai calculateur
     this.idleSpark = 0;
+    if (this.diesel) return this.dieselControl(dt, powered);
     if (this.running) {
       const err = s.idleRpm - rpm;
-      if (this.pedal < 0.02 && rpm < 1300) {
+      if (this.pedal < 0.02 && rpm < s.idleRpm + 450) {
         this.idleI = clamp(this.idleI + IDLE_I * err * dt, 0.01, 0.16);
         this.idleSpark = clamp(IDLE_S * err, -14, 14);
       }
-      this.idleOpen = clamp(this.idleI + IDLE_P * err, 0, 0.2);
+      const falling = rpm < s.idleRpm + 1800 && this.pedal < 0.02 ? clamp((-this.slope - 1300) / 3000, 0, 1) * 0.09 : 0;
+      this.idleOpen = clamp(this.idleI + IDLE_P * err + falling, 0, 0.2);
     } else {
       this.idleI = IDLE_0;
       this.idleOpen = 0;
@@ -633,12 +752,43 @@ export class Engine {
     const aBore = (Math.PI * th.throttle.bore * th.throttle.bore) / 4;
     this.aThrottle = th.throttle.cd * (aBore * (1 - Math.cos(theta * DEG)) + th.throttle.leakArea + (this.idleOpen / 0.2) * th.throttle.iacMaxArea);
 
+    const full = this.boost ? this.fullLoad : this.load;
     this.lambdaTarget = 1;
-    if (this.load > 0.9) this.lambdaTarget = 1 + (th.combustion.lambdaWot - 1) * clamp((this.load - 0.9) / 0.08, 0, 1);
+    if (full > 0.9) this.lambdaTarget = 1 + (th.combustion.lambdaWot - 1) * clamp((full - 0.9) / 0.08, 0, 1);
     if (!this.running) this.lambdaTarget = 0.8; // enrichissement au lancement
     this.knockRetard = Math.max(0, this.knockRetard - 1.2 * dt);
-    this.sparkAdv = this.sparkOverride ?? this.sparkAdvanceFor(rpm, this.load);
-    return { fire: powered && rpm >= 90, inject: powered && rpm >= 90 && !this.fuelCut && !this.dfco };
+    this.sparkAdv = this.sparkOverride ?? this.sparkAdvanceFor(rpm, full) - 24 * Math.min(this.calm, 1);
+    return { fire: powered && rpm >= 90, inject: powered && rpm >= 90 && !this.fuelCut && !this.dfco && this.calm < 0.95 };
+  }
+
+  /** Remplissage par rapport à la pleine charge du moment (1 = collecteur à la pression maximale prévue). */
+  get fullLoad(): number {
+    return clamp((this.pm + 1500) / Math.max(this.boost?.ceiling ?? P_ATM, P_ATM), 0, 1);
+  }
+
+  /** Calculateur diesel : pas de papillon, c'est la quantité de gazole qui fixe le couple ; au ralenti un régulateur la dose. */
+  private dieselControl(dt: number, powered: boolean): { fire: boolean; inject: boolean } {
+    const s = this.spec;
+    const d = this.diesel!;
+    const rpm = this.rpm;
+    const max = interp(d.fuelMap, rpm);
+    const bore = s.thermo.throttle.bore;
+    this.throttleAngle = 88;
+    this.aThrottle = (s.thermo.throttle.cd * Math.PI * bore * bore) / 4;
+    this.sparkAdv = interp(d.timing, rpm);
+    this.lambdaTarget = d.smokeLambda;
+    if (!this.running) this.dose = 0.55 * max; // lancement : dose de surcharge
+    else {
+      const err = s.idleRpm - rpm;
+      if (this.pedal < 0.05 && rpm < s.idleRpm + 500) this.governor = clamp(this.governor + 2.2e-8 * (max / 4e-5) * err * dt, 0, 0.5 * max);
+      const hold = clamp(this.governor + 4.5e-8 * (max / 4e-5) * err, 0, 0.6 * max);
+      const drive = Math.pow(clamp(this.pedal, 0, 1), s.thermo.throttle.pedalExponent) * max;
+      this.dose = Math.min(max, hold + drive);
+    }
+    const on = powered && rpm >= 90 && !this.fuelCut && !this.dfco;
+    this.dose *= 1 - 0.8 * Math.min(this.calm, 1);
+    if (!on) this.dose = 0;
+    return { fire: powered && rpm >= 90, inject: false };
   }
 
   /**
@@ -658,20 +808,29 @@ export class Engine {
     const hClear = kin.vClear / kin.area;
     const acc = this.acc;
     acc.chemical = acc.wall = acc.exhaust = acc.gasWork = acc.friction = acc.accessories = 0;
-    this.fuelSum = this.airSum = this.gasSum = 0;
+    this.fuelSum = this.airSum = this.gasSum = this.exSum = this.jetSum = 0;
     this.pStepMax = 0;
+    const bo = this.boost;
+    this.Tin += ((bo ? bo.T : T_AMB) - this.Tin) * (1 - Math.exp(-dt / 0.15));
+    this.hIn = hAir(this.Tin);
+    const Tin = this.Tin;
+    const pUp = (bo ? bo.p : P_ATM) - 1500; // avant le papillon, filtre à air passé
+    const pTop = Math.max(pUp + 1500, P_ATM);
+    const exArea = bo && bo.spec.kind === 'turbo' ? 0.88 * bo.area : th.exhaust.mufflerArea;
+    const exBack = bo ? bo.back : P_ATM;
+    if (bo) this.rail.ref = this.pm;
     let w = this.omega;
     let psi = this.psi;
     let left = dt;
     while (left > 1e-9) {
-      const h = Math.min(left, MIN_DT, MAX_DTHETA / Math.max(Math.abs(w), 1));
+      const h = Math.min(left, MIN_DT, this.maxTheta / Math.max(Math.abs(w), 1));
       left -= h;
       const dpsi = w * h;
       const rpm = Math.abs(w) * RAD_TO_RPM;
       let sumRunner = 0;
       let exIn = 0;
       let exInT = 0;
-      let T = this.starterTorque - this.alternatorTorque - this.load0;
+      let T = this.starterTorque + this.crankAid - this.alternatorTorque - this.load0 - (bo ? bo.drag : 0);
       let J = s.inertia;
       let fr = this.frictionTorque(rpm) * (0.45 + 0.55 * this.oilDrag);
       let gas = 0;
@@ -681,8 +840,9 @@ export class Engine {
         const phi0 = wrap(psi - this.fireOffset(c), 2 * TAU);
         const drop0 = kin.drop(phi0);
         const drop1 = kin.drop(phi0 + dpsi);
-        if (w > 0) inj += this.injectStep(cy, phi0 / DEG, h, inject, rpm);
-        const f = this.gasStep(c, h, phi0, dpsi, kin.vClear + kin.area * drop0, kin.vClear + kin.area * drop1, hClear + drop0, fire && w > 0, rpm);
+        if (w > 0 && !this.diesel) inj += this.injectStep(cy, phi0 / DEG, h, inject, rpm);
+        this.gasStep(c, h, phi0, dpsi, kin.vClear + kin.area * drop0, kin.vClear + kin.area * drop1, hClear + drop0, fire && w > 0, rpm);
+        const { dmIn, dmOut } = this;
 
         // ---- piston et bielle : cinématique exacte, puis Newton
         const a = phi0 + 0.5 * dpsi;
@@ -707,14 +867,14 @@ export class Engine {
         cy.torque = cy.rodForce * r * (sn * cosB + (cs * r * sn) / l);
 
         // ---- conduit d'admission : le gaz a une inertie (L/A) ; le port est un volume
-        const rhoM = Math.max(this.pm, 1e3) / (R_GAS * T_AMB);
+        const rhoM = Math.max(this.pm, 1e3) / (R_GAS * Tin);
         const ar = th.runner.area;
         const u = cy.runnerQ / (rhoM * ar);
         cy.runnerQ += h * (ar / th.runner.length) * (this.pm - cy.portP - 0.5 * rhoM * th.runner.lossCoeff * u * Math.abs(u));
-        cy.portP = clamp(cy.portP + h * ((R_GAS * T_AMB) / th.runner.portVolume) * (cy.runnerQ - f.dmIn / h), 8e3, 3e5);
+        cy.portP = clamp(cy.portP + h * ((R_GAS * Tin) / th.runner.portVolume) * (cy.runnerQ - dmIn / h), 8e3, 7e5);
         sumRunner += cy.runnerQ;
-        if (f.dmOut > 0) exInT += f.dmOut * cy.T;
-        exIn += f.dmOut;
+        if (dmOut > 0) exInT += dmOut * cy.T;
+        exIn += dmOut;
 
         const deg = wrap(a, 2 * TAU) / DEG;
         const bin = Math.min(BINS - 1, Math.floor(deg / 4));
@@ -723,12 +883,13 @@ export class Engine {
         t.p[bin] = cy.p;
         t.T[bin] = cy.T;
         t.Tb[bin] = cy.Tb;
-        t.x[bin] = mb / (mb + cy.uA + cy.uF + cy.uR);
+        t.x[bin] = this.diesel ? (cy.sprayed > 0 ? cy.burnt / cy.sprayed : 0) : mb / (mb + cy.uA + cy.uF + cy.uR);
         t.r[bin] = cy.burning ? cy.radius : t.x[bin] > 0.5 ? s.bore : 0;
         t.gas[bin] = Fg;
         t.rod[bin] = cy.rodForce;
         t.torque[bin] = cy.torque;
       }
+      if (this.diesel) (inj = this.jetSum), (this.jetSum = 0);
       this.rail.step(h, inj);
       this.fuelSum += inj;
 
@@ -739,21 +900,22 @@ export class Engine {
       this.alpha = (w1 - w) / h;
       acc.friction += fr * Math.abs(0.5 * (w + w1)) * h;
       acc.gasWork += gas * w * h;
-      acc.accessories += (this.alternatorTorque - this.starterTorque) * w * h;
+      acc.accessories += (this.alternatorTorque - this.starterTorque - this.crankAid) * w * h;
       this.gasSum += gas * h;
       psi += dpsi;
       w = w1;
 
       // ---- collecteur d'admission : alimenté par le papillon, vidé par les conduits
-      const mdThr = massFlow(this.aThrottle, P_ATM - 1500, T_AMB, this.pm, T_AMB);
+      const mdThr = massFlow(this.aThrottle, pUp, Tin, this.pm, Tin);
       this.airSum += mdThr * h;
-      this.pm = clamp(this.pm + h * ((R_GAS * T_AMB) / th.plenumVolume) * (mdThr - sumRunner), 8e3, P_ATM);
+      this.pm = clamp(this.pm + h * ((R_GAS * Tin) / th.plenumVolume) * (mdThr - sumRunner), 8e3, pTop);
       // ---- échappement : volume + silencieux (orifice) ; température = mélange pondéré par les masses
-      const mdMuf = massFlow(th.exhaust.mufflerArea, this.pe, this.Te, P_ATM, T_AMB);
+      const mdMuf = massFlow(exArea, this.pe, this.Te, exBack, bo ? this.Te : T_AMB);
+      this.exSum += mdMuf * h;
       const mEx = (this.pe * th.exhaust.plenumVolume) / (R_GAS * this.Te);
       if (exIn > 0 && exInT > 0) this.Te += (exInT / exIn - this.Te) * clamp(exIn / (mEx + exIn), 0, 1);
       this.Te = clamp(this.Te + (T_AMB - this.Te) * (h / 1.5), 250, 1500);
-      this.pe = clamp(this.pe + h * ((R_GAS * this.Te) / th.exhaust.plenumVolume) * (exIn / h - mdMuf), P_ATM * 0.9, 5e5);
+      this.pe = clamp(this.pe + h * ((R_GAS * this.Te) / th.exhaust.plenumVolume) * (exIn / h - mdMuf), P_ATM * 0.9, 7e5);
     }
     this.psiNext = psi;
     this.gasMean = this.gasSum / dt;
@@ -761,6 +923,7 @@ export class Engine {
     this.fuelFlowKgs = this.fuelSum / dt;
     this.airFlowKgs = this.airSum / dt;
     this.load = clamp(this.pm / P_ATM, 0, 1);
+    bo?.step(dt, { air: Math.max(this.airFlowKgs, 0), exhaust: Math.max(this.exSum / dt, 0), Te: this.Te, pe: this.pe, omega: Math.abs(w), pedal: this.pedal, running: this.running });
     this.pmaxBar = Math.max(this.pmaxBar * Math.exp(-dt / 0.4), this.pStepMax / 1e5);
     const k = 1 - Math.exp(-dt / 0.35);
     for (const key of Object.keys(acc) as (keyof PowerBalance)[]) {
@@ -783,10 +946,11 @@ export class Engine {
   reset(): void {
     this.omega = this.psi = this.psiNext = this.alpha = this.load0 = 0;
     this.running = this.starter = this.ignition = false;
-    this.starterTorque = this.alternatorTorque = 0;
+    this.starterTorque = this.alternatorTorque = this.crankAid = this.calm = 0;
+    this.parked = false;
     this.ecuPowered = true;
     this.idleI = IDLE_0;
-    this.idleOpen = this.idleSpark = 0;
+    this.idleOpen = this.idleSpark = this.slope = this.rpmBefore = 0;
     this.fuelCut = this.dfco = this.dead = false;
     this.health = 1;
     this.plugs.fill(true);
@@ -797,6 +961,9 @@ export class Engine {
     this.load = 1;
     this.fuelFlowKgs = this.airFlowKgs = 0;
     this.rail.reset();
+    this.boost?.reset();
+    this.Tin = T_AMB;
+    this.dose = this.governor = 0;
     for (let c = 0; c < this.traces.length; c++) Object.assign(this.traces[c], newTrace());
     for (const k of Object.keys(this.power) as (keyof PowerBalance)[]) this.power[k] = 0;
     this.initCylinders();

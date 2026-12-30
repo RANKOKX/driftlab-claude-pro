@@ -140,6 +140,33 @@ export function setUV(g: THREE.BufferGeometry, scale = 1): THREE.BufferGeometry 
   return g;
 }
 
+/** Un sommet sans normale donnerait un pixel sans valeur : il prend celle d'une de ses faces, ou la verticale. */
+export function mendNormals(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const P = g.getAttribute('position');
+  const N = g.getAttribute('normal');
+  if (!P || !N) return g;
+  const bad = new Set<number>();
+  for (let i = 0; i < N.count; i++) if (!(Math.hypot(N.getX(i), N.getY(i), N.getZ(i)) > 0.2)) bad.add(i);
+  if (!bad.size) return g;
+  for (const i of bad) N.setXYZ(i, 0, 1, 0);
+  const idx = g.index;
+  const n = idx ? idx.count : P.count;
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  for (let t = 0; t + 2 < n; t += 3) {
+    const k = idx ? [idx.getX(t), idx.getX(t + 1), idx.getX(t + 2)] : [t, t + 1, t + 2];
+    if (!k.some((i) => bad.has(i))) continue;
+    a.fromBufferAttribute(P, k[0]);
+    b.fromBufferAttribute(P, k[1]).sub(a);
+    c.fromBufferAttribute(P, k[2]).sub(a);
+    b.cross(c);
+    if (b.lengthSq() < 1e-14) continue;
+    b.normalize();
+    for (const i of k) if (bad.has(i)) N.setXYZ(i, b.x, b.y, b.z);
+  }
+  N.needsUpdate = true;
+  return g;
+}
+
 export function geometryStats(g: THREE.BufferGeometry): { box: THREE.Box3; vertices: number; finite: boolean } {
   g.computeBoundingBox();
   const p = g.getAttribute('position');

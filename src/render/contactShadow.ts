@@ -70,7 +70,9 @@ export class ContactShadow {
     this.n.set(0, 1e-4, 0);
     for (const c of v.corners) if (c.inContact && c.normal.y > 0.7) this.n.add(c.normal);
     this.n.normalize();
-    const clearance = Math.max(pos.y - groundY - 0.485, 0);
+    const s = v.spec;
+    this.body.scale.set((s.length / 4.6) * 5.4, (s.width / 1.96) * 2.6, 1);
+    const clearance = Math.max(pos.y - groundY - s.cgHeight + 0.015, 0);
     const k = 1 - smoothstep(0.1, 1.2, clearance);
     this.body.position.set(pos.x, groundY, pos.z).addScaledVector(this.n, 0.012);
     this.lay(this.body, this.fwd);

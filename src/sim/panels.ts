@@ -1,33 +1,9 @@
 import { Quaternion, Vector3 } from 'three';
-import { penetration, type CrashBody, type PanelId } from './body';
+import { isDoor, penetration, type CrashBody } from './body';
+import type { PanelSpec } from './bodyPlan';
 import type { ChassisState } from './corner';
 import { clamp } from './math';
 import type { Prop } from './world';
-
-interface PanelSpec {
-  id: PanelId;
-  label: string;
-  hinge: [number, number, number];
-  /** Axe de charnière : + = ouverture. */
-  axis: [number, number, number];
-  /** De la charnière vers la serrure, panneau fermé. */
-  arm: [number, number, number];
-  mass: number;
-  area: number;
-  open: number; // butée (rad)
-  /** Demi-dimensions et centre (depuis la charnière) du panneau, s'il est arraché. */
-  half: [number, number, number];
-  center: [number, number, number];
-  /** Vérin à gaz : couple qui aide à ouvrir (N·m). */
-  strut: number;
-}
-
-export const PANELS: PanelSpec[] = [
-  { id: 'porteG', label: 'Portière gauche', hinge: [0.68, 0.08, -0.93], axis: [0, -1, 0], arm: [-1.4, 0, 0], mass: 27, area: 1.0, open: 1.18, half: [0.7, 0.32, 0.05], center: [-0.7, 0, 0], strut: 0 },
-  { id: 'porteD', label: 'Portière droite', hinge: [0.68, 0.08, 0.93], axis: [0, 1, 0], arm: [-1.4, 0, 0], mass: 27, area: 1.0, open: 1.18, half: [0.7, 0.32, 0.05], center: [-0.7, 0, 0], strut: 0 },
-  { id: 'capot', label: 'Capot', hinge: [0.64, 0.41, 0], axis: [0, 0, 1], arm: [1.3, -0.14, 0], mass: 13, area: 1.3, open: 1.05, half: [0.65, 0.04, 0.6], center: [0.65, -0.05, 0], strut: 70 },
-  { id: 'coffre', label: 'Coffre', hinge: [-1.48, 0.62, 0], axis: [0, 0, -1], arm: [-0.84, -0.2, 0], mass: 15, area: 0.8, open: 1.1, half: [0.42, 0.07, 0.48], center: [-0.42, -0.08, 0], strut: 95 },
-];
 
 /**
  * La loi (norme FMVSS 206) impose qu'une serrure et une charnière de portière tiennent au moins 11 000 N en long et 8 900 N en travers.
@@ -146,8 +122,8 @@ export class HingedPanel {
     crash.dispAt(f.copy(this.arm).multiplyScalar(0.92).add(this.hinge), d);
     const bend = d.length();
     if (bend > 0.05) this.jammed = true;
-    if (spec.id !== 'capot' && spec.id !== 'coffre') {
-      crash.dispAt(f.copy(this.arm).multiplyScalar(0.5).add(this.hinge).setY(0.45), d);
+    if (isDoor(spec.id)) {
+      crash.dispAt(f.copy(this.arm).multiplyScalar(0.5).add(this.hinge).setY(this.hinge.y + 0.37), d);
       if (this.glassOk && Math.max(bend, d.length()) > 0.04) this.glassOk = false; // verre trempé : il éclate d'un coup
     }
 
