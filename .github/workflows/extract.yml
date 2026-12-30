@@ -1,8 +1,9 @@
 name: Extraction Driftlab
 on:
+  workflow_dispatch:
   push:
     branches: [main]
-    paths: ['driftlab-modifs.zip']
+    paths: ['*driftlab-modifs.zip', '.github/workflows/extract.yml']
 permissions:
   contents: write
 jobs:
@@ -12,8 +13,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Extraire a la racine et committer
         run: |
-          unzip -o driftlab-modifs.zip
-          rm driftlab-modifs.zip .github/workflows/extract.yml
+          unzip -o '*driftlab-modifs.zip'
+          rm -f *driftlab-modifs.zip .github/workflows/extract.yml
           git config user.name "RANKOKX"
           git config user.email "actions@github.com"
           git add -A
