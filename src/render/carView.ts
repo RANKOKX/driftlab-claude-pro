@@ -28,6 +28,7 @@ import { buildFuelParts } from './parts/fuelParts';
 import { ARROWS, Focus, type System } from './focus';
 import { DIFF_Y, ENGINE_POS, Mechanics } from './mechanics';
 import { Mirrors, innerGlass, innerTurn } from './mirrors';
+import { wetPaint } from './wet';
 import { SeeThrough } from './seeThrough';
 import { createTechMaterials, type TechMaterials } from './techMaterials';
 import { TireShape } from './tireShape';
@@ -715,6 +716,20 @@ export class CarView {
     }
   }
 
+  /** Rattache une pièce ajoutée à la carrosserie : elle suit la coupe « voir à travers » et s'estompe hors de ses systèmes en vue technique. */
+  adopt(mesh: THREE.Mesh, systems: System[]): void {
+    mesh.material = this.see.clip((mesh.material as THREE.Material).clone());
+    this.focus.tag(mesh, systems);
+  }
+
+  /** Vitres et essuie-glaces du modèle, pour la pluie. `null` sans modèle 3D. */
+  get glazing(): { windshield: THREE.Mesh; windows: THREE.Mesh[]; wipers: THREE.Mesh[] } | null {
+    const p = this.panels;
+    if (!p?.windshield) return null;
+    const named = (m: THREE.Mesh, re: RegExp): boolean => (Array.isArray(m.material) ? m.material : [m.material]).some((q) => re.test(q.name));
+    return { windshield: p.windshield, windows: p.meshes.filter((m) => m !== p.windshield && m.material === this.m.glass), wipers: p.meshes.filter((m) => named(m, /wiper/i)) };
+  }
+
   /** Position de l'œil du conducteur (monde). */
   eyeWorld(out: THREE.Vector3): THREE.Vector3 {
     return this.root.localToWorld(out.copy(this.eye));
@@ -745,6 +760,9 @@ export class CarView {
       std.emissive?.setHex(0xff1a10);
       this.brakeLamps.push(std);
     }
+    const coats = new Set<THREE.Material>();
+    for (const mm of this.panels.meshes) for (const q of Array.isArray(mm.material) ? mm.material : [mm.material]) if ((q as THREE.MeshPhysicalMaterial).clearcoat > 0.5) coats.add(q);
+    coats.forEach(wetPaint);
     this.buildMirrors();
     this.applyBody();
   }

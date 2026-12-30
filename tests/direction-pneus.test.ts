@@ -4,7 +4,7 @@ import { TireState } from '../src/sim/tireState';
 import { Vehicle, type DriveInputs } from '../src/sim/vehicle';
 import { PHYSICS_DT, PhysicsWorld } from '../src/sim/world';
 import { sportCoupe } from '../src/vehicles/sportCoupe';
-import { AutoQuality } from '../src/render/autoQuality';
+import { AutoQuality, DROPS } from '../src/render/autoQuality';
 import { DEFAULTS, PRESETS } from '../src/ui/settings';
 import { Vector3 } from 'three';
 import { innerGlass } from '../src/render/mirrors';
@@ -108,12 +108,12 @@ describe('réglages', () => {
     run(38, 3);
     expect(q.drop).toBeGreaterThan(0);
     expect(q.scale).toBe(1);
-    run(38, 12);
-    expect(q.drop).toBe(2);
+    run(38, 14);
+    expect(q.drop).toBe(DROPS);
     expect(q.scale).toBeLessThan(0.9);
     run(60, 900);
     expect(q.scale).toBeGreaterThan(0.9);
-    expect(q.drop).toBeLessThan(2);
+    expect(q.drop).toBeLessThan(DROPS);
   });
   it('chaque préréglage est complet et de plus en plus exigeant', () => {
     const { basse, moyenne, haute, ultra } = PRESETS;
@@ -121,7 +121,10 @@ describe('réglages', () => {
       expect(b.sharpness).toBeGreaterThanOrEqual(a.sharpness);
       expect(b.shadows).toBeGreaterThan(a.shadows);
       expect(b.distance).toBeGreaterThan(a.distance);
+      for (const k of ['ao', 'edges', 'reflections', 'volumes', 'details'] as const) expect(b[k]).toBeGreaterThanOrEqual(a[k]);
     }
+    // les particules de la carte graphique sont réservées aux qualités hautes
+    expect([basse, moyenne, haute, ultra].map((p) => p.gpuParticles)).toEqual([false, false, true, true]);
     expect(DEFAULTS.slowParts).toBe(true);
     void world;
   });

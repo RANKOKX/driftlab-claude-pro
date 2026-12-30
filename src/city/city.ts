@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import type { PhysicsWorld } from '../sim/world';
 import type { Vehicle } from '../sim/vehicle';
 import { CityShadow } from '../render/cityShadow';
+import { LIGHT } from '../render/hdr';
 import { buildBuildings, buildSigns } from './buildings';
 import { animateMachines, buildFixtures, buildMachines, type Machines } from './fixtures';
 import { kitMaterial } from './kit';
-import { planCity, SEA_Y, type CityPlan, type Place } from './layout';
+import { planCity, type CityPlan, type Place } from './layout';
 import { Life } from './life';
-import { facadeMaterial, groundMaterial, seaMaterial, signMaterial, type CityUniforms } from './materials';
+import { DrapedMesh } from './relief';
+import { facadeMaterial, groundMaterial, signMaterial, type CityUniforms } from './materials';
 import { buildCityPhysics } from './physics';
 import { Soup } from './soup';
 import { buildStreets } from './streets';
@@ -22,14 +24,23 @@ export class City {
   /** Portée des objets, d'après le réglage de distance. */
   scale = 1;
   private readonly signs: THREE.MeshStandardMaterial;
+  /** Assise sous les sols, de la teinte de l'asphalte à la lumière du moment. */
+  private readonly seat = new THREE.ShaderMaterial({
+    polygonOffset: true,
+    polygonOffsetFactor: 6,
+    polygonOffsetUnits: 60,
+    uniforms: LIGHT,
+    vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'uniform vec3 uSunLight, uSkyLight; void main() { gl_FragColor = vec4(vec3(0.05, 0.049, 0.047) * (uSunLight * 0.12 + uSkyLight), 1.0); }',
+  });
   private readonly machines: Machines;
   private readonly look = new THREE.Vector3();
 
   constructor(private readonly physics: PhysicsWorld, renderer: THREE.WebGLRenderer, sun: THREE.Vector3, textureSize = 1024) {
     const aniso = renderer.capabilities.getMaxAnisotropy();
     buildCityPhysics(physics, this.plan);
-    const facade = facadeMaterial(this.uniforms, aniso);
-    const ground = groundMaterial(this.uniforms, aniso, textureSize);
+    const facade = facadeMaterial(this.uniforms, aniso, renderer);
+    const ground = groundMaterial(this.uniforms, aniso, textureSize, renderer);
     const solid = buildBuildings(this.plan);
     const streets = buildStreets(this.plan, solid);
     buildFixtures(this.plan, solid);
@@ -46,15 +57,20 @@ export class City {
     };
     add(board, this.signs);
     add(frame, facade);
-    const sea = new THREE.Mesh(new THREE.PlaneGeometry(6000, 12000).rotateX(-Math.PI / 2).translate(-575 - 3000, SEA_Y, 0), seaMaterial(this.uniforms));
-    sea.matrixAutoUpdate = false;
-    this.group.add(sea);
     // assise sous les sols : bouche les coutures d'un pixel entre deux morceaux
-    const base = new THREE.MeshBasicMaterial({ color: 0x5c5a55, polygonOffset: true, polygonOffsetFactor: 6, polygonOffsetUnits: 60 });
     for (const [x0, x1, z0, z1] of [[-574, 612, -1231, -237], [-599, 612, -236, 990], [668, 2400, -1231, 990], [612, 668, 152, 990]]) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2).translate((x0 + x1) / 2, -0.12, (z0 + z1) / 2), base);
-      m.matrixAutoUpdate = false;
-      this.group.add(m);
+      const [nx, nz] = [Math.max(1, Math.round((x1 - x0) / 420)), Math.max(1, Math.round((z1 - z0) / 420))];
+      for (let i = 0; i < nx; i++)
+        for (let j = 0; j < nz; j++) {
+          const d = new DrapedMesh();
+          d.rect(x0 + ((x1 - x0) * i) / nx, x0 + ((x1 - x0) * (i + 1)) / nx, z0 + ((z1 - z0) * j) / nz, z0 + ((z1 - z0) * (j + 1)) / nz, -0.14);
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(d.pos), 3));
+          g.setIndex(d.idx);
+          const m = new THREE.Mesh(g, this.seat);
+          m.matrixAutoUpdate = false;
+          this.group.add(m);
+        }
     }
     this.life = new Life(this.plan, physics, this.uniforms);
     this.machines = buildMachines(this.plan, kitMaterial(this.uniforms));

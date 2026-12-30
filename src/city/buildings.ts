@@ -23,7 +23,7 @@ const TILE = [0xb4573a, 0x9c4a34, 0x7a5a4c, 0x5d5f63, 0xa8624a, 0x6b4b40];
 
 /** Dessine tous les bâtiments : murs en travées entières, corniches, balcons, stores, acrotères et toits. */
 export function buildBuildings(plan: CityPlan): SoupGrid {
-  const grid = new SoupGrid(() => new Soup({ extra: 'aFac', size: 4, uv: 'aCell' }));
+  const grid = new SoupGrid(() => new Soup({ extra: 'aFac', size: 4, uv: 'aCell', low: true }));
   for (const v of plan.volumes) volume(grid.at(v.x, v.z), v);
   // conteneurs : des boîtes de tôle peinte, empilées avec les bâtiments
   const C = [0xb23a2a, 0x2a5f8f, 0xd58a2a, 0x3b7a57, 0x8a8f94, 0x7a2f3f];
@@ -35,7 +35,7 @@ export function buildBuildings(plan: CityPlan): SoupGrid {
     s.color(C[p.v % 6], 0.9);
     set(s, F.mur, p.x * 13 + p.z, 6, 2.6);
     s.data[0] = F.ondulee;
-    s.box(p.x - hx, p.x + hx, p.y, p.y + 2.59, p.z - hz, p.z + hz, 0b110111, 0.62);
+    s.box(p.x - hx, p.x + hx, p.y, p.y + 2.59, p.z - hz, p.z + hz, 0b110111, 0.62, p.tilt);
   }
   return grid;
 }
@@ -49,7 +49,7 @@ function set(s: Soup, layer: number, seed: number, cw = 4, ch = 4): void {
 
 /** La façade tournée vers (dx, dz) donne-t-elle sur une rue ? */
 function onStreet(v: Volume, dx: number, dz: number): boolean {
-  if (v.y > CURB + 3) return false;
+  if (v.foot === undefined && v.y > CURB + 3) return false;
   return blockIndex(v.x + dx * (v.w / 2 + WALK + 2), v.z + dz * (v.d / 2 + WALK + 2)) === null;
 }
 
@@ -68,6 +68,7 @@ function walls(v: Volume, grow = 0): { o: [number, number]; t: [number, number];
 function volume(s: Soup, v: Volume): void {
   const rnd = seeded(v.seed + 17);
   const house = v.style === F.maison || v.style === F.colonial;
+  if (v.foot !== undefined && v.y - v.foot > CURB + 0.04) plinth(s, v, house);
   if (v.plain) return plain(s, v, house, rnd);
   let y = v.y;
   const top = v.y + v.h;
@@ -76,7 +77,7 @@ function volume(s: Soup, v: Volume): void {
   if (v.ground >= 0) {
     const [bw] = BAY[v.ground] ?? [4, 4];
     walls(v).forEach((w, k) => {
-      const street = onStreet(v, w.n[0], w.n[1]) || v.y > 1;
+      const street = onStreet(v, w.n[0], w.n[1]) || (v.foot === undefined && v.y > 1);
       const shop = v.ground === F.boutique;
       // une boutique n'a de vitrine que côté rue
       const layer = shop && !street ? F.mur : v.ground;
@@ -114,6 +115,15 @@ function volume(s: Soup, v: Volume): void {
     }
   }
   roof(s, v, top, house, rnd);
+}
+
+/** Soubassement d'un bâtiment posé sur une pente : du plancher jusque sous le point le plus bas du terrain. */
+function plinth(s: Soup, v: Volume, house: boolean): void {
+  const y0 = v.foot! - 0.3;
+  const glass = v.style === F.verreBleu || v.style === F.verreNoir || v.style === F.verreVert;
+  s.color(glass || v.ground === F.boutique ? 0xa9a59c : v.tint, house ? 0.86 : 0.74);
+  set(s, F.mur, v.seed);
+  for (const w of walls(v, house ? 0 : 0.06)) face(s, w, y0, v.y, 0, 0, w.L / 4, (v.y - y0) / 4);
 }
 
 /** Maison ou hangar de banlieue : quatre murs et un toit. */
@@ -312,7 +322,7 @@ function roof(s: Soup, v: Volume, y: number, house: boolean, rnd: () => number):
 /** Enseignes : plaque dessinée devant, dos sombre, et poteaux pour les panneaux isolés. */
 export function buildSigns(plan: CityPlan): { board: Soup; frame: Soup } {
   const board = new Soup({ extra: 'aNone', size: 1, uv: 'uv' });
-  const frame = new Soup({ extra: 'aFac', size: 4, uv: 'aCell' });
+  const frame = new Soup({ extra: 'aFac', size: 4, uv: 'aCell', low: true });
   set(frame, F.mur, 1);
   for (const q of plan.signs) one(board, frame, q);
   return { board, frame };
@@ -343,6 +353,6 @@ function one(board: Soup, frame: Soup, q: Sign): void {
   frame.box(x0 + (n[0] ? e : 0), x1 - (n[0] ? e : 0), q.y - hh - 0.06, q.y + hh + 0.06, z0 + (n[1] ? e : 0), z1 - (n[1] ? e : 0));
   if (both) for (const u of q.w > 7 ? [-hw * 0.62, hw * 0.62] : [0]) {
     const [bx, , bz] = p(u, 0, 0);
-    frame.box(bx - 0.2, bx + 0.2, 0, q.y - hh, bz - 0.2, bz + 0.2, 0b110011);
+    frame.box(bx - 0.2, bx + 0.2, (q.foot ?? 0) - 0.5, q.y - hh, bz - 0.2, bz + 0.2, 0b110011);
   }
 }

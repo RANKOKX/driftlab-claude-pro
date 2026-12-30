@@ -28,6 +28,13 @@ export class CitySound {
   private readonly voices: Voice[] = [];
   private readonly mix: GainNode;
   private readonly last = new Map<TrafficCar, number>();
+  /** Pluie : crépitement au sol et sur la tôle, souffle du vent, chuintement des pneus dans l'eau. */
+  private readonly patter: GainNode;
+  private readonly drum: GainNode;
+  private readonly gust: GainNode;
+  private readonly hiss: GainNode;
+  private readonly hissTone: BiquadFilterNode;
+  private readonly noiseBuf: AudioBuffer;
 
   constructor(private readonly ctx: BaseAudioContext, out: AudioNode) {
     const mix = new GainNode(ctx, { gain: 1 });
@@ -53,6 +60,41 @@ export class CitySound {
     lfo.connect(depth).connect(this.swell.gain);
     lfo.start();
     chain(noise(0.9), new BiquadFilterNode(ctx, { type: 'bandpass', frequency: 520, Q: 0.45 }), this.swell, this.sea, mix);
+    this.noiseBuf = buf;
+    // des milliers de petits chocs, chacun avec sa hauteur et sa force : une pluie n'est pas un souffle continu
+    const drops = (perSec: number, lo: number, hi: number, decay: number): AudioBuffer => {
+      const b = ctx.createBuffer(2, ctx.sampleRate * 3, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const x = b.getChannelData(ch);
+        for (let k = 0; k < perSec * 3; k++) {
+          const at = Math.floor(Math.random() * x.length);
+          const f = (2 * Math.PI * (lo + (hi - lo) * Math.random() ** 2)) / ctx.sampleRate;
+          const a = 0.05 + 0.5 * Math.random() ** 5;
+          const n = Math.floor(ctx.sampleRate * decay * 5);
+          for (let i = 0; i < n; i++) x[(at + i) % x.length] += a * Math.sin(f * i) * Math.exp(-i / (ctx.sampleRate * decay));
+        }
+      }
+      return b;
+    };
+    const loop = (b: AudioBuffer): AudioBufferSourceNode => {
+      const s = new AudioBufferSourceNode(ctx, { buffer: b, loop: true });
+      s.start();
+      return s;
+    };
+    this.patter = new GainNode(ctx, { gain: 0 });
+    this.drum = new GainNode(ctx, { gain: 0 });
+    this.gust = new GainNode(ctx, { gain: 0 });
+    this.hiss = new GainNode(ctx, { gain: 0 });
+    this.hissTone = new BiquadFilterNode(ctx, { type: 'bandpass', frequency: 2400, Q: 0.4 });
+    chain(loop(drops(700, 1800, 7500, 0.0016)), this.patter, mix);
+    chain(noise(1.3), new BiquadFilterNode(ctx, { type: 'highpass', frequency: 3800, Q: 0.2 }), new GainNode(ctx, { gain: 0.16 }), this.patter);
+    chain(loop(drops(160, 180, 900, 0.007)), this.drum, mix);
+    const breath = new GainNode(ctx, { gain: 0.6 });
+    const slow = new OscillatorNode(ctx, { frequency: 0.19 });
+    slow.connect(new GainNode(ctx, { gain: 0.35 })).connect(breath.gain);
+    slow.start();
+    chain(noise(0.5), new BiquadFilterNode(ctx, { type: 'bandpass', frequency: 330, Q: 0.8 }), breath, this.gust, mix);
+    chain(noise(1.1), this.hissTone, this.hiss, mix);
     for (let i = 0; i < 4; i++) {
       const pan = new StereoPannerNode(ctx, { pan: 0 });
       pan.connect(mix);
@@ -90,6 +132,40 @@ export class CitySound {
       o.start(t);
       o.stop(t + len + 0.08);
     }
+  }
+
+  /** @param rain force de la pluie (0 à 1). @param wind m/s. @param roof 0 si la voiture est à l'abri. @param wash eau chassée par nos pneus (0 à 1). @param speed m/s. */
+  weather(rain: number, wind: number, roof: number, wash: number, speed: number, inside: boolean, level: number): void {
+    const t = this.ctx.currentTime;
+    this.patter.gain.setTargetAtTime(0.34 * rain ** 0.7 * (inside ? 0.22 : 1) * level, t, 0.4);
+    // sur le toit, on n'entend que la tôle ; de dehors, la tôle est plus discrète. En roulant, les gouttes frappent plus fort le pare-brise
+    this.drum.gain.setTargetAtTime(0.5 * rain ** 0.6 * roof * (inside ? 1 : 0.35) * (1 + Math.min(speed / 30, 1)) * level, t, 0.3);
+    this.gust.gain.setTargetAtTime(0.055 * Math.max(0, wind - 4) ** 0.8 * (inside ? 0.4 : 1) * level, t, 0.8);
+    this.hiss.gain.setTargetAtTime(0.5 * wash * (inside ? 0.45 : 1) * level, t, 0.12);
+    this.hissTone.frequency.setTargetAtTime(1500 + 55 * speed, t, 0.2);
+  }
+
+  /** Coup de tonnerre : claquement sec s'il est proche, puis long roulement grave. */
+  thunder(power: number, inside: boolean, level: number): void {
+    const { ctx } = this;
+    const t = ctx.currentTime;
+    const k = power * level * (inside ? 0.6 : 1);
+    const part = (cut: number, gain: number, attack: number, len: number, rate: number, at: number): void => {
+      const s = new AudioBufferSourceNode(ctx, { buffer: this.noiseBuf, loop: true, playbackRate: rate });
+      const f = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: cut, Q: 0.4 });
+      const g = new GainNode(ctx, { gain: 0 });
+      g.gain.setValueAtTime(0, t + at);
+      g.gain.linearRampToValueAtTime(gain * k, t + at + attack);
+      // le roulement revient par vagues : échos sur les immeubles et les collines
+      for (let i = 1; i <= 4; i++) g.gain.linearRampToValueAtTime(gain * k * Math.exp(-i * 0.75) * (0.5 + Math.random()), t + at + attack + (len * i) / 5);
+      g.gain.linearRampToValueAtTime(0, t + at + len);
+      s.connect(f).connect(g).connect(this.mix);
+      s.start(t + at, Math.random() * 3);
+      s.stop(t + at + len + 0.1);
+    };
+    if (power > 0.7) part(5200, 0.8, 0.004, 0.45, 1.2, 0);
+    part(420, 1.5, 0.06, 2.2, 0.7, 0.03);
+    part(110, 2.4, 0.35, 5.5, 0.45, 0.15);
   }
 
   /** @param town de 0 (nature) à 1 (rues). @param shore distance au bord de l'eau (m). */

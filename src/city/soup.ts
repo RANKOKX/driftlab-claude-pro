@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lift } from './relief';
 
 type V3 = readonly [number, number, number];
 
@@ -9,13 +10,15 @@ export class Soup {
   private col: number[] = [];
   private extra: number[] = [];
   private uv: number[] = [];
+  /** Altitude du sol sous chaque sommet : la crasse et la lueur des lampadaires montent depuis là. */
+  private low: number[] = [];
   private idx: number[] = [];
   private n = 0;
   /** Valeurs recopiées sur chaque sommet ajouté. */
   readonly tint: [number, number, number] = [1, 1, 1];
   readonly data: number[];
 
-  constructor(private readonly names: { extra: string; size: number; uv: string }) {
+  constructor(private readonly names: { extra: string; size: number; uv: string; low?: boolean }) {
     this.data = new Array<number>(names.size).fill(0);
   }
 
@@ -38,6 +41,7 @@ export class Soup {
     this.col.push(this.tint[0], this.tint[1], this.tint[2]);
     for (let i = 0; i < this.names.size; i++) this.extra.push(this.data[i]);
     this.uv.push(u, v);
+    if (this.names.low) this.low.push(lift(p[0], p[2]));
     return this.n++;
   }
 
@@ -114,13 +118,16 @@ export class Soup {
   }
 
   /** Boîte droite. `faces` : lesquelles dessiner (+x, −x, +y, −y, +z, −z). */
-  box(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, faces = 0b111111, s = 1): void {
-    if (faces & 1) this.quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], 0, 0, (z1 - z0) * s, (y1 - y0) * s);
-    if (faces & 2) this.quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], 0, 0, (z1 - z0) * s, (y1 - y0) * s);
-    if (faces & 4) this.quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], 0, 0, (x1 - x0) * s, (z1 - z0) * s);
-    if (faces & 8) this.quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], 0, 0, (x1 - x0) * s, (z1 - z0) * s);
-    if (faces & 16) this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], 0, 0, (x1 - x0) * s, (y1 - y0) * s);
-    if (faces & 32) this.quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], 0, 0, (x1 - x0) * s, (y1 - y0) * s);
+  box(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, faces = 0b111111, s = 1, lean?: readonly [number, number]): void {
+    const [mx, mz] = [(x0 + x1) / 2, (z0 + z1) / 2];
+    // `lean` : la boîte épouse une pente (m par m, vers +x et +z)
+    const p = (x: number, y: number, z: number): V3 => [x, lean ? y + (x - mx) * lean[0] + (z - mz) * lean[1] : y, z];
+    if (faces & 1) this.quad(p(x1, y0, z1), p(x1, y0, z0), p(x1, y1, z0), p(x1, y1, z1), 0, 0, (z1 - z0) * s, (y1 - y0) * s);
+    if (faces & 2) this.quad(p(x0, y0, z0), p(x0, y0, z1), p(x0, y1, z1), p(x0, y1, z0), 0, 0, (z1 - z0) * s, (y1 - y0) * s);
+    if (faces & 4) this.quad(p(x0, y1, z1), p(x1, y1, z1), p(x1, y1, z0), p(x0, y1, z0), 0, 0, (x1 - x0) * s, (z1 - z0) * s);
+    if (faces & 8) this.quad(p(x0, y0, z0), p(x1, y0, z0), p(x1, y0, z1), p(x0, y0, z1), 0, 0, (x1 - x0) * s, (z1 - z0) * s);
+    if (faces & 16) this.quad(p(x0, y0, z1), p(x1, y0, z1), p(x1, y1, z1), p(x0, y1, z1), 0, 0, (x1 - x0) * s, (y1 - y0) * s);
+    if (faces & 32) this.quad(p(x1, y0, z0), p(x0, y0, z0), p(x0, y1, z0), p(x1, y1, z0), 0, 0, (x1 - x0) * s, (y1 - y0) * s);
   }
 
   build(): THREE.BufferGeometry {
@@ -130,9 +137,10 @@ export class Soup {
     g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.col), 3));
     g.setAttribute(this.names.extra, new THREE.BufferAttribute(new Float32Array(this.extra), this.names.size));
     g.setAttribute(this.names.uv, new THREE.BufferAttribute(new Float32Array(this.uv), 2));
+    if (this.names.low) g.setAttribute('aLow', new THREE.BufferAttribute(new Float32Array(this.low), 1));
     g.setIndex(this.n > 65535 ? new THREE.BufferAttribute(new Uint32Array(this.idx), 1) : new THREE.BufferAttribute(new Uint16Array(this.idx), 1));
     g.computeBoundingSphere();
-    this.pos = this.nor = this.col = this.extra = this.uv = this.idx = [];
+    this.pos = this.nor = this.col = this.extra = this.uv = this.low = this.idx = [];
     return g;
   }
 }

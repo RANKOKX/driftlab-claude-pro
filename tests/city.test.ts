@@ -1,7 +1,8 @@
 import { Vector3, Vector4 } from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { buildCityPhysics } from '../src/city/physics';
-import { CURB, EW, LOT, NS, groundHeight, planCity, type CityPlan } from '../src/city/layout';
+import { CURB, EW, HILLS_Z, LOT, NS, RIVER, groundHeight, planCity, type CityPlan } from '../src/city/layout';
+import { DrapedMesh, LAND, lift } from '../src/city/relief';
 import { JUNCTIONS, ROADS, onRoad, roadRect } from '../src/city/roads';
 import { CYCLE, Traffic, lightState } from '../src/city/traffic';
 import { Vehicle, type DriveInputs } from '../src/sim/vehicle';
@@ -70,8 +71,45 @@ describe('plan de la ville', () => {
     expect(JUNCTIONS.length).toBeGreaterThan(NS.length * EW.length - 1);
     for (const j of JUNCTIONS) {
       expect(onRoad(j.x, j.z)).toBe(true);
-      expect(world.terrain.height(j.x, j.z)).toBe(0);
+      const y = world.terrain.height(j.x, j.z);
+      for (const [a, b] of [[-0.9, -0.9], [0.9, -0.9], [0.9, 0.9], [-0.9, 0.9]]) expect(world.terrain.height(j.x + a * j.hx, j.z + b * j.hz)).toBeCloseTo(y, 3);
     }
+  });
+  it('la ville a un vrai relief : des côtes marquées, jamais de mur', () => {
+    let [top, steep] = [0, 0];
+    for (const s of NS) for (let z = -1190; z < LAND.z0; z += 2) (top = Math.max(top, lift(s.at, z))), (steep = Math.max(steep, Math.abs(lift(s.at, z + 1) - lift(s.at, z - 1)) / 2));
+    for (const s of EW) for (let x = -560; x < 960; x += 2) steep = Math.max(steep, Math.abs(lift(x + 1, s.at) - lift(x - 1, s.at)) / 2);
+    expect(top).toBeGreaterThan(18);
+    expect(steep).toBeGreaterThan(0.1);
+    expect(steep).toBeLessThan(0.2);
+    // une rue reste de niveau en travers
+    for (const s of NS) for (let z = -1190; z < LAND.z0; z += 7) expect(lift(s.at - s.w / 2, z)).toBeCloseTo(lift(s.at + s.w / 2, z), 3);
+  });
+  it('la ville et les collines se rejoignent sans marche', () => {
+    let step = 0;
+    for (let x = -570; x < 2400; x += 5) if (Math.abs(x - RIVER.x) > RIVER.top) step = Math.max(step, Math.abs(groundHeight(x, HILLS_Z - 0.01) - groundHeight(x, HILLS_Z)));
+    expect(step).toBeLessThan(0.12);
+    // ni falaise dans les collines, hors du rebord de la terrasse de l'observatoire
+    for (let x = -565; x < 1420; x += 15) for (let z = -2380; z < HILLS_Z - 1; z += 4) if (z !== -1764) step = Math.max(step, Math.abs(groundHeight(x, z + 0.01) - groundHeight(x, z - 0.01)), Math.abs(groundHeight(x + 0.01, z) - groundHeight(x - 0.01, z)));
+    expect(step).toBeLessThan(0.2);
+  });
+  it('le sol dessiné et le sol physique sont le même : le rayon d’une roue tombe à l’altitude du terrain', () => {
+    const p = new Vector3();
+    const down = new Vector3(0, -1, 0);
+    world.step(); // le moteur physique n'indexe ses sols qu'au premier pas
+    for (let k = 0; k < 400; k++) {
+      const x = -540 + ((k * 137) % 1100);
+      const z = -1200 + ((k * 211) % 900);
+      const y = world.terrain.height(x, z);
+      if (Math.abs(world.terrain.height(x + 0.1, z + 0.1) - world.terrain.height(x - 0.1, z - 0.1)) > 0.1) continue; // juste sur une bordure
+      const h = world.castRay(p.set(x, y + 0.5, z), down, 3);
+      // au milieu des grandes mailles d’un pâté, deux triangles s’écartent de quelques centimètres de la surface réglée
+      expect(Math.abs(y + 0.5 - (h?.distance ?? 9) - y), `${x} ${z}`).toBeLessThan(onRoad(x, z) ? 0.002 : 0.06);
+    }
+    // et un trottoir est à une bordure au-dessus de la rue, même en côte
+    const d = new DrapedMesh();
+    d.rect(0, 1, 0, 1, CURB);
+    expect(d.pos.length).toBe(12);
   });
   it('ce qu’on voit porte la voiture : chaque lieu proposé la pose sur ses quatre roues, sans rien toucher', () => {
     for (const p of plan.places) {
@@ -87,24 +125,25 @@ describe('plan de la ville', () => {
 describe('rouler en ville', () => {
   it('le trottoir est une vraie marche : la suspension l’encaisse', () => {
     const s = NS[4];
-    v.reset(s.at + s.w / 2 - 3.2, -460, 0, 0);
+    v.reset(s.at + s.w / 2 - 3.2, -520, 0);
     go(200);
     start();
     const y0 = v.ch.pos.y;
-    follow([[s.at + s.w / 2 + 6, -460]], 16, 8);
+    follow([[s.at + s.w / 2 + 6, -535]], 16, 8);
     go(200, { brake: 1 });
-    expect(v.ch.pos.y - y0).toBeGreaterThan(CURB * 0.7);
+    expect(v.ch.pos.y - lift(v.ch.pos.x, v.ch.pos.z) - (y0 - lift(s.at, -520))).toBeGreaterThan(CURB * 0.7);
   });
   it('la rampe du parking mène au premier étage sans frotter', () => {
     const cx = plan.decks[0].x0 + 38;
     const cz = (plan.decks[0].z0 + plan.decks[0].z1) / 2;
     v.repair();
-    v.reset(cx - 46, cz + 17.85, 0, CURB);
+    const ground = lift(cx, cz);
+    v.reset(cx - 46, cz + 17.85, 0);
     go(200);
     start();
     const r = follow([[cx - 34, cz + 17.85], [cx - 1, cz + 17.85], [cx + 20, cz + 17.85]], 22, 25);
     expect(r.done).toBe(true);
-    expect(v.ch.pos.y).toBeGreaterThan(3.3);
+    expect(v.ch.pos.y - ground).toBeGreaterThan(3.3);
     expect(r.worst).toBeLessThan(3000);
   });
   it('les collines montent vraiment, et la route les suit', () => {

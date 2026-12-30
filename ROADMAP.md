@@ -35,7 +35,8 @@ ZQSD/WASD, Espace, R, C, I, T, H, X, G, K, embrayage/boîte manuels et assistés
 - [x] Étape 6 : pneus (température, usure, pression + alertes), transfert de charge visible
 - [x] Étape 7 : carrosserie déformable, portières, électricité complète, refroidissement et huile, arbres élastiques, collisions de roue
 - [x] Étape 8 : direction à crémaillère, crevaisons, habitacle réactif, coupe commune aux deux vues, son, manette, réglages, contrôle technique, pièces détachables (pare-chocs, roue), ville
-- [ ] Étape 9 (proposée) : étalonnage d'après les essais, son à l'oreille, détails de la ville demandés après conduite
+- [x] Étape 9 : image (lumière réelle, atmosphère, nuages, brume, pluie, mer, reflets, matières en relief, particules de la carte graphique), relief sous toute la ville, route mouillée
+- [ ] Étape 10 (proposée) : étalonnage d'après les essais, son à l'oreille, fluidité mesurée sur de vraies cartes graphiques
 
 ## Visuel (retour de session 2)
 - [x] Pipeline d'intégration GLB + cahier des charges (docs/MODELS.md)
@@ -49,6 +50,6 @@ ZQSD/WASD, Espace, R, C, I, T, H, X, G, K, embrayage/boîte manuels et assistés
 3. ~~Collisions de roue, roues arrachables~~ fait (étapes 7 et 8).
 4. ~~Déformation de la carrosserie~~ faite (étape 7, voir TECHNICAL_ARCHITECTURE.md §18) ; reste : déchirure de la tôle.
 5. **Modèles Blender/GLB** à la place des pièces paramétriques (carrosserie en premier), pipeline de remplacement pièce par pièce.
-6. Pneus avancés : ~~température, usure, surfaces~~ faits ; reste : carrossage, route mouillée.
+6. Pneus avancés : ~~température, usure, surfaces~~ faits ; ~~route mouillée~~ (étape 9) ; reste : carrossage.
 7. Différentiel central / transmission intégrale, autres moteurs (V6, turbo), boîte robotisée.
 8. ~~Carte avec relief et routes~~ faite (étape 8) ; plusieurs véhicules — **seulement quand la première voiture sera jugée suffisante**.

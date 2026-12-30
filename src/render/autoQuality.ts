@@ -1,14 +1,18 @@
 import { clamp } from '../sim/math';
 
 /**
- * Qualité automatique. La voiture passe avant la ville : tant que l'image n'est pas fluide, c'est d'abord le décor qui s'allège (`drop`), et
- * seulement ensuite la netteté qui baisse. Quand la carte graphique a de la marge, tout remonte dans l'ordre inverse. Un niveau qui a déjà fait
+ * Qualité automatique. La voiture passe avant la ville : tant que l'image n'est pas fluide, ce sont d'abord les effets les plus lourds puis le décor
+ * qui s'allègent (`drop`), et seulement ensuite la netteté qui baisse. Quand la carte graphique a de la marge, tout remonte dans l'ordre inverse. Un niveau qui a déjà fait
  * ramer n'est pas réessayé tout de suite, pour ne pas osciller.
  */
+export const DROPS = 4;
 export class AutoQuality {
   /** Part de la netteté demandée (0,5 à 1). */
   scale = 1;
-  /** Crans de détail retirés à la ville (0 à 2). */
+  /**
+   * Allègements en cours (0 à `DROPS`) : 1 lissage rapide et reflets une image sur deux, 2 brume d'un bloc, route sans reflet et particules du
+   * processeur, 3 ombres simples et moins d'objets, 4 ni creux assombris ni rue reflétée.
+   */
   drop = 0;
   fps = 60;
   private bad = 0;
@@ -17,10 +21,16 @@ export class AutoQuality {
   /** Secondes avant de réessayer un niveau trop lourd, pour la netteté et pour le décor. */
   private hold = 0;
   private holdCity = 0;
+  /** Premières secondes : la carte graphique prépare ses programmes, les saccades n'y disent rien de sa puissance. */
+  private warm = 4;
 
   /** @param dt durée réelle de l'image (s). @returns vrai si un réglage vient de changer. */
   update(dt: number): boolean {
     if (dt <= 0 || dt > 0.4) return false; // onglet en arrière-plan, chargement
+    if (this.warm > 0) {
+      this.warm -= dt;
+      return false;
+    }
     this.fps += (1 / dt - this.fps) * (1 - Math.exp(-dt / 0.6));
     this.hold = Math.max(0, this.hold - dt);
     this.holdCity = Math.max(0, this.holdCity - dt);
@@ -28,7 +38,7 @@ export class AutoQuality {
     this.bad = this.fps < 47 ? this.bad + dt : 0;
     this.good = this.fps > 57 ? this.good + dt : 0;
     if (this.bad > 0.9) {
-      if (this.drop < 2) {
+      if (this.drop < DROPS) {
         this.holdCity = 60;
         return this.set(this.scale, this.drop + 1);
       }

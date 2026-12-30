@@ -9,6 +9,14 @@ export interface Spot {
 }
 
 const CELL = 40;
+const UP = new THREE.Vector3(0, 1, 0);
+const N = new THREE.Vector3();
+const T = new THREE.Quaternion();
+/** Cap autour de la verticale, puis inclinaison dans la pente du terrain (m par m, vers +x et +z). */
+export function leaning(rot: number, tilt: readonly [number, number] | undefined, out: THREE.Quaternion): THREE.Quaternion {
+  out.setFromAxisAngle(UP, rot);
+  return tilt ? out.premultiply(T.setFromUnitVectors(UP, N.set(-tilt[0], 1, -tilt[1]).normalize())) : out;
+}
 
 /**
  * Série d'objets identiques. Seuls ceux qui sont assez proches partent à la carte graphique : en détail tout près, simplifiés plus loin,
@@ -26,17 +34,16 @@ export class Pool {
   private cz = 1e9;
   dirty = true;
   /** Portées (m) : détaillé, puis simplifié ; multipliées par le réglage de distance. */
-  constructor(near: THREE.BufferGeometry, far: THREE.BufferGeometry | null, material: THREE.Material, spots: readonly { x: number; y: number; z: number; rot: number; s: number; long?: number; tint?: number }[], private readonly reach: [number, number], cap = 1600) {
+  constructor(near: THREE.BufferGeometry, far: THREE.BufferGeometry | null, material: THREE.Material, spots: readonly { x: number; y: number; z: number; rot: number; s: number; long?: number; tint?: number; tilt?: [number, number] }[], private readonly reach: [number, number], cap = 1600) {
     const n = (this.count = spots.length);
     this.mat = new Float32Array(16 * n);
     this.alive = new Uint8Array(n).fill(1);
     this.col = spots.some((s) => s.tint !== undefined) ? new Float32Array(3 * n) : null;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
     const c = new THREE.Color();
     spots.forEach((s, i) => {
-      m.compose(new THREE.Vector3(s.x, s.y, s.z), q.setFromAxisAngle(up, s.rot), new THREE.Vector3(s.s * (s.long ?? 1), s.s, s.s)).toArray(this.mat, 16 * i);
+      m.compose(new THREE.Vector3(s.x, s.y, s.z), leaning(s.rot, s.tilt, q), new THREE.Vector3(s.s * (s.long ?? 1), s.s, s.s)).toArray(this.mat, 16 * i);
       if (this.col) c.setHex(s.tint ?? 0xffffff).toArray(this.col, 3 * i);
       this.link(i, s.x, s.z);
     });

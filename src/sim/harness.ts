@@ -1,6 +1,6 @@
 import { clamp } from './math';
 
-export type CircuitId = 'phareG' | 'phareD' | 'jour' | 'arriere' | 'stop' | 'clignG' | 'clignD' | 'calculateur' | 'pompe' | 'ventilateur' | 'vitres' | 'abs' | 'bord' | 'direction' | 'klaxon';
+export type CircuitId = 'phareG' | 'phareD' | 'jour' | 'arriere' | 'stop' | 'clignG' | 'clignD' | 'calculateur' | 'pompe' | 'ventilateur' | 'vitres' | 'abs' | 'bord' | 'direction' | 'klaxon' | 'essuie';
 
 export interface Circuit {
   id: CircuitId;
@@ -39,6 +39,9 @@ export interface HarnessInputs {
   /** Courant demandé par le moteur de direction assistée (A) et bouton d'avertisseur. */
   steering?: number;
   horn?: boolean;
+  /** Essuie-glaces : 0 arrêtés, 1 lents, 2 rapides ; et part de verre mouillé (à sec, la gomme broute). */
+  wipers?: number;
+  wetGlass?: number;
 }
 
 const COPPER = 1.72e-2; // Ω·mm²/m à 20 °C
@@ -93,6 +96,9 @@ export class Harness {
   relay = false;
   private phase = 0;
   total = 0;
+  /** Manivelle des essuie-glaces (rad, 0 = repos) et sa vitesse. */
+  wiperAngle = 0;
+  wiperOmega = 0;
 
   constructor() {
     const c = (id: CircuitId, label: string, fuse: number, mm2: number, length: number): Circuit => ({ id, label, fuse, mm2, length, heat: 0, blown: false, cut: false, short: false, I: 0, V: 0, wireR: (COPPER * length) / mm2 + 0.005 + 0.08 / fuse });
@@ -112,6 +118,7 @@ export class Harness {
       c('bord', 'Tableau de bord', 7.5, 0.75, 1.8),
       c('direction', 'Direction assistée', 60, 10, 1.1),
       c('klaxon', 'Avertisseur', 10, 1, 2.2),
+      c('essuie', 'Essuie-glaces', 15, 1.5, 1.4),
     ];
     for (const x of this.circuits) this.map.set(x.id, x);
   }
@@ -140,6 +147,8 @@ export class Harness {
       const u = Math.max(this.get(id).V || V, 1);
       return u < vMin && this.get(id).I > 0 ? Infinity : (u * u) / P;
     };
+    const wiping = inp.ignition && ((inp.wipers ?? 0) > 0 || this.wiperAngle > 0.02);
+    const kw = (inp.wipers ?? 1) > 1 ? 1.55 : 2.3; // V·s/rad, troisième balai pour la petite vitesse
     const R: Record<CircuitId, number> = {
       phareG: inp.lights ? lamp(this.beamL) : Infinity,
       phareD: inp.lights ? lamp(this.beamR) : Infinity,
@@ -157,6 +166,8 @@ export class Harness {
       bord: inp.ignition ? load(32, 0, 'bord') : Infinity,
       direction: inp.steering && inp.steering > 0.05 ? Math.max(V, 1) / inp.steering : Infinity,
       klaxon: inp.horn ? 2.4 : Infinity,
+      // moteur à réducteur : lancé, sa force contre-électromotrice limite le courant ; la came de repos l'alimente jusqu'en bas du pare-brise
+      essuie: wiping ? Math.max(V, 1) / clamp((V - kw * this.wiperOmega) / 1.4, 0.3, 40) : Infinity,
     };
     let total = 0.02; // horloge et alarme, contact coupé
     for (const c of this.circuits) {
@@ -177,6 +188,16 @@ export class Harness {
     for (const b of this.turnR) b.heat(dt, this.get('clignD').V);
     const fan = this.get('ventilateur');
     this.fanOmega = Math.max(0, this.fanOmega + (dt * (0.045 * fan.I - 3.4e-5 * this.fanOmega * this.fanOmega - 0.02)) / 0.0032);
+    // essuie-glaces : couple du moteur contre le frottement des lames (3 N·m sur verre mouillé, plus du double à sec)
+    const drag = 7 - 4 * clamp(inp.wetGlass ?? 1, 0, 1);
+    const push = kw * this.get('essuie').I * 0.5;
+    this.wiperOmega = Math.max(0, this.wiperOmega + ((push - (this.wiperOmega > 0 || push > drag ? drag : push)) * dt) / 0.22);
+    this.wiperAngle += this.wiperOmega * dt;
+    if (this.wiperAngle >= 2 * Math.PI) {
+      this.wiperAngle -= 2 * Math.PI;
+      // en bas du pare-brise, la came de repos coupe et freine le moteur
+      if (!(inp.wipers && inp.ignition)) this.wiperAngle = this.wiperOmega = 0;
+    }
     this.total = total;
     return total;
   }
@@ -203,7 +224,7 @@ export class Harness {
       b.ok = true;
       b.T = 293;
     }
-    this.fanOmega = 0;
+    this.fanOmega = this.wiperAngle = this.wiperOmega = 0;
     this.leftOn = this.rightOn = this.hazard = false;
   }
 }

@@ -180,14 +180,14 @@ export class BrakeSystem {
    * Partie thermique : `applied[i]` = couple de freinage effectivement dissipé (N·m), `speed` = vitesse de la voiture (m/s) pour le
    * refroidissement par l'air.
    */
-  thermal(dt: number, wheels: BrakeWheelState[], applied: number[], speed: number): void {
+  thermal(dt: number, wheels: BrakeWheelState[], applied: number[], speed: number, wet = 0): void {
     for (let i = 0; i < 4; i++) {
       const a = this.spec_(i);
       const w = wheels[i];
       const power = Math.abs(applied[i] * w.omega); // W
       const Td = this.discT[i];
       const Tp = this.padT[i];
-      const hA = a.coolingArea * (25 + 12 * speed); // W/K : convection forcée (l'air arrive dans la jante)
+      const hA = a.coolingArea * (25 + (12 + 30 * wet) * speed); // W/K : convection forcée (l'air, et l'eau s'il pleut, arrivent dans la jante)
       const rad = 0.7 * SIGMA * a.coolingArea * (Math.pow(Td + 273.15, 4) - Math.pow(AMBIENT + 273.15, 4));
       const conduction = 18 * (Td - Tp); // W : disque → garnitures
       this.discT[i] = clamp(Td + ((0.88 * power - hA * (Td - AMBIENT) - rad - conduction) * dt) / a.discThermalMass, AMBIENT, 1100);

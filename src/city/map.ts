@@ -1,4 +1,5 @@
 import { CURB, EW, FREEWAY, HILLS_Z, HILL_ROAD, LOT, NS, PAD, RIVER, groundHeight, type CityPlan } from './layout';
+import { lift } from './relief';
 import { ROADS, JUNCTIONS, SOUTH, roadRect } from './roads';
 
 /** Étendue dessinée (m) et finesse du plan (pixels par mètre). */
@@ -46,6 +47,7 @@ export class CityMap {
     }
     for (const j of JUNCTIONS) rect(j.x - j.hx, j.x + j.hx, j.z - j.hz, j.z + j.hz, '#98a2ad');
     rect(LOT.x0, LOT.x1, LOT.z0, LOT.z1, '#7f8a96');
+    this.shade(g);
     g.lineCap = g.lineJoin = 'round';
     const line = (pts: readonly (readonly [number, number, number])[], w: number, color: string): void => {
       g.strokeStyle = color;
@@ -85,6 +87,29 @@ export class CityMap {
     label('Collines', -250, -1760, 66, '#b9bd98');
     label('Port', -455, 90, 56, '#c3cbd6');
     void CURB;
+  }
+
+  /** Relief de la ville, ombré comme sur une carte d'état-major : lumière du nord-ouest, pentes trois fois accentuées. */
+  private shade(g: CanvasRenderingContext2D): void {
+    const s = 9;
+    const [x0, z0] = [-575, HILLS_Z];
+    const [nx, nz] = [Math.floor((X1 - x0) / s), Math.floor((Z1 - z0) / s)];
+    const c = document.createElement('canvas');
+    c.width = nx;
+    c.height = nz;
+    const q = c.getContext('2d')!;
+    const im = q.createImageData(nx, nz);
+    for (let j = 0; j < nz; j++)
+      for (let i = 0; i < nx; i++) {
+        const [x, z] = [x0 + (i + 0.5) * s, z0 + (j + 0.5) * s];
+        const d = ((lift(x + s, z) - lift(x - s, z) + lift(x, z + s) - lift(x, z - s)) / (2 * s)) * 3;
+        const k = 4 * (j * nx + i);
+        im.data[k] = im.data[k + 1] = im.data[k + 2] = d > 0 ? 255 : 0;
+        im.data[k + 3] = Math.min(105, Math.abs(d) * 190);
+      }
+    q.putImageData(im, 0, 0);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(c, x0, z0, nx * s, nz * s);
   }
 
   /** Passage mètres → pixels du plan. */

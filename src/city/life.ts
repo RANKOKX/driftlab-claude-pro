@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import type { MovingProp, PhysicsWorld, Prop } from '../sim/world';
 import type { Vehicle } from '../sim/vehicle';
+import { EXPOSURE, GLOW, LATE, MIST, TO_SCENE } from '../render/hdr';
 import { CARS, PAINTS, TYRE_W, carGeometry, farCar, trafficWheel } from './carShapes';
 import { Kit, kitMaterial } from './kit';
-import { EW, NS, type CityPlan, type PropKind } from './layout';
+import { EW, HILLS_Z, NS, type CityPlan, type PropKind } from './layout';
 import type { CityUniforms } from './materials';
 import { Pool } from './pools';
 import { LOOSE, SHAPES, WIND, bush, hedge, leafMaterial, leafTexture, palmCrown, palmTrunk, treeCrown, treeTrunk } from './propShapes';
@@ -91,7 +92,7 @@ export class Life {
     // ------------------------------------------------------------ plantations
     const palms = by.get('palmier') ?? [];
     add('palmier', [new Pool(palmTrunk(), palmTrunk(true), kit, palms, [85, 620]), new Pool(palmCrown(), palmCrown(true), leaf, palms, [85, 620])], [kit, leaf], [false, true], true);
-    const trees = (by.get('arbre') ?? []).map((p) => ({ ...p, tint: p.v === 2 && p.y > 1 ? LEAF_HILL : LEAF[p.v % 3] }));
+    const trees = (by.get('arbre') ?? []).map((p) => ({ ...p, tint: p.v === 2 && p.z < HILLS_Z ? LEAF_HILL : LEAF[p.v % 3] }));
     add('arbre', [new Pool(treeTrunk(), null, kit, trees, [140, 140]), new Pool(treeCrown(), treeCrown(true), leaf, trees, [70, 700], 2600)], [kit, leaf], [false, true], true);
     const hedges = (by.get('haie') ?? []).map((p) => ({ ...p, s: 1, long: p.s, tint: 0xffffff }));
     add('haie', [new Pool(hedge(), null, leaf, hedges, [260, 260])], [leaf], [true], true);
@@ -117,7 +118,7 @@ export class Life {
     const cars = plan.cars;
     for (let t = 0; t < 5; t++) {
       const list = cars.map((c, i) => ({ c, i })).filter(({ c, i }) => kindOf(c.type, i) === t);
-      const pool = new Pool(carGeometry(t, true), farCar(t), parked, list.map(({ c }) => ({ x: c.x, y: c.y, z: c.z, rot: c.rot, s: 1, tint: PAINTS[c.color % PAINTS.length] })), [58, 400], 700);
+      const pool = new Pool(carGeometry(t, true), farCar(t), parked, list.map(({ c }) => ({ x: c.x, y: c.y, z: c.z, rot: c.rot, tilt: c.tilt, s: 1, tint: PAINTS[c.color % PAINTS.length] })), [58, 400], 700);
       LOOSE[`voiture${t}`] = { half: CARS[t].half, mass: CARS[t].mass };
       add(`voiture${t}`, [pool], [parked], [false], false);
     }
@@ -240,16 +241,16 @@ export class Life {
     });
     g.setAttribute('aShift', new THREE.InstancedBufferAttribute(off, 1));
     const m = new THREE.ShaderMaterial({
-      uniforms: { uTime: this.uniforms.uTime, uDim: this.uniforms.uDim },
-      vertexShader: `attribute float aLamp; attribute float aShift; uniform float uTime; varying vec3 vC;
+      uniforms: { uTime: this.uniforms.uTime, uDim: this.uniforms.uDim, uExposure: EXPOSURE },
+      vertexShader: `attribute float aLamp; attribute float aShift; uniform float uTime; varying vec3 vC; varying float vOn;
         void main(){
           float u = mod(uTime + aShift, ${CYCLE.toFixed(1)});
           float st = u < 17.0 ? 0.0 : u < 20.0 ? 1.0 : 2.0;
           float on = 1.0 - step(0.5, abs(st - aLamp));
           vec3 c = aLamp < 0.5 ? vec3(0.1, 1.0, 0.45) : aLamp < 1.5 ? vec3(1.0, 0.6, 0.08) : vec3(1.0, 0.1, 0.06);
-          vC = c * mix(0.045, 1.25, on);
+          vC = c * mix(0.045, 1.0, on); vOn = on;
           gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.0); }`,
-      fragmentShader: 'uniform float uDim; varying vec3 vC; void main(){ gl_FragColor = vec4(vC * (1.0 - 0.5 * uDim), 1.0); }',
+      fragmentShader: `uniform float uDim; varying vec3 vC; varying float vOn; ${TO_SCENE} void main(){ gl_FragColor = vec4(toScene(vC * (1.0 - 0.5 * uDim)) * (1.0 + 2.2 * vOn), 1.0); }`,
     });
     const mesh = new THREE.InstancedMesh(g, m, Math.max(1, masts.length));
     masts.forEach((p, k) => mesh.setMatrixAt(k, M.compose(V.set(p.x, p.y, p.z), Q.setFromAxisAngle(V2.set(0, 1, 0), p.rot), ONE)));
@@ -532,18 +533,20 @@ function halos(pos: Float32Array, hex: number, size: number): THREE.Points {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: { uC: { value: c }, uS: { value: size } },
-    vertexShader: `attribute vec3 color; uniform vec3 uC; uniform float uS; varying vec3 vC; varying float vK;
+    uniforms: { uC: { value: c }, uS: { value: size }, uExposure: EXPOSURE, uMist: MIST },
+    vertexShader: `attribute vec3 color; uniform vec3 uC; uniform vec4 uMist; uniform float uS; varying vec3 vC; varying float vK;
       void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.1);
         vC = color * uC; float px = uS * projectionMatrix[1][1] * 420.0 / d; gl_PointSize = clamp(px, 2.2, 180.0);
         // au loin le halo se réduit à un point : on garde sa lumière sans la gonfler
-        vK = min(1.0, px / 2.2) * (0.35 + 0.65 * smoothstep(2.0, 14.0, d)); mv.z += 0.35; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: 'varying vec3 vC; varying float vK; void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; float a = max(0.0, 1.0 - r); gl_FragColor = vec4(vC * (0.34 * a * a + 1.1 * pow(a, 9.0)) * vK, 1.0); }',
+        vK = min(1.0, px / 2.2) * (0.35 + 0.65 * smoothstep(2.0, 14.0, d)) * exp(-uMist.x * d); mv.z += 0.35; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: 'uniform float uExposure; varying vec3 vC; varying float vK; void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; float a = max(0.0, 1.0 - r); gl_FragColor = vec4(vC * vC * (0.16 * a * a + 2.4 * pow(a, 9.0)) * vK / uExposure, 1.0); }',
   });
   if (!g.getAttribute('color')) g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.length).fill(1), 3));
   const p = new THREE.Points(g, m);
-  p.renderOrder = 5;
+  p.renderOrder = 3; // avant le feu et la fumée, qui passent devant
   p.visible = false;
+  p.layers.set(LATE);
+  p.layers.enable(GLOW); // se reflète aussi dans la route mouillée et la carrosserie
   return p;
 }
 

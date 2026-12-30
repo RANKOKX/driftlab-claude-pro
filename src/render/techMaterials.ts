@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { EXPOSURE, TO_SCENE } from './hdr';
 import type { Materials } from './materials';
 
 /** Matériau « radiographie » : seuls les contours (vus de biais) ressortent, l'intérieur reste lisible. */
@@ -8,23 +9,22 @@ export function xray(color: number, base: number, edge: number, power = 2.2): TH
     depthWrite: false,
     side: THREE.DoubleSide,
     clipping: true,
-    uniforms: { uC: { value: new THREE.Color(color) }, uB: { value: base }, uE: { value: edge }, uP: { value: power } },
+    uniforms: { uC: { value: new THREE.Color(color) }, uB: { value: base }, uE: { value: edge }, uP: { value: power }, uExposure: EXPOSURE },
     vertexShader: `#include <clipping_planes_pars_vertex>
       varying vec3 vN; varying vec3 vV;
       void main(){ vec4 mvPosition = modelViewMatrix * vec4(position,1.0); vN = normalMatrix * normal; vV = -mvPosition.xyz; gl_Position = projectionMatrix * mvPosition;
       #include <clipping_planes_vertex>
       }`,
     fragmentShader: `#include <clipping_planes_pars_fragment>
-      uniform vec3 uC; uniform float uB; uniform float uE; uniform float uP; varying vec3 vN; varying vec3 vV;
+      uniform vec3 uC; uniform float uB; uniform float uE; uniform float uP; varying vec3 vN; varying vec3 vV; ${TO_SCENE}
       void main(){
       #include <clipping_planes_fragment>
-      float f = 1.0 - abs(dot(normalize(vN), normalize(vV))); gl_FragColor = vec4(uC, uB + uE * pow(f, uP));
+      float f = 1.0 - abs(dot(normalize(vN), normalize(vV))); gl_FragColor = vec4(sceneOf(uC * 0.6), uB + uE * pow(f, uP));
       #if NUM_CLIPPING_PLANES > 0
         // liseré lumineux au ras de la coupe : on voit où s'arrête la tôle
         float cut = 1.0 - smoothstep(0.0, 0.014, clippingPlanes[0].w - dot(vClipPosition, clippingPlanes[0].xyz));
-        gl_FragColor = mix(gl_FragColor, vec4(1.0, 0.72, 0.28, 0.95), cut);
+        gl_FragColor = mix(gl_FragColor, vec4(sceneOf(vec3(0.95, 0.68, 0.26)), 0.95), cut);
       #endif
-      #include <colorspace_fragment>
       }`,
   });
 }

@@ -39,6 +39,8 @@ export interface TireHeatInput {
   inContact: boolean;
   /** Écrasement radial (m). */
   deflection?: number;
+  /** Eau sous le pneu (mm). */
+  water?: number;
 }
 
 export type TireCondition = 'bon' | 'fuite' | 'sous-gonflé' | 'à plat' | 'déchiré' | 'jante nue';
@@ -64,6 +66,8 @@ export class TireState {
   rimBent = 0;
   /** Vient d'éclater ou de perdre un morceau : lu et remis à zéro par le rendu et le son. */
   bang = 0;
+  /** Film d'eau entre la gomme et la route (0 à 1) : il la refroidit et empêche la fumée. */
+  film = 0;
   /** Volume d'air (m³), hauteur de flanc jusqu'au crochet de jante (m), rayon de la jante nue (m). */
   readonly volume: number;
   readonly sidewall: number;
@@ -123,7 +127,7 @@ export class TireState {
 
   /** Température de contact instantanée (°C) : la surface plus l'échauffement éclair des aspérités qui glissent. */
   get flashC(): number {
-    return this.surfC + 0.0032 * this.slipPower;
+    return this.surfC + 0.0032 * this.slipPower * (1 - 0.72 * this.film);
   }
 
   /** Perce la bande de roulement : `mm2` = section de passage de l'air (clou resté en place ≈ 1 mm², pointe creuse de herse ≈ 20 mm²). */
@@ -185,7 +189,9 @@ export class TireState {
     const air = this.area * (10 + 3 * wind) * (this.surfC - AMBIENT); // convection forcée : ≈ 55 W/(m²·K) à 15 m/s
     const road = i.inContact ? 35 * (this.surfC - AMBIENT) * clamp(v / 10, 0.1, 1) : 0; // W, conduction vers la route
     const cond = 90 * (this.surfC - this.coreC); // W, surface → carcasse
-    this.surfC = clamp(this.surfC + ((q - air - road - cond) * dt) / this.cSurf, AMBIENT, 420);
+    this.film = i.inContact ? clamp((i.water ?? 0) / 0.4, 0, 1) : this.film * Math.exp(-dt / 0.3);
+    const water = this.area * this.film * (60 + 22 * v) * (this.surfC - AMBIENT); // W, eau projetée sur la bande de roulement
+    this.surfC = clamp(this.surfC + ((q - air - road - cond - water) * dt) / this.cSurf, AMBIENT, 420);
     this.coreC = clamp(this.coreC + ((cond + roll - (4 + 0.25 * v) * (this.coreC - AMBIENT) * (this.flat ? 1.5 : 1)) * dt) / this.cCore, AMBIENT, 300);
     this.flankC = clamp(this.flankC + ((0.7 * roll - (3 + 1.1 * wind) * (this.flankC - AMBIENT) - 6 * (this.flankC - this.coreC)) * dt) / 3400, AMBIENT, 400);
     if (this.hole > 0) this.leak(dt);

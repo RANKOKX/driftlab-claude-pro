@@ -1,5 +1,6 @@
 import { CURB, EW, FREEWAY, HILLS_Z, NS, PAD, RIVER, SEA_Y, WALK, groundHeight, hillRoadAt, noise2, smooth, FACADES as F, type CityPlan, type Patch, type Ribbon } from './layout';
-import { FAR_HILLS, ribbonFrames, riverSheet, terrainSheet } from './ground';
+import { FAR_HILLS, HILLS, borderX, landSheet, ribbonFrames, riverSheet, steps, terrainSheet, type Sheet } from './ground';
+import { CORNER, EAST, LAND, SOUTH_LAND, drape, lift, slopeAt } from './relief';
 import { JUNCTIONS, MEDIAN, MEDIANS, PAINT, ROADS, SOUTH, roadRect } from './roads';
 import { Soup, SoupGrid } from './soup';
 import { SOL } from './textures';
@@ -22,6 +23,9 @@ interface Paint {
 
 /** Fin de la plaine découpée ; au-delà, une seule grande face. */
 const FAR_X = 2420;
+/** Bande de terrain vague entre la dernière rue et le pied des collines, et teinte de la terre nue (0xeae8e0, en linéaire). */
+const EDGE = { x0: NS[0].at - NS[0].w / 2, x1: FAR_X, z1: HILLS_Z + 40 };
+const BARE = [0.823, 0.807, 0.745];
 const FAR_Z = 1000;
 
 const NONE = (): [number, number, number, number] => [0, 0, 1, 0];
@@ -72,10 +76,36 @@ function flatten(list: Paint[], y: number, grid: SoupGrid, split = 260): void {
       if (p.hole) continue;
       const [x0, x1, z0, z1] = [X[i], X[i1], Z[j], Z[j1]];
       const s = grid.at((x0 + x1) / 2, (z0 + z1) / 2);
-      flatQuad(s, x0, x1, z0, z1, y, p);
+      drapedQuad(s, x0, x1, z0, z1, y, p);
     }
 }
 
+/** Sol posé sur le relief : découpé là où la pente change, chaque sommet à l'altitude du terrain plus `y`. */
+function drapedQuad(s: Soup, x0: number, x1: number, z0: number, z1: number, y: number, p: Pick<Paint, 'layer' | 'w' | 'tint' | 'road'>): void {
+  s.color(p.tint ?? 0xffffff);
+  const road = p.road ?? NONE;
+  drape(x0, x1, z0, z1, (xs, zs) => {
+    let first = -1;
+    for (const z of zs)
+      for (const x of xs) {
+        const r = road(x, z);
+        for (let q = 0; q < 4; q++) s.data[q] = r[q];
+        const [a, b] = slopeAt(x, z, 1.5);
+        const l = Math.hypot(a, 1, b);
+        const i = s.vertex([x, lift(x, z) + y, z], [-a / l, 1 / l, -b / l], p.layer, p.w ?? 0);
+        if (first < 0) first = i;
+      }
+    const n = xs.length;
+    for (let j = 0; j < zs.length - 1; j++)
+      for (let i = 0; i < n - 1; i++) {
+        const a = first + j * n + i;
+        s.face(a, a + n, a + 1);
+        s.face(a + 1, a + n, a + n + 1);
+      }
+  });
+}
+
+/** Sol de niveau, à une altitude donnée. */
 function flatQuad(s: Soup, x0: number, x1: number, z0: number, z1: number, y: number, p: Pick<Paint, 'layer' | 'w' | 'tint' | 'road'>): void {
   s.color(p.tint ?? 0xffffff);
   const road = p.road ?? NONE;
@@ -110,6 +140,8 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
   const [xr0, xr1] = [RIVER.x - RIVER.top, RIVER.x + RIVER.top];
   list.push({ x0: -600, x1: FAR_X, z0: -236, z1: FAR_Z, layer: SOL.terre, tint: 0xeae8e0 });
   list.push({ x0: -575, x1: FAR_X, z0: HILLS_Z, z1: -236, layer: SOL.terre, tint: 0xeae8e0 });
+  // lisière des collines : dessinée plus bas, avec les mêmes herbes qu'elles
+  list.push({ x0: EDGE.x0, x1: EDGE.x1, z0: HILLS_Z, z1: EDGE.z1, layer: 0, hole: true });
   list.push({ x0: xr0, x1: xr1, z0: HILLS_Z, z1: RIVER.z1, layer: 0, hole: true });
   // promenade en béton entre la première rue et le sable
   list.push({ x0: -575, x1: NS[0].at - NS[0].w / 2, z0: HILLS_Z, z1: -236, layer: SOL.paves, tint: 0xf0dcc4 });
@@ -130,8 +162,6 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
   list.push({ ...PAD, layer: 0, hole: true });
   for (const b of plan.blocks) list.push({ x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1, layer: 0, hole: true });
   flatten(list, 0, grid);
-  // au-delà : plaine jusqu'à l'horizon
-  for (const [x0, x1, z0, z1] of [[FAR_X, 5200, HILLS_Z, FAR_Z], [-600, 5200, FAR_Z, 5200]]) flatQuad(grid.at(x0 + 900, z1 - 300), x0, x1, z0, z1, 0, { layer: SOL.terre, tint: 0xe3dcc6 });
 
   // ------------------------------------------------------------------ pâtés de maisons : bordure, trottoir, sols intérieurs
   const byBlock = plan.blocks.map((b) => ({ b, list: [{ x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1, layer: SOL.trottoir }] as Paint[] }));
@@ -147,10 +177,33 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
     curb(b.x0, b.x1, b.z0, b.z1);
   }
   function curb(x0: number, x1: number, z0: number, z1: number): void {
-    wall((x0 + x1) / 2, (z0 + z1) / 2, 0xcfcbc1).box(x0, x1, -0.02, CURB, z0, z1, 0b110011, 0.25);
+    const s = wall((x0 + x1) / 2, (z0 + z1) / 2, 0xcfcbc1);
+    const strip = (pts: [number, number][]): void => {
+      for (let k = 1; k < pts.length; k++) {
+        const [a, b] = [pts[k - 1], pts[k]];
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (L < 1e-6) continue;
+        const [ha, hb] = [lift(a[0], a[1]), lift(b[0], b[1])];
+        s.quad([a[0], ha - 0.02, a[1]], [b[0], hb - 0.02, b[1]], [b[0], hb + CURB, b[1]], [a[0], ha + CURB, a[1]], 0, 0, L / 4, 0.04);
+      }
+    };
+    const alongX = (z: number): [number, number][] => {
+      const p: [number, number][] = [];
+      drape(x0, x1, z - 0.01, z + 0.01, (xs) => xs.forEach((x) => p.push([x, z])));
+      return p;
+    };
+    const alongZ = (x: number): [number, number][] => {
+      const p: [number, number][] = [];
+      drape(x - 0.01, x + 0.01, z0, z1, (_x, zs) => zs.forEach((z) => p.push([x, z])));
+      return p;
+    };
+    strip(alongX(z1));
+    strip(alongX(z0).reverse());
+    strip(alongZ(x1).reverse());
+    strip(alongZ(x0));
   }
   for (const [a, b] of MEDIANS) {
-    flatQuad(grid.at((a + b) / 2, EW[0].at), a, b, EW[0].at - MEDIAN, EW[0].at + MEDIAN, CURB, { layer: SOL.herbe });
+    drapedQuad(grid.at((a + b) / 2, EW[0].at), a, b, EW[0].at - MEDIAN, EW[0].at + MEDIAN, CURB, { layer: SOL.herbe });
     curb(a, b, EW[0].at - MEDIAN, EW[0].at + MEDIAN);
   }
   // sols en hauteur : parking de l'observatoire
@@ -202,9 +255,9 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
   wall(FREEWAY.x0, FREEWAY.z, 0xd8a92a).box(FREEWAY.x0, FREEWAY.x0 + 0.8, FREEWAY.y, FREEWAY.y + 1.04, FREEWAY.z - FREEWAY.half, FREEWAY.z + FREEWAY.half, 0b110111, 0.25);
 
   // ------------------------------------------------------------------ plage, collines, falaise, quai
-  const natural = (x0: number, x1: number, z0: number, z1: number, step: number, layer: number, tone: (s: Soup, x: number, y: number, z: number, ny: number) => void): void => {
-    const t = terrainSheet(x0, x1, z0, z1, step);
-    const s = grid.at((x0 + x1) / 2, (z0 + z1) / 2);
+  const natural = (t: Sheet, e: number, layer: number, tone: (s: Soup, x: number, y: number, z: number, ny: number) => void): void => {
+    const mid = 3 * (Math.floor(t.nz / 2) * (t.nx + 1) + Math.floor(t.nx / 2));
+    const s = grid.at(t.pos[mid], t.pos[mid + 2]);
     s.data[0] = s.data[1] = s.data[3] = 0;
     s.data[2] = 1;
     s.sheet(
@@ -213,7 +266,6 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
       () => [layer, 0],
       (x, y, z, ny) => tone(s, x, y, z, ny),
       (x, z) => {
-        const e = step * 0.6;
         const a = groundHeight(Math.max(x + e, -574.9), z) - groundHeight(x > -575 ? Math.max(x - e, -574.9) : x - e, z);
         const b = groundHeight(x, z + e) - groundHeight(x, z - e);
         const l = Math.hypot(a, 2 * e, b);
@@ -221,7 +273,7 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
       },
     );
   };
-  for (let z = -2400; z < -236; z += 270.5) natural(-760, -575, z, z + 270.5, 6.147, SOL.sable, (s, _x, y) => s.color(0xffffff, y < SEA_Y + 0.45 ? 0.62 : 0.72 + 0.28 * smooth(SEA_Y + 0.45, SEA_Y + 0.9, y)));
+  for (let z = -2400; z < -236; z += 270.5) natural(terrainSheet(steps(-760, -575, 6), steps(z, z + 270.5, 6.147)), 3.7, SOL.sable, (s, _x, y) => s.color(0xffffff, y < SEA_Y + 0.45 ? 0.62 : 0.72 + 0.28 * smooth(SEA_Y + 0.45, SEA_Y + 0.9, y)));
   const slope = (s: Soup, x: number, y: number, z: number, ny: number): void => {
     // herbe sèche sur les croupes, maquis au fond des ravins, terre nue dans les pentes raides
     const n = noise2(x / 24, z / 24) * 0.6 + noise2(x / 7, z / 7) * 0.4;
@@ -239,9 +291,25 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
     s.tint[2] = b * 0.95;
     void y;
   };
-  for (let x = -575; x < 1425; x += 250) for (let z = -2400; z < HILLS_Z - 1; z += 292) natural(x, x + 250, z, z + 292, 8.0645, SOL.terre, slope);
+  for (const t of HILLS) natural(terrainSheet(t.X, t.Z), 4.8, SOL.terre, slope);
+  // la lisière : l'herbe des collines s'éclaircit jusqu'à la terre nue du bord de la rue
+  for (const [a, b] of [[EDGE.x0, xr0 - 3], [xr1 + 3, EDGE.x1]])
+    for (let x = a; x < b - 1; x += 260)
+      natural(terrainSheet(borderX(x, Math.min(x + 260, b)), steps(HILLS_Z, EDGE.z1, 8)), 4.8, SOL.terre, (s, X, y, Z, ny) => {
+        slope(s, X, y, Z, ny);
+        const k = smooth(HILLS_Z + 8, EDGE.z1 - 1, Z);
+        for (let q = 0; q < 3; q++) s.tint[q] += (BARE[q] - s.tint[q]) * k;
+      });
   // lointain : mailles larges
-  for (const [x0, x1, z0, z1, step] of FAR_HILLS) natural(x0, x1, z0, z1, step, SOL.terre, slope);
+  for (const t of FAR_HILLS) natural(terrainSheet(t.X, t.Z), 40, SOL.terre, slope);
+  // montagnes à l'est et au sud, par morceaux pour que le hors-champ ne coûte rien
+  for (const [L, x0, x1, z0, z1] of [[EAST, LAND.xe, LAND.xf, LAND.zn, LAND.z0], [SOUTH_LAND, LAND.xq, LAND.xe, LAND.zs, LAND.zf], [CORNER, LAND.xe, LAND.xf, LAND.z0, LAND.zf]] as const) {
+    const [nx, nz] = [Math.max(1, Math.round((x1 - x0) / 1400)), Math.max(1, Math.round((z1 - z0) / 1400))];
+    const X = L.X.filter((x) => x >= x0 - 0.01 && x <= x1 + 0.01);
+    const Z = L.Z.filter((z) => z >= z0 - 0.01 && z <= z1 + 0.01);
+    const part = (V: number[], n: number, k: number): [number, number] => [V[Math.round(((V.length - 1) * k) / n)], V[Math.round(((V.length - 1) * (k + 1)) / n)]];
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) natural(landSheet(L, ...part(X, nx, i), ...part(Z, nz, j)), 60, SOL.terre, slope);
+  }
   // falaise au bord de la plage
   for (let z = -2400; z < HILLS_Z; z += 24) {
     const s = grid.at(-574, z);

@@ -1,15 +1,12 @@
 import * as THREE from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import type { MovingProp, PhysicsWorld } from '../sim/world';
+import type { Skies } from './skies';
 import type { Vehicle } from '../sim/vehicle';
 import { PAD } from '../city/layout';
 import { daylight } from '../city/materials';
 import { groundTexture } from './materials';
 
 const SHADOW_HALF = 11;
-export const SUN_DIR = new THREE.Vector3(Math.cos(0.66) * Math.cos(2.4), Math.sin(0.66), Math.cos(0.66) * Math.sin(2.4)).normalize();
-
-const clampFog = (d: number): number => Math.min(0.0024, Math.max(0.00028, 0.62 / d - 0.00004));
 
 /** Aire d'essai de choc : bloc de béton et poteau d'acier (positions au sol, m). */
 export const CRASH_SITE = { wall: { x: 62, z: -42 }, pole: { x: 62, z: -62 } };
@@ -22,10 +19,10 @@ export class GameScene {
   readonly sun: THREE.DirectionalLight;
   /** Lampe d'atelier portée par la caméra (vue technique) : débouche les faces à l'ombre du soleil. */
   private readonly lamp = new THREE.DirectionalLight(0xfff6ea, 0);
-  private readonly sky: Sky;
+  /** Direction du soleil (vers lui) ; elle change avec l'heure choisie. */
+  readonly sunDir = new THREE.Vector3(Math.cos(0.66) * Math.cos(2.4), Math.sin(0.66), Math.cos(0.66) * Math.sin(2.4)).normalize();
   private readonly ground: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
-  private readonly hemi = new THREE.HemisphereLight(0xcfe3ff, 0x6b6e72, 0.35);
-  private readonly nightSky: THREE.Mesh;
+  readonly hemi = new THREE.HemisphereLight(0xcfe3ff, 0x6b6e72, 0.25);
   /** Le lampadaire le plus proche éclaire la voiture. */
   readonly street = new THREE.PointLight(0xffb765, 0, 24, 1.6);
   private readonly beams: THREE.SpotLight[] = [];
@@ -36,76 +33,16 @@ export class GameScene {
   private readonly dynamicProps: { prop: MovingProp; mesh: THREE.Mesh }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
-    const r = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    const r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }); // les bords sont lissés dans la chaîne d'image
     r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     r.setSize(window.innerWidth, window.innerHeight);
     r.shadowMap.enabled = true;
     r.localClippingEnabled = true; // découpe du capot
     r.shadowMap.type = THREE.PCFShadowMap;
-    r.toneMapping = THREE.ACESFilmicToneMapping;
-    r.toneMappingExposure = 0.72;
     this.renderer = r;
     this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.05, 9000);
 
-    // ciel
-    const sky = new Sky();
-    sky.scale.setScalar(450000);
-    const u = sky.material.uniforms;
-    u['turbidity'].value = 3.5;
-    u['rayleigh'].value = 1.4;
-    u['mieCoefficient'].value = 0.004;
-    u['mieDirectionalG'].value = 0.82;
-    u['sunPosition'].value.copy(SUN_DIR);
-    this.scene.add(sky);
-    this.sky = sky;
-    // nuit : ciel profond, étoiles, et la lueur de la ville sur l'horizon
-    this.nightSky = new THREE.Mesh(
-      new THREE.SphereGeometry(7000, 32, 20),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        depthWrite: false,
-        fog: false,
-        vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); vec4 p = projectionMatrix * mat4(mat3(modelViewMatrix)) * vec4(position, 1.0); gl_Position = p.xyww; }',
-        fragmentShader: `varying vec3 vP;
-          float h(vec3 p){ p = fract(p * 0.3183 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-          void main(){ vec3 d = normalize(vP); float y = max(d.y, 0.0);
-            vec3 c = mix(vec3(0.055, 0.045, 0.062), vec3(0.006, 0.010, 0.026), pow(y, 0.38));
-            c += vec3(0.075, 0.042, 0.018) * exp(-y * 9.0);
-            vec3 q = floor(d * 210.0); float s = h(q); c += step(0.9972, s) * smoothstep(0.05, 0.35, y) * vec3(0.55, 0.6, 0.7) * fract(s * 811.0);
-            gl_FragColor = vec4(c, 1.0); }`,
-      }),
-    );
-    this.nightSky.frustumCulled = false;
-    this.nightSky.renderOrder = -10;
-    this.nightSky.visible = false;
-    this.scene.add(this.nightSky, this.street);
-    this.scene.fog = new THREE.FogExp2(0xb7c8dc, 0.00042);
-
-    // éclairage d'environnement : dôme dégradé (ciel / horizon / sol) + disque solaire, filtré pour les reflets PBR
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(50, 48, 24),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        depthWrite: false,
-        uniforms: { uSun: { value: SUN_DIR.clone() } },
-        vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-        fragmentShader: `varying vec3 vP; uniform vec3 uSun;
-          void main(){
-            float h = vP.y;
-            vec3 zenith = vec3(0.16,0.34,0.74);
-            vec3 horizon = vec3(0.70,0.78,0.88);
-            vec3 ground = vec3(0.30,0.31,0.33);
-            vec3 c = h > 0.0 ? mix(horizon, zenith, pow(clamp(h,0.0,1.0),0.55)) : mix(horizon*0.8, ground, clamp(-h*4.0,0.0,1.0));
-            float s = pow(max(dot(normalize(vP), normalize(uSun)),0.0), 900.0) * 60.0;
-            gl_FragColor = vec4(c*1.5 + vec3(1.0,0.93,0.82)*s, 1.0);
-          }`,
-      }),
-    );
-    const envScene = new THREE.Scene();
-    envScene.add(dome);
-    const pmrem = new THREE.PMREMGenerator(r);
-    this.scene.environment = pmrem.fromScene(envScene, 0.02).texture;
-    pmrem.dispose();
+    this.scene.add(this.street);
 
     // soleil + ombres suivant la voiture
     this.sun = new THREE.DirectionalLight(0xfff1dd, 3.1);
@@ -130,7 +67,7 @@ export class GameScene {
     gt.map.repeat.set(w / 10, d / 10);
     gt.normalMap.repeat.set(w / 10, d / 10);
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ map: gt.map, normalMap: gt.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.93, metalness: 0 }));
-    ground.material.onBeforeCompile = (sh) => daylight(sh, '0.52');
+    ground.material.onBeforeCompile = (sh) => daylight(sh, '0.78');
     ground.material.customProgramCacheKey = () => 'aire';
     ground.rotation.x = -Math.PI / 2;
     ground.position.set((PAD.x0 + PAD.x1) / 2, 0, (PAD.z0 + PAD.z1) / 2);
@@ -151,13 +88,6 @@ export class GameScene {
     this.studio = on;
     this.light();
   }
-
-  /** Brume : d'autant plus dense que la distance d'affichage est courte, pour que rien n'apparaisse d'un coup. */
-  haze(distance: number): void {
-    this.far = distance;
-    this.light();
-  }
-  private far = 1400;
 
   /** Netteté de l'image : part de la définition de l'écran. */
   setSharpness(k: number): void {
@@ -180,14 +110,11 @@ export class GameScene {
     this.light();
   }
 
-  /** Règle ciel, soleil et ambiance selon la vue (atelier ou extérieur) et l'heure. */
+  /** Sol d'essai, lampe d'atelier et obstacles selon la vue ; le ciel et ses lumières sont réglés par `Skies`. */
   private light(): void {
     const on = this.studio;
-    const dark = this.night && !on;
     this.ground.material.color.setHex(on ? 0x5b6470 : 0xffffff);
     this.lamp.intensity = on ? 1.5 : 0;
-    this.sky.visible = !on && !dark;
-    this.nightSky.visible = dark;
     for (const m of this.site) {
       if (m.transparent === on) continue; // changer ce réglage oblige à recompiler la matière
       m.transparent = on;
@@ -195,17 +122,10 @@ export class GameScene {
       m.depthWrite = !on;
       m.needsUpdate = true;
     }
-    const back = on ? 0x232a34 : 0x171520;
-    this.scene.background = on || dark ? new THREE.Color(back) : null;
-    const fog = this.scene.fog as THREE.FogExp2;
-    fog.color.setHex(on || dark ? back : 0xb7c8dc);
-    fog.density = on ? 0.012 : dark ? Math.max(0.0008, 1.1 / this.far) : clampFog(this.far);
-    this.sun.intensity = dark ? 0.16 : 3.1;
-    this.sun.color.setHex(dark ? 0x9db8ff : 0xfff1dd);
-    this.hemi.intensity = dark ? 0.12 : 0.35;
-    this.scene.environmentIntensity = dark ? 0.1 : 1;
-    this.renderer.toneMappingExposure = dark ? 1.15 : 0.72;
+    this.skies?.setNight(this.night);
+    this.skies?.setStudio(on);
   }
+  skies: Skies | null = null;
 
   /** Faisceaux des deux phares, portés par la voiture : leur lumière est le flux calculé de chaque ampoule. */
   addBeams(root: THREE.Object3D): void {
@@ -229,6 +149,17 @@ export class GameScene {
       s.position.set(2.05 + u.x, 0.2 + u.y, z + u.z);
       s.target.position.set(20, -0.55 + 14 * u.y - 6 * u.x, z * 1.6 + 30 * u.z);
     });
+  }
+  /** Copie les phares et le lampadaire pour la brume et la pluie. */
+  lightAir(b: { uBeamP: { value: THREE.Vector3[] }; uBeamD: { value: THREE.Vector4[] } }, lamp: THREE.Vector4): void {
+    this.beams.forEach((s, i) => {
+      s.updateWorldMatrix(true, false);
+      s.target.updateWorldMatrix(true, false);
+      const p = b.uBeamP.value[i].setFromMatrixPosition(s.matrixWorld);
+      const d = this.t1.setFromMatrixPosition(s.target.matrixWorld).sub(p).normalize();
+      b.uBeamD.value[i].set(d.x, d.y, d.z, s.intensity);
+    });
+    lamp.set(this.street.position.x, this.street.position.y, this.street.position.z, this.street.intensity);
   }
   private readonly t1 = new THREE.Vector3();
   private readonly t2 = new THREE.Vector3();
@@ -353,13 +284,13 @@ export class GameScene {
    */
   followSun(target: THREE.Vector3): void {
     const texel = (2 * SHADOW_HALF) / this.sun.shadow.mapSize.x;
-    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN_DIR).normalize();
-    const up = new THREE.Vector3().crossVectors(SUN_DIR, right).normalize();
+    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), this.sunDir).normalize();
+    const up = new THREE.Vector3().crossVectors(this.sunDir, right).normalize();
     const tr = target.dot(right);
     const tu = target.dot(up);
     const snapped = target.clone().addScaledVector(right, Math.round(tr / texel) * texel - tr).addScaledVector(up, Math.round(tu / texel) * texel - tu);
     this.sun.target.position.copy(snapped);
-    this.sun.position.copy(snapped).addScaledVector(SUN_DIR, 70);
+    this.sun.position.copy(snapped).addScaledVector(this.sunDir, 70);
     this.sun.target.updateMatrixWorld();
   }
 }

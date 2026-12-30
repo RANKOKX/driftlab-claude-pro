@@ -1,6 +1,6 @@
 # État du projet
 
-_Dernière mise à jour : 29 décembre 2026 — session 5._
+_Dernière mise à jour : 30 décembre 2026 — session 6._
 
 ## Session 3 — physique réelle, par étapes (chantier demandé après publication du Widebody)
 | Étape | Contenu | État |
@@ -15,6 +15,30 @@ _Dernière mise à jour : 29 décembre 2026 — session 5._
 | 6 | Pneus (température, usure, pression), transfert de charge visible | ✅ fait |
 | 7 | Carrosserie déformable, portières, faisceau électrique complet, phares réels, refroidissement et huile, arbres élastiques, roues contre obstacles | ✅ fait |
 | 8 | Direction à crémaillère, crevaisons, habitacle relié à la mécanique, coupe « voir à travers », son, manette, réglages, contrôle technique, ville | ✅ fait |
+| 9 | Image en lumière réelle, ciel et météo calculés, mer, reflets, matières en relief, particules de la carte graphique, relief sous la ville, route mouillée | ✅ fait |
+
+### Étape 9 — faite : l'image, le ciel, l'eau et le relief
+| Demandé | Ce qui a été fait |
+|---|---|
+| Normal mapping, roughness map, ambient occlusion (matières) | Cartes de normales, de rugosité et de creux tirées des 19 façades et des 8 sols ; embrasures de fenêtre en vraie profondeur |
+| Ambient occlusion (écran) | Calculée à partir de la profondeur, de quelques centimètres sur une pièce à 1,7 m au coin d'une rue |
+| Soft directional shadows | Le bord d'une ombre s'élargit avec la distance à ce qui la projette, d'après la taille apparente du soleil ; encore plus dans la brume |
+| Surface scattering | Soleil à travers les feuilles, les crêtes des vagues, les nuages et la fumée |
+| Planar reflection | La scène est redessinée sous la route détrempée ou sous la mer ; en plus, la rue réelle se reflète dans la carrosserie |
+| Water caustics | Les rayons du soleil sont réellement déviés par les vaguelettes ; là où ils se resserrent, le fond s'éclaire |
+| Fresnel rim light | Liseré de ciel en vue rasante, et liseré de soleil à contre-jour |
+| Volumetric meteo : fog, rain, cloud | Brume en volume avec rayons de lumière et faisceaux des phares ; pluie arrêtée par les toits et les ponts, éclaboussures, gouttes sur les vitres et la peinture ; nuages en volume, avec leur ombre au sol |
+| Emissive bloom | Les sources plus fortes que le blanc débordent, elles seules |
+| ACES Filmic | Une seule courbe, appliquée à la fin d'une image calculée en lumière réelle |
+| Atmospheric scattering | Air, poussières et ozone sur une planète ronde (méthode de Hillaire) : ciel, couchers de soleil, voile des lointains |
+| Gerstner waves | Six vagues ; la même table sert au dessin et à la flottaison |
+| GPU particles en qualité haute | Position, vitesse et âge dans des textures ; elles suivent les tourbillons de l'air et les étincelles rebondissent sur ce que montre l'écran ; flammes, boule de feu et suie redessinées |
+| Relief réaliste | Rues en pente, carrefours à plat, montagnes à l'est et au sud ; route des collines en déblai et en remblai ; dessin et physique partagent les mêmes lignes |
+
+- **Côté voiture** : adhérence sur sol mouillé et aquaplanage (loi de Horne), eau qui freine les roues et refroidit gomme et freins, essuie-glaces menés par un moteur électrique du faisceau, coque qui flotte puis se remplit.
+- **Vérifié** : tests (`npm test`, dont neuf nouveaux sur la pluie, la mer et les essuie-glaces), construction, images de chaque temps, de chaque heure et de chaque qualité.
+- **Non vérifié** : fluidité sur une vraie carte graphique (ici le rendu est logiciel) ; sons de pluie, de vent et de tonnerre jamais écoutés.
+- **Simplifié** : les nuages sont calculés comme une voûte (on ne les traverse pas) ; la réflexion de la route suit un seul plan, celui des roues ; les autres voitures ne glissent pas davantage sous la pluie ; pas de lumière rebondie d'un mur à l'autre.
 
 ### Étape 8 — faite : tout est relié, et il y a où rouler
 | Avant | Maintenant |

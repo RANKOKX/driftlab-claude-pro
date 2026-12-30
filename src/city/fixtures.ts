@@ -112,7 +112,7 @@ export function buildFixtures(plan: CityPlan, grid: SoupGrid): void {
         break;
       }
       case 'lettres':
-        letters(plan, grid);
+        letters(grid, x, z);
         break;
       default:
     }
@@ -339,8 +339,7 @@ function ship(grid: SoupGrid): void {
 }
 
 /** Lettres géantes DRIFTLAB plantées sur la colline, au-dessus de la ville. */
-function letters(plan: CityPlan, grid: SoupGrid): void {
-  void plan;
+function letters(grid: SoupGrid, cx: number, z: number): void {
   // chaque lettre : traits dans une case de 4 × 6
   const L: Record<string, [number, number, number, number][]> = {
     D: [[0, 0, 0, 6], [0, 6, 2.6, 6], [0, 0, 2.6, 0], [2.6, 6, 4, 4.4], [4, 4.4, 4, 1.6], [4, 1.6, 2.6, 0]],
@@ -352,22 +351,20 @@ function letters(plan: CityPlan, grid: SoupGrid): void {
     A: [[0, 0, 2, 6], [2, 6, 4, 0], [0.8, 2.2, 3.2, 2.2]],
     B: [[0, 0, 0, 6], [0, 6, 3.2, 6], [3.2, 6, 3.2, 3.3], [0, 3.2, 3.8, 3.2], [3.8, 3.2, 3.8, 0], [3.8, 0, 0, 0]],
   };
-  const k = 2.5;
-  const x0 = 60;
-  const z = -1610;
+  const k = 3.6;
   [...'DRIFTLAB'].forEach((c, i) => {
-    const ox = x0 + i * 13.4;
+    const ox = cx + (i - 4) * 19.3 + 2.4;
     // chaque lettre se pose sur la pente ; la rangée ondule comme les vraies
-    const g = Math.max(groundHeight(ox, z), groundHeight(ox + 9, z), groundHeight(ox + 4, z - 3)) + 0.6;
+    const g = Math.max(groundHeight(ox, z), groundHeight(ox + 13, z), groundHeight(ox + 6, z - 4)) + 0.6;
     const s = grid.at(ox, z);
     for (const [a, b, d, e] of L[c]) {
       mat(s, 0xf7f5ef, 1.15);
-      beam(s, [ox + a * k, g + b * k, z], [ox + d * k, g + e * k, z], 1.7);
+      beam(s, [ox + a * k, g + b * k, z], [ox + d * k, g + e * k, z], 2.3);
     }
     mat(s, 0x6d6257);
     for (const a of [0.4, 3.4]) {
       beam(s, [ox + a * k, g + 0.5, z], [ox + a * k, groundHeight(ox + a * k, z) - 1, z], 0.3);
-      beam(s, [ox + a * k, g + 11, z - 0.6], [ox + a * k, groundHeight(ox + a * k, z - 7) - 0.5, z - 7], 0.25);
+      beam(s, [ox + a * k, g + 16, z - 0.8], [ox + a * k, groundHeight(ox + a * k, z - 10) - 0.5, z - 10], 0.3);
     }
   });
 }

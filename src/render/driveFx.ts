@@ -3,7 +3,7 @@ import type { Vehicle } from '../sim/vehicle';
 import { clamp, smoothstep } from '../sim/math';
 import { TIPS } from './parts/powertrainParts';
 import { SURFACES } from '../sim/surfaces';
-import { Particles } from './fuelFx';
+import { Field, type FxHost } from './fuelFx';
 
 const NONE = [0, 0, 0, 0];
 const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
@@ -11,9 +11,11 @@ const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
 /** Fumée de gomme, débris de pneu, gaz d'échappement, fumée et étincelles de freins, fumée d'embrayage. Lecture seule de la simulation. */
 export class DriveFx {
   readonly group = new THREE.Group();
-  private readonly smoke = new Particles(1500, false, true);
-  private readonly bits = new Particles(260, false);
-  private readonly sparks = new Particles(420, true);
+  private readonly smoke: Field;
+  private readonly bits: Field;
+  private readonly sparks: Field;
+  /** Eau soulevée par les roues sur route mouillée. */
+  private readonly spray: Field;
   private readonly acc = [0, 0, 0, 0];
   private readonly hot = [0, 0, 0, 0];
   private readonly rim = [0, 0, 0, 0];
@@ -29,20 +31,20 @@ export class DriveFx {
   private grindAcc = 0;
   private readonly t = new THREE.Vector3();
 
-  constructor(private readonly viewportHeight: () => number) {
-    this.group.add(this.smoke.points, this.bits.points, this.sparks.points);
+  constructor(private readonly viewportHeight: () => number, host: FxHost) {
+    this.smoke = new Field(host, 'fumee', 1500, 128, 3.4);
+    this.bits = new Field(host, 'debris', 260, 16, 1);
+    this.sparks = new Field(host, 'feu', 420, 48, 2);
+    this.spray = new Field(host, 'fumee', 500, 64, 2.2);
+    this.group.add(this.smoke.group, this.bits.group, this.sparks.group, this.spray.group);
   }
 
   /** @param bangs par roue : éclatement (1) ou lambeau qui se détache (0,35) depuis la dernière image. */
   update(dt: number, v: Vehicle, camera: THREE.PerspectiveCamera, bangs: readonly number[] = NONE): void {
     const scale = this.viewportHeight() / (2 * Math.tan((camera.fov * Math.PI) / 360));
     const ground = Math.min(...v.corners.map((c) => (c.inContact ? c.contact.y : v.ch.pos.y - 0.5)));
-    for (const s of [this.smoke, this.bits, this.sparks]) {
-      s.material.uniforms.scale.value = scale;
-      s.material.uniforms.ground.value = ground;
-    }
-    this.smoke.points.visible = this.density > 0;
-    this.sparks.points.visible = this.sparksOn;
+    this.smoke.group.visible = this.density > 0;
+    this.sparks.group.visible = this.sparksOn;
     const speed = Math.abs(v.speed);
     // radiateur percé ou eau qui bout : vapeur blanche à l'avant, gouttes au sol
     const cool = v.cooling;
@@ -110,6 +112,7 @@ export class DriveFx {
         }
       }
       this.tyreFx(dt, v, i, bangs[i]);
+      if (c.inContact && tire.film > 0.1 && this.density > 0) this.wash(dt, i, c.contact.x, c.contact.y, c.contact.z, vel.x, vel.z, Math.min(1, 0.55 * tire.film + 0.12 * c.water), speed + 0.6 * c.slipSpeed);
       // freins très chauds : fumée de garniture et étincelles en freinant
       const t = c.temp;
       if (t > 500 && c.inContact) {
@@ -144,9 +147,30 @@ export class DriveFx {
         this.smoke.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x * 0.6 + rnd(-0.6, 0.6), vy: rnd(0.2, 0.8), vz: vel.z * 0.6 + rnd(-0.9, 0.9), life: rnd(1, 2.2), s0: 0.16, s1: 1.2, c0: [0.5, 0.48, 0.44], c1: [0.62, 0.62, 0.62], a0: 0.4, drag: 1.2 });
       }
     }
-    this.smoke.update(dt);
-    this.bits.update(dt);
-    this.sparks.update(dt);
+    for (const s of [this.smoke, this.bits, this.sparks, this.spray]) s.update(dt, scale, ground, camera);
+  }
+
+  /** Brouillard d'eau derrière une roue. @param film eau soulevée (0 à 1), @param speed vitesse (m/s). */
+  private wash(dt: number, i: number, x: number, y: number, z: number, vx: number, vz: number, film: number, speed: number): void {
+    const k = film * smoothstep(6, 32, speed);
+    if (k <= 0) return;
+    this.wet[i] = Math.min(this.wet[i] + dt * (14 + 46 * k) * k, 5);
+    while (this.wet[i] >= 1) {
+      this.wet[i] -= 1;
+      this.spray.emit({ x: x + rnd(-0.12, 0.12), y: y + rnd(0.05, 0.35), z: z + rnd(-0.12, 0.12), vx: vx * rnd(0.45, 0.75) + rnd(-0.9, 0.9), vy: rnd(0.8, 2.6) * (0.5 + k), vz: vz * rnd(0.45, 0.75) + rnd(-0.9, 0.9), life: rnd(0.5, 1.3), s0: rnd(0.18, 0.3), s1: rnd(1.1, 2.4), c0: [0.86, 0.89, 0.92], c1: [0.84, 0.87, 0.9], a0: 0.05 + 0.13 * k, drag: 1.5, gravity: 1.6 });
+    }
+  }
+  private readonly wet: number[] = new Array<number>(16).fill(0);
+
+  /** Les autres voitures soulèvent aussi l'eau : trois ou quatre des plus proches suffisent. */
+  traffic(dt: number, cars: readonly { x: number; y: number; z: number; q: THREE.Quaternion; v: number; hit: boolean }[], wet: number, eye: THREE.Vector3): void {
+    if (wet < 0.15) return;
+    let n = 0;
+    for (const c of cars) {
+      if (n >= 6 || c.hit || c.v < 7 || Math.hypot(c.x - eye.x, c.z - eye.z) > 65) continue;
+      this.t.set(1, 0, 0).applyQuaternion(c.q);
+      this.wash(dt, 4 + n++, c.x - this.t.x * 1.6, c.y, c.z - this.t.z * 1.6, this.t.x * c.v, this.t.z * c.v, wet, c.v * 1.2);
+    }
   }
 
   /** Éclatement, gomme qui part en morceaux, jante qui racle, poussière et éclaboussures des sols meubles. */
@@ -200,5 +224,6 @@ export class DriveFx {
     this.smoke.clear();
     this.bits.clear();
     this.sparks.clear();
+    this.spray.clear();
   }
 }

@@ -228,5 +228,33 @@ Température des pneus : sera ajoutée avec le modèle thermique des pneus (éta
 - **Bâtiments** (`buildings.ts`, `facadeMaterial`) : une matière unique, 19 images de façades et de toits dessinées au lancement dans une texture à étages ; derrière chaque vitre, le nuanceur calcule une pièce en perspective.
 - **Instances** (`pools.ts`, `life.ts`) : palmiers, arbres, mobilier et voitures en deux niveaux de détail, liste refaite quand la caméra bouge de 7 m. À moins de 27 m, ce qui peut bouger reçoit un corps endormi. Voitures heurtées : creux et plis dans le nuanceur, selon l'impulsion reçue.
 - **Circulation** (`traffic.ts`) : modèle du conducteur intelligent de Treiber, feux décalés, priorité au carrefour. Près du joueur, chaque voiture est un corps de sa vraie masse poussé à la vitesse voulue ; dès qu'un choc l'en écarte, elle devient libre.
-- **Ombres** (`render/cityShadow.ts`) : le soleil est fixe, donc une carte de toute la ville est rendue une fois, et une carte proche (±95 m) quand la voiture a bougé de 26 m. Lues par toutes les matières éclairées via `CITY_SHADOW` ; l'ombre fine de la voiture reste dynamique.
+- **Ombres** (`render/cityShadow.ts`) : une carte de toute la ville est rendue une fois par heure choisie, et une carte proche (±95 m) quand la voiture a bougé de 26 m. Lues par toutes les matières éclairées via `CITY_SHADOW` ; l'ombre fine de la voiture reste dynamique. Bord doux : 6 à 9 lectures cherchent ce qui cache le soleil, sa distance × `uSunSize` donne la largeur du flou (9 à 16 lectures).
+- **Relief** (`relief.ts`) : hauteur choisie pour chaque carrefour, qui reste plat ; entre deux, pente constante et raccords paraboliques de 15 m. La surface est bilinéaire sur un quadrillage dont les lignes suivent les rues : `lift(x, z)`. Sols, trottoirs, physique et bâtiments sont découpés sur ces lignes (`drape`), donc identiques à 2 mm près. Un bâtiment est posé au plus haut de son emprise et descend jusqu'au plus bas (`Volume.foot`). Au nord, `groundHeight` part de l'altitude de la dernière rue ; la route des collines a ses talus (`banked` : 40° au plus en déblai, 33° en remblai), qui rejoignent le terrain sans marche.
 - **Ajouter un lieu** : une ligne dans `plan.places` (`layout.ts`) suffit ; il apparaît sur la carte.
+
+## 24. Chaîne d'image (`src/render/pipeline.ts`, `hdr.ts`)
+Scène en demi-flottants (anticrénelage 4×) → distance de chaque pixel → occlusion ambiante à demi-définition → brume en volume au quart → composition → objets « en second » (calque `LATE` : mer, pluie, fumée, halos, gouttes) qui lisent image et distance → éclat (pyramide de 6 niveaux) → exposition, courbe ACES, tramage → lissage FXAA → écran.
+- **Tout est en lumière de scène** : aucune matière n'écrit une couleur d'écran. Une couleur choisie à l'œil passe par `toScene` / `sceneOf` (inverse exact de la courbe) ; `toneMapped: false` est converti tout seul par `keepScreenColors`.
+- **Vues annexes** : rétroviseurs, fenêtre moteur, réflexions ont chacune leur cible ; ne jamais dessiner directement sur le canevas.
+- **Lectures dans une boucle** : toujours `textureLod` ou `texelFetch` (Direct3D refuse les gradients dans une boucle).
+- **Lumières** : ne jamais en ajouter, retirer ni masquer en cours de jeu (recompilation de toutes les matières) ; mettre l'intensité à zéro.
+- Au démarrage, `Pipeline.warm` confie toutes les matières d'un coup à la carte graphique, qui les compile en parallèle derrière l'écran de chargement (avancement affiché) ; sans cela la première image figerait la page.
+
+## 25. Ciel et météo (`atmosphere.ts`, `clouds.ts`, `air.ts`, `weather.ts`, `skies.ts`)
+- **Atmosphère** : trois tables (transmission, diffusion multiple, ciel vu du sol), refaites seulement quand l'heure ou les poussières changent. `skyAt(d)` les relit partout.
+- **Nuages** : bruit 3D de 64³ calculé au lancement ; voûte hémisphérique refaite par tuiles (une par image), avec fondu entre deux voûtes. Le même champ de densité donne l'ombre au sol (`uShade`).
+- **Air** : `airTo(d, t)` rend la lumière ajoutée et la part transmise ; la passe volumétrique y ajoute les ombres, les phares et le lampadaire le plus proche.
+- **`Skies.refresh`** dérive toutes les lumières (soleil, ambiance, exposition, liseré) du temps qu'il fait ; `bakeEnv` refait l'éclairage d'ambiance pendant les transitions.
+- **Ajouter un temps** : une ligne dans `WEATHERS`.
+
+## 26. Eau (`wet.ts`, `rain.ts`, `planar.ts`, `windshield.ts`, `city/sea.ts`, `city/waves.ts`, `sim/surfaces.ts`, `sim/flotation.ts`)
+- **Flaques** : le même bruit entier est écrit en TypeScript (`puddle`) et en GLSL (`PUDDLE_GLSL`) ; le pneu sent la flaque qu'on voit. `wetGrip` : film mince, puis part de charge portée par l'eau `(v / 6,35·√p)²` au-delà de ce que les sculptures évacuent.
+- **Pluie** : vue de dessus de la ville (±46 m, refaite tous les 14 m) lue par les gouttes, les éclaboussures et le sol : à l'abri d'un pont, tout reste sec.
+- **Réflexion plane** : caméra retournée par le plan des quatre roues (ou de la mer), coupe oblique au ras du miroir, versions réduites pour le flou.
+- **Mer** : `waves.ts` est la seule table des vagues (dessin, écume, flottaison, caméra). Caustiques : grille de 150 × 150 rayons déviés, intensité = surface avant / surface après.
+- **Flottaison** : 10 colonnes, poussée au centre de la partie immergée, valable à toute inclinaison ; débit d'entrée `√(2gh)`.
+
+## 27. Reflets, matières et particules
+- `render/surround.ts` : cube de 128² pris au centre de la voiture, une face par image, puis filtré par rugosité ; donné aux seules matières de la voiture.
+- `city/reliefMaps.ts` : normale, rugosité et creux calculés au lancement par la carte graphique, à partir des dessins existants.
+- `render/gpuParticles.ts` : quatre textures flottantes par champ (position et âge, vitesse et durée, tailles, couleurs) ; naissances déposées dans une petite texture. `Field` (dans `fuelFx.ts`) choisit carte graphique ou processeur selon la qualité ; ceux qui émettent n'en savent rien.

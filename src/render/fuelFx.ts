@@ -2,19 +2,10 @@ import * as THREE from 'three';
 import type { FuelEvent } from '../sim/fuel';
 import { rotateByQuat } from '../sim/fuel';
 import { clamp } from '../sim/math';
+import { EXPOSURE, LATE, LIGHT, TO_SCENE, VIEW } from './hdr';
+import { FLAME, GpuParticles, NEARER, type EmitOpts, type Kind, type Shade } from './gpuParticles';
 import { fbm } from './materials';
 import type { Vehicle } from '../sim/vehicle';
-
-export interface EmitOpts {
-  x: number; y: number; z: number;
-  vx: number; vy: number; vz: number;
-  life: number;
-  s0: number; s1: number;
-  c0: [number, number, number]; c1: [number, number, number];
-  a0: number;
-  gravity?: number;
-  drag?: number;
-}
 
 let puffTex: THREE.CanvasTexture | null = null;
 /** Quatre volutes de fumée (bruit fractal × masque rond) : canal R = densité, canal G = relief pour l'éclairage. */
@@ -30,11 +21,15 @@ function puffTexture(): THREE.CanvasTexture {
       for (let x = 0; x < S; x++) {
         const u = x / S;
         const v = y / S;
-        const n = fbm(u, v, 3, 5, 31 + q * 13);
-        const d = Math.hypot(u - 0.5, v - 0.5) * 2;
-        const edge = clamp((1 - d) * 1.9 + (n - 0.5) * 1.5, 0, 1);
+        // volutes en chou-fleur : bruit replié sur lui-même et tordu, plutôt qu'un disque flou
+        const wx = fbm(u, v, 3, 3, 71 + q * 13) - 0.5;
+        const wy = fbm(u, v, 3, 3, 97 + q * 13) - 0.5;
+        const n = 0.45 * fbm(u + 0.16 * wx, v + 0.16 * wy, 3, 4, 31 + q * 13) + 0.55 * (1 - Math.abs(2 * fbm(u + 0.2 * wy, v + 0.2 * wx, 5, 4, 53 + q * 13) - 1));
+        const d = Math.hypot(u - 0.5 + 0.3 * wx, v - 0.5 + 0.3 * wy) * 2;
+        const far = Math.hypot(u - 0.5, v - 0.5) * 2;
+        const edge = clamp((1 - d) * 1.55 + (n - 0.62) * 1.7, 0, 1);
         const i = ((y + (q >> 1) * S) * S * 2 + x + (q & 1) * S) * 4;
-        img.data[i] = edge * edge * (3 - 2 * edge) * 255 * clamp((1 - d) * 3.5, 0, 1); // s'éteint avant le bord : pas de cercle visible
+        img.data[i] = edge * edge * (3 - 2 * edge) * 255 * clamp((1 - far) * 3, 0, 1); // s'éteint avant le bord : pas de cercle visible
         img.data[i + 1] = clamp(n * 1.2 + 0.5 * (0.5 - v) - 0.05, 0, 1) * 255;
         img.data[i + 2] = 0;
         img.data[i + 3] = 255;
@@ -66,7 +61,7 @@ export class Particles {
   readonly material: THREE.ShaderMaterial;
 
   /** `puffy` : volutes texturées, tournantes, éclairées par le haut et posées sur le sol (jamais coupées par lui), au lieu de disques flous. */
-  constructor(n: number, additive: boolean, puffy = false) {
+  constructor(n: number, fire: boolean, puffy = false) {
     this.n = n;
     this.pos = new Float32Array(n * 3);
     this.col = new Float32Array(n * 3);
@@ -93,22 +88,28 @@ export class Particles {
     this.material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      uniforms: puffy ? { scale: { value: 800 }, ground: { value: 0 }, map: { value: puffTexture() } } : { scale: { value: 800 }, ground: { value: 0 } },
+      premultipliedAlpha: fire,
+      uniforms: { scale: { value: 800 }, ground: { value: 0 }, uExposure: EXPOSURE, uDist: VIEW.uDist, ...LIGHT, ...(puffy || fire ? { map: { value: puffTexture() } } : {}) },
       vertexShader: puffy
-        ? `attribute float size; attribute float alpha; attribute float seed; attribute vec3 color; uniform float scale; uniform float ground; varying float vA; varying vec3 vC; varying vec3 vS;
-        void main(){ vA = alpha; vC = color; float a = seed * 6.283 + size * (seed - 0.5) * 1.6; vS = vec3(cos(a), sin(a), floor(fract(seed * 7.0) * 4.0)); vec3 q = position; q.y = max(q.y, ground + size * 0.6); vec4 mv = modelViewMatrix * vec4(q,1.0); gl_PointSize = max(size * 1.35 * scale / -mv.z, 0.0); gl_Position = projectionMatrix * mv; }`
-        : `attribute float size; attribute float alpha; attribute vec3 color; uniform float scale; varying float vA; varying vec3 vC;
-        void main(){ vA = alpha; vC = color; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = max(size * scale / -mv.z, 0.0); gl_Position = projectionMatrix * mv; }`,
+        ? `attribute float size; attribute float alpha; attribute float seed; attribute vec3 color; uniform float scale; uniform float ground; varying float vA; varying vec3 vC; varying vec3 vS; varying vec2 vZ;${NEARER}
+        void main(){ vA = alpha; vC = color; float a = seed * 6.283 + size * (seed - 0.5) * 1.6; vS = vec3(cos(a), sin(a), floor(fract(seed * 7.0) * 4.0)); vec3 q = position; q.y = max(q.y, ground + size * 0.6); vec4 mv = modelViewMatrix * vec4(q,1.0); vZ = vec2(-mv.z, size); gl_PointSize = max(size * 1.35 * scale / -mv.z, 0.0); gl_Position = nearer(mv, 0.25 * size); }`
+        : `attribute float size; attribute float alpha; attribute float seed; attribute vec3 color; uniform float scale; varying float vA; varying vec3 vC; varying vec3 vS; varying vec2 vZ;${NEARER}
+        void main(){ vA = alpha; vC = color; float a = seed * 6.283; vS = vec3(cos(a), sin(a), floor(fract(seed * 7.0) * 4.0)); vec4 mv = modelViewMatrix * vec4(position,1.0); vZ = vec2(-mv.z, size); gl_PointSize = max(size * scale / -mv.z, 0.0); gl_Position = nearer(mv, ${fire ? 'size > 0.09 ? 0.3 * size : 0.0' : '0.0'}); }`,
       fragmentShader: puffy
-        ? `uniform sampler2D map; varying float vA; varying vec3 vC; varying vec3 vS;
-        void main(){ vec2 p = gl_PointCoord - 0.5; vec2 r = vec2(p.x * vS.x - p.y * vS.y, p.x * vS.y + p.y * vS.x); if (length(r) > 0.495) discard; vec2 cell = vec2(mod(vS.z, 2.0), floor(vS.z / 2.0)); vec4 t = texture2D(map, (clamp(r + 0.5, 0.004, 0.996) + cell) * 0.5); float a = vA * t.r; if (a < 0.004) discard; float lit = 0.72 + 0.34 * t.g - 0.22 * p.y; gl_FragColor = vec4(vC * lit, a); }`
-        : `varying float vA; varying vec3 vC;
-        void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = vA * smoothstep(1.0, 0.15, d); if (a < 0.003) discard; gl_FragColor = vec4(vC, a); }`,
+        ? `uniform sampler2D map; uniform highp sampler2D uDist; uniform vec3 uSunLight, uSkyLight; varying float vA; varying vec3 vC; varying vec3 vS; varying vec2 vZ; ${TO_SCENE}
+        void main(){ vec2 p = gl_PointCoord - 0.5; vec2 r = vec2(p.x * vS.x - p.y * vS.y, p.x * vS.y + p.y * vS.x); if (length(r) > 0.495) discard; vec2 cell = vec2(mod(vS.z, 2.0), floor(vS.z / 2.0)); vec4 t = texture2D(map, (clamp(r + 0.5, 0.004, 0.996) + cell) * 0.5); float a = vA * t.r;
+          // la volute s'efface en arrivant sur ce qu'elle touche, au lieu d'être coupée net
+          a *= clamp((texelFetch(uDist, ivec2(gl_FragCoord.xy), 0).r - vZ.x + 0.25 * vZ.y) / (0.45 * vZ.y + 0.02), 0.0, 1.0); if (a < 0.004) discard;
+          a *= smoothstep(0.1, 0.35 + 0.75 * vZ.y, vZ.x); float lit = 0.72 + 0.34 * t.g - 0.22 * p.y; vec3 c = pow(vC, vec3(1.9)) + 0.012; gl_FragColor = vec4(c * (uSunLight * 0.27 * lit * lit + uSkyLight * 1.15 * lit), a); }`
+        : `varying float vA; varying vec3 vC; varying vec3 vS; varying vec2 vZ; uniform sampler2D map; uniform highp sampler2D uDist; ${TO_SCENE} ${FLAME}
+        void main(){ ${fire ? `if (vZ.y > 0.09) { vec2 p = gl_PointCoord - 0.5, r = vec2(p.x * vS.x - p.y * vS.y, p.x * vS.y + p.y * vS.x); if (length(r) > 0.495) discard;
+            vec4 f = flame(texture2D(map, (clamp(r + 0.5, 0.004, 0.996) + vec2(mod(vS.z, 2.0), floor(vS.z / 2.0))) * 0.5), clamp(1.0 - vC.g * 1.15, 0.0, 1.0)); f *= min(vA * 1.3, 1.0) * smoothstep(0.15, 0.4 + vZ.y, vZ.x) * clamp((texelFetch(uDist, ivec2(gl_FragCoord.xy), 0).r - vZ.x + 0.3 * vZ.y) / (0.45 * vZ.y + 0.02), 0.0, 1.0); if (f.a < 0.003) discard; gl_FragColor = f; return; }` : ''}
+          float d = length(gl_PointCoord - 0.5) * 2.0; float a = vA * smoothstep(1.0, 0.15, d); if (a < 0.003) discard; gl_FragColor = ${fire ? 'vec4(toScene(vC) * 1.6 * a, 0.0)' : 'vec4(pow(vC, vec3(2.2)) * 0.9, a)'}; }`,
     });
     this.points = new THREE.Points(g, this.material);
     this.points.frustumCulled = false;
     this.points.renderOrder = 5;
+    this.points.layers.set(LATE);
   }
 
   emit(o: EmitOpts): void {
@@ -163,8 +164,104 @@ export class Particles {
   }
 }
 
+/** Ce dont les effets ont besoin autour d'eux : carte graphique, ombre de la ville, vent, hauteur du sol. */
+export interface FxHost {
+  renderer: THREE.WebGLRenderer;
+  shade: Shade;
+  wind: THREE.Vector3;
+  heightAt(x: number, z: number): number;
+}
+
+/**
+ * Un champ de particules. En qualité haute, il vit entièrement sur la carte graphique, bien plus fourni (chaque naissance en donne plusieurs, plus
+ * fines) ; sinon il est calculé par le processeur, en moindre nombre. Ceux qui émettent n'ont pas à savoir lequel tourne.
+ */
+export class Field {
+  static gpu = false;
+  readonly group = new THREE.Group();
+  private readonly cpu: Particles;
+  private gpu: GpuParticles | null = null;
+  private was = false;
+
+  constructor(private readonly host: FxHost, private readonly kind: Kind, n: number, private readonly rows: number, private readonly boost: number) {
+    this.cpu = new Particles(n, kind === 'feu', kind === 'fumee');
+    this.group.add(this.cpu.points);
+  }
+
+  emit(o: EmitOpts): void {
+    if (!this.was) return this.cpu.emit(o);
+    const g = this.gpu!;
+    if (this.boost <= 1) return g.emit(o);
+    // plusieurs volutes plus petites et plus légères au lieu d'une grosse
+    const k = 1 / Math.cbrt(this.boost);
+    const n = Math.floor(this.boost) + (Math.random() < this.boost % 1 ? 1 : 0);
+    const v = 0.18 * Math.hypot(o.vx, o.vy, o.vz) + 0.25;
+    for (let i = 0; i < n; i++) {
+      const j = (): number => Math.random() - 0.5;
+      g.emit({ ...o, x: o.x + j() * o.s0, y: o.y + j() * o.s0 * 0.5, z: o.z + j() * o.s0, vx: o.vx + j() * v, vy: o.vy + j() * v, vz: o.vz + j() * v, s0: o.s0 * k, s1: o.s1 * (0.7 + 0.5 * Math.random()), a0: o.a0 * (0.42 + 0.58 / n), life: o.life * (0.8 + 0.5 * Math.random()) });
+    }
+  }
+
+  update(dt: number, scale: number, ground: number, camera: THREE.Camera): void {
+    const on = Field.gpu && GpuParticles.supported(this.host.renderer);
+    if (on && !this.gpu) {
+      this.gpu = new GpuParticles(this.host.renderer, this.rows, this.kind, puffTexture(), this.host.shade);
+      this.group.add(this.gpu.mesh);
+    }
+    if (on !== this.was) {
+      this.was = on;
+      this.cpu.clear();
+      this.gpu?.clear();
+      this.cpu.points.visible = !on;
+      if (!on && this.gpu) this.gpu.mesh.visible = false;
+    }
+    if (on) {
+      this.gpu!.wind.value.copy(this.host.wind);
+      this.gpu!.update(dt, ground, sunAt(camera, this.host.shade));
+      return;
+    }
+    this.cpu.material.uniforms.scale.value = scale;
+    this.cpu.material.uniforms.ground.value = ground;
+    this.cpu.update(dt);
+  }
+
+  clear(): void {
+    this.cpu.clear();
+    this.gpu?.clear();
+  }
+}
+const toSun = new THREE.Vector3();
+/** Direction du soleil dans le repère de la caméra (dernière colonne du repère du soleil). */
+const sunAt = (camera: THREE.Camera, s: Shade): THREE.Vector3 => {
+  const e = (s.uBasis.value as THREE.Matrix4).elements;
+  return toSun.set(e[2], e[6], e[10]).transformDirection(camera.matrixWorldInverse);
+};
+
 const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
+
+/** Boule de feu : sphère bosselée dont la densité faiblit vers le bord, creusée par un bruit qui monte ; elle vire à la suie en refroidissant. */
+const NOISE = /* glsl */ `
+float h1(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+float vn(vec3 p) { vec3 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(h1(i), h1(i + vec3(1,0,0)), f.x), mix(h1(i + vec3(0,1,0)), h1(i + vec3(1,1,0)), f.x), f.y), mix(mix(h1(i + vec3(0,0,1)), h1(i + vec3(1,0,1)), f.x), mix(h1(i + vec3(0,1,1)), h1(i + 1.0), f.x), f.y), f.z); }
+float fb(vec3 p) { return 0.5 * vn(p) + 0.27 * vn(p * 2.1 + 7.0) + 0.15 * vn(p * 4.3 + 3.0) + 0.08 * vn(p * 8.7); }`;
+const ballMaterial = (): THREE.ShaderMaterial =>
+  new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    premultipliedAlpha: true,
+    uniforms: { uT: { value: 0 }, uAge: { value: 0 }, uDist: VIEW.uDist },
+    vertexShader: `uniform float uT; varying vec3 vP, vN, vW; varying float vZ; ${NOISE}
+      void main() { vP = position; vec4 w = modelMatrix * vec4(position * (0.72 + 0.62 * fb(position * 1.6 + vec3(0.0, -uT * 0.8, 3.0))), 1.0); vW = w.xyz; vN = mat3(modelMatrix) * position; vec4 v = viewMatrix * w; vZ = -v.z; gl_Position = projectionMatrix * v; }`,
+    fragmentShader: `uniform float uT, uAge; uniform highp sampler2D uDist; varying vec3 vP, vN, vW; varying float vZ; ${NOISE} ${FLAME}
+      void main() {
+        float f = max(dot(normalize(vN), normalize(cameraPosition - vW)), 0.0), n = fb(vP * 2.7 + vec3(0.0, -uT * 1.5, 0.0)), body = clamp(1.25 * f * f + (n - 0.5) * 1.7 * smoothstep(0.0, 0.35, f), 0.0, 1.0);
+        vec4 c = flame(vec4(body, n * 1.15, 0.0, 0.0), uAge); c *= clamp((texelFetch(uDist, ivec2(gl_FragCoord.xy), 0).r - vZ + 0.6) / 1.4, 0.0, 1.0) * smoothstep(1.0, 0.7, uAge); if (c.a < 0.003) discard;
+        gl_FragColor = vec4(c.rgb, min(1.4 * c.a, 1.0));
+      }`,
+  });
 const MAX_PUDDLES = 160;
+const UP = new THREE.Vector3(0, 1, 0);
+const SLOPE = new THREE.Vector3();
 
 /**
  * Effets de la fuite et du feu : flaques sombres et brillantes, nappes en flammes, flammes et fumée (particules), gouttes,
@@ -176,15 +273,14 @@ export class FuelFx {
   shake = 0;
   /** Hauteur du sol sous la voiture. */
   ground = 0;
-  private readonly flames = new Particles(900, true);
-  private readonly smoke = new Particles(700, false, true);
-  private readonly drips = new Particles(500, false);
+  private readonly flames: Field;
+  private readonly smoke: Field;
+  private readonly drips: Field;
   private readonly puddles: THREE.InstancedMesh;
   private readonly streaks: THREE.InstancedMesh;
   private readonly burning: THREE.InstancedMesh;
   private readonly fireLight = new THREE.PointLight(0xff8a30, 0, 40, 1.6);
-  private readonly ball: THREE.Mesh;
-  private readonly core: THREE.Mesh;
+  private readonly ball: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private readonly ring: THREE.Mesh;
   private ballT = 99;
   private ballR = 4;
@@ -196,9 +292,14 @@ export class FuelFx {
   private emitAcc = 0;
   private smokeAcc = 0;
   private dripAcc = 0;
+  private burstAcc = 0;
+  private sootAcc = 0;
   private time = 0;
 
-  constructor(private readonly viewportHeight: () => number) {
+  constructor(private readonly viewportHeight: () => number, private readonly host: FxHost) {
+    this.flames = new Field(host, 'feu', 900, 48, 2.5);
+    this.smoke = new Field(host, 'fumee', 700, 64, 2.5);
+    this.drips = new Field(host, 'debris', 500, 16, 1);
     const disc = new THREE.CircleGeometry(1, 32);
     disc.rotateX(-Math.PI / 2);
     this.puddles = new THREE.InstancedMesh(
@@ -213,12 +314,14 @@ export class FuelFx {
       im.frustumCulled = false;
       im.renderOrder = 3;
     }
-    this.ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 3), new THREE.MeshBasicMaterial({ color: 0xff7a1a, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
-    this.core = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 2), new THREE.MeshBasicMaterial({ color: 0xffe9a0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 12), ballMaterial());
+    this.ball.frustumCulled = false;
+    this.ball.renderOrder = 4;
+    this.ball.layers.set(LATE);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
     this.ring.rotation.x = -Math.PI / 2;
-    for (const o of [this.ball, this.core, this.ring]) o.visible = false;
-    this.group.add(this.puddles, this.streaks, this.burning, this.flames.points, this.smoke.points, this.drips.points, this.fireLight, this.ball, this.core, this.ring);
+    for (const o of [this.ball, this.ring]) o.visible = false;
+    this.group.add(this.puddles, this.streaks, this.burning, this.flames.group, this.smoke.group, this.drips.group, this.fireLight, this.ball, this.ring);
   }
 
   onEvent(ev: FuelEvent): void {
@@ -226,14 +329,8 @@ export class FuelFx {
       this.ballT = 0;
       this.ballR = ev.fireballRadius;
       this.ballCenter.set(ev.center.x, Math.max(ev.center.y, this.ground + 0.4), ev.center.z);
-      for (const o of [this.ball, this.core, this.ring]) o.visible = true;
+      for (const o of [this.ball, this.ring]) o.visible = true;
       this.shake = Math.max(this.shake, 0.6);
-      for (let i = 0; i < 260; i++) {
-        const a = rnd(0, Math.PI * 2);
-        const e = rnd(-0.15, 1);
-        const sp = rnd(4, 16);
-        this.smoke.emit({ x: ev.center.x, y: this.ground + 0.5, z: ev.center.z, vx: Math.cos(a) * sp * 0.5, vy: rnd(3, 12) * (0.5 + e), vz: Math.sin(a) * sp * 0.5, life: rnd(3, 6), s0: 1.5, s1: rnd(5, 9), c0: [0.12, 0.1, 0.09], c1: [0.2, 0.2, 0.2], a0: 0.65, drag: 0.4 });
-      }
     }
   }
 
@@ -242,18 +339,30 @@ export class FuelFx {
     this.smoke.clear();
     this.drips.clear();
     this.ballT = 99;
-    for (const o of [this.ball, this.core, this.ring]) o.visible = false;
+    for (const o of [this.ball, this.ring]) o.visible = false;
     this.fireLight.intensity = 0;
     this.shake = 0;
   }
 
+  /** Altitude du sol : celle relevée sous la voiture tout près d'elle (pont, rampe), sinon celle du terrain. */
+  private level(x: number, z: number): number {
+    return Math.hypot(x - this.near.x, z - this.near.z) < 5 ? this.ground + (this.host.heightAt(x, z) - this.host.heightAt(this.near.x, this.near.z)) : this.host.heightAt(x, z);
+  }
+  /** Une flaque épouse la pente de la rue. */
+  private lay(x: number, z: number): THREE.Quaternion {
+    const h = this.host.heightAt;
+    return this.q.setFromUnitVectors(UP, SLOPE.set(h(x - 0.8, z) - h(x + 0.8, z), 1.6, h(x, z - 0.8) - h(x, z + 0.8)).normalize());
+  }
+  private readonly near = { x: 0, z: 0 };
+
   update(dt: number, v: Vehicle, camera: THREE.PerspectiveCamera): void {
     this.time += dt;
     const scale = this.viewportHeight() / (2 * Math.tan((camera.fov * Math.PI) / 360));
-    for (const sys of [this.flames, this.smoke, this.drips]) sys.material.uniforms.scale.value = scale;
     const f = v.fuel;
     const t = f.spec.tank;
     const chassisPos = v.body.translation();
+    this.near.x = chassisPos.x;
+    this.near.z = chassisPos.z;
     const q = v.body.rotation();
     const quat = { x: q.x, y: q.y, z: q.z, w: q.w };
 
@@ -265,13 +374,13 @@ export class FuelFx {
       const r = Math.max(p.radius, 0.14); // taille minimale à l'écran (une fuite fine reste visible)
       this.s.set(r, 1, r);
       if (p.burning) {
-        this.p.set(p.x, 0.014, p.z);
-        this.m.compose(this.p, this.q.identity(), this.s.setScalar(r * (0.95 + 0.08 * Math.sin(this.time * 17 + p.x * 3))));
+        this.p.set(p.x, this.level(p.x, p.z) + 0.014, p.z);
+        this.m.compose(this.p, this.lay(p.x, p.z), this.s.setScalar(r * (0.95 + 0.08 * Math.sin(this.time * 17 + p.x * 3))));
         this.burning.setMatrixAt(nBurn++, this.m);
       }
-      this.p.set(p.x, 0.008 + nPud * 0.00003, p.z);
+      this.p.set(p.x, this.level(p.x, p.z) + 0.008 + nPud * 0.00003, p.z);
       this.s.set(r, 1, r);
-      this.m.compose(this.p, this.q.identity(), this.s);
+      this.m.compose(this.p, this.lay(p.x, p.z), this.s);
       this.puddles.setMatrixAt(nPud++, this.m);
     }
     // traînée : deux flaques successives proches sont reliées par une trace étirée le long de la route
@@ -304,12 +413,12 @@ export class FuelFx {
         const a = rnd(0, Math.PI * 2);
         const rr = Math.sqrt(Math.random()) * p.radius;
         const h = rnd(0.7, 1.2) * (0.6 + Math.min(p.radius, 1.5));
-        this.flames.emit({ x: p.x + Math.cos(a) * rr, y: 0.05, z: p.z + Math.sin(a) * rr, vx: rnd(-0.3, 0.3), vy: rnd(1.5, 3.5) * h, vz: rnd(-0.3, 0.3), life: rnd(0.45, 0.9), s0: rnd(0.35, 0.6) * h, s1: rnd(0.1, 0.25), c0: [1, 0.85, 0.4], c1: [0.85, 0.15, 0.02], a0: 0.85, drag: 0.8 });
+        this.flames.emit({ x: p.x + Math.cos(a) * rr, y: this.level(p.x, p.z) + 0.05, z: p.z + Math.sin(a) * rr, vx: rnd(-0.3, 0.3), vy: rnd(1.5, 3.5) * h, vz: rnd(-0.3, 0.3), life: rnd(0.45, 0.9), s0: rnd(0.4, 0.65) * h, s1: rnd(0.35, 0.6) * h, c0: [1, 0.85, 0.4], c1: [0.85, 0.15, 0.02], a0: 0.9, drag: 2.2, gravity: -8 });
       }
       this.smokeAcc += Math.min(area * 12, 25) * dt;
       while (this.smokeAcc >= 1) {
         this.smokeAcc -= 1;
-        this.smoke.emit({ x: p.x + rnd(-1, 1) * p.radius * 0.7, y: 0.6, z: p.z + rnd(-1, 1) * p.radius * 0.7, vx: rnd(-0.4, 0.4) + 0.8, vy: rnd(1.8, 3.2), vz: rnd(-0.4, 0.4), life: rnd(2.5, 4.5), s0: 0.6, s1: rnd(2.5, 4.5), c0: [0.1, 0.09, 0.08], c1: [0.28, 0.28, 0.28], a0: 0.4, drag: 0.35 });
+        this.smoke.emit({ x: p.x + rnd(-1, 1) * p.radius * 0.7, y: this.level(p.x, p.z) + 0.6, z: p.z + rnd(-1, 1) * p.radius * 0.7, vx: rnd(-0.4, 0.4) + 0.8, vy: rnd(1.8, 3.2), vz: rnd(-0.4, 0.4), life: rnd(2.5, 4.5), s0: 0.6, s1: rnd(2.5, 4.5), c0: [0.1, 0.09, 0.08], c1: [0.28, 0.28, 0.28], a0: 0.4, drag: 0.35 });
       }
     }
 
@@ -322,7 +431,7 @@ export class FuelFx {
       this.emitAcc += n;
       while (this.emitAcc >= 1) {
         this.emitAcc -= 1;
-        this.flames.emit({ x: w.x + rnd(-0.45, 0.45), y: w.y + rnd(-0.1, 0.2), z: w.z + rnd(-0.45, 0.45), vx: vel.x * 0.85 + rnd(-0.5, 0.5), vy: rnd(2.5, 5) * (0.5 + f.carFire), vz: vel.z * 0.85 + rnd(-0.5, 0.5), life: rnd(0.5, 1.0), s0: rnd(0.5, 0.9), s1: rnd(0.1, 0.3), c0: [1, 0.9, 0.5], c1: [0.9, 0.2, 0.03], a0: 0.9, drag: 0.7 });
+        this.flames.emit({ x: w.x + rnd(-0.45, 0.45), y: w.y + rnd(-0.1, 0.2), z: w.z + rnd(-0.45, 0.45), vx: vel.x * 0.85 + rnd(-0.5, 0.5), vy: rnd(1.5, 3.5) * (0.5 + f.carFire), vz: vel.z * 0.85 + rnd(-0.5, 0.5), life: rnd(0.45, 0.95), s0: rnd(0.6, 1.1), s1: rnd(0.6, 1.1), c0: [1, 0.9, 0.5], c1: [0.9, 0.2, 0.03], a0: 0.95, drag: 2.2, gravity: -10 });
         if (Math.random() < 0.35)
           this.smoke.emit({ x: w.x, y: w.y + 0.3, z: w.z, vx: vel.x * 0.8 + rnd(-0.5, 0.5), vy: rnd(2, 4), vz: vel.z * 0.8 + rnd(-0.5, 0.5), life: rnd(2.5, 4.5), s0: 0.8, s1: rnd(3, 5.5), c0: [0.08, 0.07, 0.06], c1: [0.3, 0.3, 0.3], a0: 0.5, drag: 0.35 });
       }
@@ -339,7 +448,7 @@ export class FuelFx {
           const vel = v.ch.vel;
           this.drips.emit({ x: chassisPos.x + hw.x + rnd(-0.015, 0.015), y: chassisPos.y + hw.y, z: chassisPos.z + hw.z + rnd(-0.015, 0.015), vx: vel.x * 0.75 + rnd(-0.25, 0.25), vy: rnd(-0.9, -0.2), vz: vel.z * 0.75 + rnd(-0.25, 0.25), life: rnd(0.3, 0.55), s0: 0.085, s1: 0.06, c0: [1.0, 0.72, 0.12], c1: [0.75, 0.48, 0.08], a0: 0.95, gravity: 9.81, drag: 0.8 });
           if (Math.random() < 0.25) // éclaboussures au sol
-            this.drips.emit({ x: chassisPos.x + hw.x + rnd(-0.1, 0.1), y: 0.02, z: chassisPos.z + hw.z + rnd(-0.1, 0.1), vx: rnd(-0.8, 0.8), vy: rnd(0.4, 1.2), vz: rnd(-0.8, 0.8), life: 0.3, s0: 0.05, s1: 0.02, c0: [1.0, 0.75, 0.2], c1: [0.7, 0.45, 0.1], a0: 0.8, gravity: 9.81, drag: 0.5 });
+            this.drips.emit({ x: chassisPos.x + hw.x + rnd(-0.1, 0.1), y: this.ground + 0.02, z: chassisPos.z + hw.z + rnd(-0.1, 0.1), vx: rnd(-0.8, 0.8), vy: rnd(0.4, 1.2), vz: rnd(-0.8, 0.8), life: 0.3, s0: 0.05, s1: 0.02, c0: [1.0, 0.75, 0.2], c1: [0.7, 0.45, 0.1], a0: 0.8, gravity: 9.81, drag: 0.5 });
         }
       }
     } else this.dripAcc = 0;
@@ -350,27 +459,35 @@ export class FuelFx {
       this.ballT += dt;
       const tt = this.ballT;
       const r = this.ballR * (1 - Math.exp(-tt * 7));
-      const fade = clamp(1 - tt / 1.1, 0, 1);
-      this.ball.position.copy(this.ballCenter).add(new THREE.Vector3(0, r * 0.35, 0));
+      this.ball.position.copy(this.ballCenter);
+      this.ball.position.y += r * (0.3 + 0.35 * tt); // plus légère que l'air, elle monte
       this.ball.scale.setScalar(Math.max(r, 0.01));
-      (this.ball.material as THREE.MeshBasicMaterial).opacity = 0.85 * fade;
-      this.core.position.copy(this.ball.position);
-      this.core.scale.setScalar(Math.max(r * 0.62, 0.01));
-      (this.core.material as THREE.MeshBasicMaterial).opacity = 0.95 * clamp(1 - tt / 0.55, 0, 1);
-      this.ring.position.set(this.ballCenter.x, 0.05, this.ballCenter.z);
+      this.ball.material.uniforms.uT.value = tt + this.ballR * 7;
+      this.ball.material.uniforms.uAge.value = clamp((tt - 0.12) / 1.05, 0, 1);
+      this.ring.position.set(this.ballCenter.x, this.ground + 0.05, this.ballCenter.z);
       this.ring.scale.setScalar(Math.max(this.ballR * 6 * (1 - Math.exp(-tt * 3)), 0.01));
       (this.ring.material as THREE.MeshBasicMaterial).opacity = 0.5 * clamp(1 - tt / 0.9, 0, 1);
       light = 600 * Math.exp(-tt * 3.2);
       this.fireLight.position.copy(this.ball.position);
       this.fireLight.distance = 70;
       // flammes de l'éclatement
-      for (let i = 0; i < 40; i++) {
+      this.burstAcc += 1300 * dt * clamp(1.3 - tt, 0, 1);
+      while (this.burstAcc >= 1) {
+        this.burstAcc -= 1;
         const a = rnd(0, Math.PI * 2);
-        const rr = rnd(0, r * 0.8);
-        this.flames.emit({ x: this.ballCenter.x + Math.cos(a) * rr, y: rnd(0.3, r * 0.9), z: this.ballCenter.z + Math.sin(a) * rr, vx: Math.cos(a) * rnd(0, 3), vy: rnd(1, 6), vz: Math.sin(a) * rnd(0, 3), life: rnd(0.6, 1.4), s0: rnd(1.2, 2.6), s1: 0.3, c0: [1, 0.8, 0.35], c1: [0.8, 0.12, 0.02], a0: 0.7, drag: 0.5 });
+        const rr = r * Math.sqrt(Math.random());
+        this.flames.emit({ x: this.ballCenter.x + Math.cos(a) * rr, y: this.ground + rnd(0.2, r * 0.9), z: this.ballCenter.z + Math.sin(a) * rr, vx: Math.cos(a) * rnd(0, 4), vy: rnd(1.5, 7), vz: Math.sin(a) * rnd(0, 4), life: rnd(0.5, 1.3), s0: rnd(1.0, 2.2), s1: rnd(1.4, 2.8), c0: [1, 0.85, 0.35], c1: [0.8, 0.12, 0.02], a0: 0.7, drag: 0.9 });
+      }
+      // la suie naît dans la boule qui refroidit, puis monte en colonne avec l'air chaud
+      if (tt > 0.22) this.sootAcc += 120 * dt;
+      while (this.sootAcc >= 1) {
+        this.sootAcc -= 1;
+        const a = rnd(0, Math.PI * 2);
+        const rr = 0.75 * r * Math.sqrt(Math.random());
+        this.smoke.emit({ x: this.ballCenter.x + Math.cos(a) * rr, y: this.ground + rnd(0.5, r * 1.25), z: this.ballCenter.z + Math.sin(a) * rr, vx: Math.cos(a) * rnd(0, 1.8), vy: rnd(2.5, 7.5), vz: Math.sin(a) * rnd(0, 1.8), life: rnd(3, 6.5), s0: rnd(1.3, 2.2), s1: rnd(4, 7), c0: [0.15, 0.125, 0.11], c1: [0.36, 0.35, 0.35], a0: 0.42, drag: 0.6, gravity: -0.5 });
       }
     } else if (this.ball.visible) {
-      for (const o of [this.ball, this.core, this.ring]) o.visible = false;
+      for (const o of [this.ball, this.ring]) o.visible = false;
     }
     // vacillement du feu sur la voiture et les flaques
     const burningNear = f.puddles.some((p) => p.burning);
@@ -384,8 +501,6 @@ export class FuelFx {
     this.fireLight.intensity = light;
 
     this.shake = Math.max(0, this.shake - dt * 0.9);
-    this.flames.update(dt);
-    this.smoke.update(dt);
-    this.drips.update(dt);
+    for (const s of [this.flames, this.smoke, this.drips]) s.update(dt, scale, this.ground, camera);
   }
 }

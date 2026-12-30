@@ -6,8 +6,9 @@ export class DriveBar {
   private readonly el = document.createElement('nav');
   private readonly list: { el: HTMLButtonElement; on: () => boolean }[] = [];
   private acc = 1;
+  private readonly sky: { el: HTMLButtonElement; name: () => string };
 
-  constructor(v: Vehicle, a: PanelActions, canvas: HTMLCanvasElement) {
+  constructor(v: Vehicle, a: PanelActions & { weather: () => void; weatherName: () => string }, canvas: HTMLCanvasElement) {
     this.el.id = 'drivebar';
     this.el.setAttribute('aria-label', 'Commandes de la voiture');
     const mk = (text: string, act: () => void, on: (() => boolean) | null = null): void => {
@@ -27,6 +28,8 @@ export class DriveBar {
     mk('◀ Clignotant', () => ([h.leftOn, h.rightOn] = [!h.leftOn, false]), () => h.leftOn && h.relay);
     mk('Clignotant ▶', () => ([h.rightOn, h.leftOn] = [!h.rightOn, false]), () => h.rightOn && h.relay);
     mk('Nuit', a.night, a.isNight);
+    mk('Temps', a.weather, () => a.weatherName() !== 'clair');
+    this.sky = { el: this.list[this.list.length - 1].el, name: a.weatherName };
     mk('Portières', () => {
       const [l, r] = [v.panel('porteG'), v.panel('porteD')];
       const open = l.isOpen || r.isOpen;
@@ -48,5 +51,7 @@ export class DriveBar {
     if (this.acc < 0.08) return;
     this.acc = 0;
     for (const b of this.list) b.el.setAttribute('aria-pressed', String(b.on()));
+    const t = `Temps : ${this.sky.name()}`;
+    if (this.sky.el.textContent !== t) this.sky.el.textContent = t;
   }
 }

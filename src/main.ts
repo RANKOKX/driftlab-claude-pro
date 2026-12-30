@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { Sound } from './audio/sound';
 import { City } from './city/city';
+import { Sea } from './city/sea';
+import { seaHeight } from './city/waves';
 import type { Place } from './city/layout';
 import { groundHeight, SEA_Y } from './city/layout';
 import { CityMap } from './city/map';
@@ -10,11 +12,20 @@ import { CarView, type BodyMode } from './render/carView';
 import { CameraRig } from './render/cameras';
 import { createMaterials } from './render/materials';
 import { exportAdjustments, loadCarModel, type FitTarget } from './render/carModel';
-import { CRASH_SITE, GameScene, SUN_DIR } from './render/scene';
+import { CRASH_SITE, GameScene } from './render/scene';
+import { keepScreenColors } from './render/hdr';
+import { Pipeline } from './render/pipeline';
+import { Planar } from './render/planar';
+import { Rain } from './render/rain';
+import { Skies } from './render/skies';
+import type { WeatherName } from './render/weather';
+import { Surround } from './render/surround';
+import { Windshield } from './render/windshield';
 import { Shards } from './render/shards';
 import { ContactShadow } from './render/contactShadow';
 import { DriveFx } from './render/driveFx';
-import { FuelFx } from './render/fuelFx';
+import { Field, FuelFx } from './render/fuelFx';
+import { LAST } from './render/gpuParticles';
 import { SkidMarks } from './render/skidMarks';
 import { ARROWS, SYSTEMS, type System } from './render/focus';
 import { LivePip } from './render/livePip';
@@ -30,6 +41,8 @@ import { SettingsMenu, loadSettings, type Settings } from './ui/settings';
 import { RATES, SHOTS, TechUi } from './ui/techUi';
 import { sportCoupe } from './vehicles/sportCoupe';
 
+const SKIES: WeatherName[] = ['clair', 'nuageux', 'brume', 'pluie', 'orage'];
+
 const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
 
 async function boot(): Promise<void> {
@@ -40,8 +53,15 @@ async function boot(): Promise<void> {
     const gs = new GameScene(canvas);
     loadMsg.textContent = 'Construction de la ville…';
     await nextFrame();
-    const city = new City(physics, gs.renderer, SUN_DIR);
+    const city = new City(physics, gs.renderer, gs.sunDir);
     gs.scene.add(city.group);
+    const pipe = new Pipeline(gs.renderer);
+    const skies = (gs.skies = new Skies(gs, city.shadow, pipe));
+    const rain = new Rain(city.shadow, skies.air);
+    gs.scene.add(rain.group);
+    const planar = new Planar(pipe);
+    const sea = new Sea(gs.renderer, skies.air, skies.atmosphere, skies.clouds, city.uniforms.uDim);
+    gs.scene.add(sea.mesh, sea.plain);
     gs.addProps(physics);
     const vehicle = new Vehicle(sportCoupe, physics);
     loadMsg.textContent = 'Génération des pneus, jantes, freins, suspensions, moteur et carrosserie…';
@@ -51,9 +71,10 @@ async function boot(): Promise<void> {
     gs.scene.add(view.root, view.looseWheels);
     const contact = new ContactShadow();
     gs.scene.add(contact.group);
-    const fx = new FuelFx(() => gs.renderer.domElement.height);
+    const host = { renderer: gs.renderer, shade: city.shadow.uniforms, wind: skies.wind, heightAt: (x: number, z: number) => physics.terrain.height(x, z) };
+    const fx = new FuelFx(() => gs.renderer.domElement.height, host);
     gs.scene.add(fx.group);
-    const driveFx = new DriveFx(() => gs.renderer.domElement.height);
+    const driveFx = new DriveFx(() => gs.renderer.domElement.height, host);
     gs.scene.add(driveFx.group);
     const shards = new Shards();
     gs.scene.add(shards.mesh);
@@ -87,11 +108,22 @@ async function boot(): Promise<void> {
       console.warn('[modèle 3D] échec du chargement, carrosserie procédurale conservée :', err);
     }
 
+    const panes = view.glazing;
+    const windshield = panes ? new Windshield(panes.windshield, panes.windows, panes.wipers, view.root, view.see, skies.air, mats.rubber, (m) => view.adopt(m, ['electricite', 'carrosserie'])) : null;
+
     const controls = new Controls();
     const rig = new CameraRig(gs.camera, canvas, controls);
-    rig.floor = groundHeight;
+    // la caméra reste au-dessus du sol, et de l'eau
+    rig.floor = (x, z) => (x < -575 ? Math.max(groundHeight(x, z), seaHeight(x, z, sea.t.value, sea.state.value) + 0.35) : groundHeight(x, z));
     rig.room = (from, dir, max) => physics.clearance(from, dir, max);
-    const pip = new LivePip(gs.renderer, gs.scene, view);
+    const pip = new LivePip(pipe, gs.renderer, gs.scene, view);
+    let drowned = false;
+    vehicle.sea = (x, z) => (x < -575 ? seaHeight(x, z, sea.t.value, sea.state.value) : -99);
+    /** 1 à ciel ouvert, 0 si la voiture est sous un pont ou un toit. */
+    let roof = 1;
+    let roofAt = 0;
+    const surround = new Surround(gs.renderer, view.root);
+    surround.collect();
     let rateIdx = 0;
     let tech: System | null = null;
     canvas.focus();
@@ -104,6 +136,11 @@ async function boot(): Promise<void> {
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const eye = new THREE.Vector3();
+    const side = new THREE.Vector3();
+    const shore = new THREE.Vector3(0, SEA_Y, 0);
+    const up = new THREE.Vector3(0, 1, 0);
+    /** Plan de la route sous la voiture, pour la réflexion. */
+    const flat = { p: new THREE.Vector3(), n: new THREE.Vector3(0, 1, 0) };
     const readBody = (p: THREE.Vector3, q: THREE.Quaternion): void => {
       const t = vehicle.body.translation();
       const r = vehicle.body.rotation();
@@ -156,10 +193,12 @@ async function boot(): Promise<void> {
       rateIdx = (rateIdx + 1) % RATES.length;
       ui3d.setRate(rateIdx);
     };
+    let day: Settings['hour'] = 'jour';
     const night = (): void => {
-      gs.setNight(!gs.night);
-      city.setNight(gs.night);
+      if (!gs.night) day = settings.hour;
+      menu.set('hour', gs.night ? (day === 'nuit' ? 'jour' : day) : 'nuit');
     };
+    const nextWeather = (): void => menu.set('weather', SKIES[(SKIES.indexOf(skies.weather.name) + 1) % SKIES.length]);
     /** Essai de choc : la voiture est tractée comme au laboratoire puis lâchée ; ralenti automatique au contact. */
     let trial: { t: number; hit: boolean } | null = null;
     const crash = (kind: 'wall' | 'pole' | 'parking'): void => {
@@ -192,7 +231,7 @@ async function boot(): Promise<void> {
       prevQ.copy(curQ);
     };
     const ui3d = new TechUi(view.mech, { menu: () => menu.toggle(), setTech, cycleRate, ignition: () => controls.tap('i'), zoom: (s) => rig.technical(s), night, isNight: () => gs.night, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle() }, canvas);
-    const bar = new DriveBar(vehicle, { night, isNight: () => gs.night, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle() }, canvas);
+    const bar = new DriveBar(vehicle, { night, isNight: () => gs.night, weather: nextWeather, weatherName: () => skies.weather.name, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle() }, canvas);
     const audit = new AuditPanel(sportCoupe, canvas);
     /** Pose la voiture quelque part : tout ce qui traînait de l'endroit précédent disparaît. */
     const travel = (p: Place, clean = true): void => {
@@ -228,26 +267,61 @@ async function boot(): Promise<void> {
     const sound = new Sound();
     const applySettings = (s: Settings): void => {
       if (s.quality !== 'auto') auto.reset();
+      const d = auto.drop;
       gs.setSharpness(s.sharpness * auto.scale);
-      gs.setShadows(s.shadows);
-      city.shadow.quality(s.shadows);
-      const lod = Math.max(0, s.details - auto.drop);
+      const shadows = d > 2 ? (Math.min(s.shadows, 1) as Settings['shadows']) : s.shadows;
+      gs.setShadows(shadows);
+      city.shadow.quality(shadows);
+      const lod = Math.max(0, s.details - Math.max(0, d - 2));
       city.scale = clamp(s.distance / 1400, 0.35, 2) * [0.45, 0.75, 1][lod];
       city.interiors = lod > 0;
       city.life.wanted = [0, 14, 34, 58][s.traffic];
-      gs.haze(s.distance * (auto.drop ? 0.7 : 1));
+      // chaîne d'image : écran très fin, deux mesures par pixel suffisent
+      pipe.options = { ao: d > 3 ? 0 : d > 0 && s.ao > 1 ? 1 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 1 ? (gs.renderer.getPixelRatio() > 1.4 ? 2 : 4) : 0, fxaa: s.edges > 0 };
+      skies.air.steps = d > 1 ? 0 : [0, 16, 28][s.volumes];
+      skies.clouds.quality([512, 768, 1024][s.volumes], [40, 52, 76][s.volumes], [64, 64, 100][s.volumes]);
+      skies.haze(s.distance * (d > 2 ? 0.7 : 1));
+      surround.enabled = s.reflections > 0 && d < 4;
+      planarOn = s.reflections > 1 && d < 2;
+      planar.every = d ? 2 : 1;
+      planar.scale = s.volumes > 1 && !d ? 0.75 : 0.5;
+      sea.fine = d < 4;
+      rain.amount = [0.3, 0.6, 1][lod];
+      Field.gpu = s.gpuParticles && d < 2;
+      weather(s);
       mood();
       driveFx.density = s.smoke;
       driveFx.sparksOn = s.sparks;
-      view.mirrors.enabled = s.mirrors && auto.drop < 2;
-      view.mirrors.every = auto.drop ? 3 : 2;
+      view.mirrors.enabled = s.mirrors && d < 4;
+      view.mirrors.every = d ? 3 : 2;
       view.slowParts = s.slowParts;
       ARROWS.on = s.arrows;
       controls.steerSpeed = s.steerSpeed;
       document.body.classList.toggle('nolabels', !s.labels);
-      menu.setAuto(s.quality === 'auto' ? 'Si l’image ralentit, le jeu allège d’abord la ville, puis la netteté ; jamais la voiture.' : '');
+      menu.setAuto(s.quality === 'auto' ? 'Si l’image ralentit, le jeu allège d’abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.' : '');
+    };
+    let planarOn = true;
+    /** Temps affiché, et secondes avant le suivant quand il est changeant. */
+    let sky = '';
+    let spell = 0;
+    const weather = (s: Settings, next?: WeatherName): void => {
+      const name = next ?? (s.weather === 'variable' ? skies.weather.name : s.weather);
+      const key = `${name} ${s.hour}`;
+      if (key === sky) return;
+      const first = sky === '';
+      sky = key;
+      const night = s.hour === 'nuit';
+      if (night !== gs.night) {
+        gs.setNight(night);
+        city.setNight(night);
+      }
+      skies.set(name, s.hour === 'nuit' ? skies.hour : s.hour, first);
     };
     const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }]);
+    city.shadow.patch(view.root, 1);
+    city.shadow.patch(city.life.group, 0.5);
+    city.shadow.patch(gs.scene);
+    keepScreenColors(gs.scene);
     applySettings(settings);
     setTech('ensemble'); // on arrive sur la mécanique : « Conduire » (Entrée) pour prendre le volant
 
@@ -345,9 +419,9 @@ async function boot(): Promise<void> {
       fx.ground = shards.ground = floor;
       contact.update(vehicle, pos, quat, floor);
       // tombée à l'eau ou sortie du monde
-      if (pos.y < SEA_Y - 1.1 && pos.x < -575 && vehicle.engine.running) {
-        vehicle.engine.ignition = false;
-        hud.notify('À l’eau : le moteur est noyé. R pour revenir sur la route.', 6000);
+      if (vehicle.flotation.drowned !== drowned) {
+        drowned = vehicle.flotation.drowned;
+        if (drowned) hud.notify('À l’eau : le moteur est noyé. La voiture flotte tant qu’elle ne se remplit pas. R pour revenir sur la route.', 7000);
       }
       if (pos.y < -40 || Math.abs(pos.x) > 4800 || Math.abs(pos.z) > 4800) travel(home);
       gs.syncProps();
@@ -362,6 +436,7 @@ async function boot(): Promise<void> {
         bangs[i] = t.bang;
         t.bang = 0;
       });
+      driveFx.traffic(simDt, city.life.traffic.cars, physics.wet, gs.camera.position);
       driveFx.update(simDt, vehicle, gs.camera, bangs);
       skids.update(simDt, vehicle);
       shards.update(simDt, vehicle);
@@ -385,15 +460,57 @@ async function boot(): Promise<void> {
         cityEar.inside = ear.inside;
         const m = city.mood(cityEar.pos.x, cityEar.pos.z);
         sound.city.update(city.life.traffic.cars, cityEar, pos, m.town, m.shore, settings.citySound, rate);
+        const w = skies.weather;
+        const wash = vehicle.corners.reduce((a, c, i) => a + (c.inContact ? vehicle.tires[i].film : 0), 0) / 4;
+        sound.city.weather(paused ? 0 : w.now.rain, w.now.wind, roof, paused ? 0 : wash * Math.min(1, Math.abs(vehicle.speed) / 26) ** 1.3, Math.abs(vehicle.speed), ear.inside, settings.citySound);
+        while (w.thunder.length && w.thunder[0].in <= 0) sound.city.thunder(w.thunder.shift()!.power, ear.inside, settings.citySound);
       }
-      view.mirrors.render(gs.renderer, gs.scene, rig.mode === 1 && !tech);
-      gs.renderer.render(gs.scene, gs.camera);
+      view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech);
+      gs.camera.updateMatrixWorld();
+      if (settings.weather === 'variable' && (spell -= simDt) < 0) {
+        // un temps en appelle un autre, sans sauter du grand soleil à l'orage
+        const after: Record<WeatherName, WeatherName[]> = { clair: ['nuageux', 'nuageux', 'brume'], nuageux: ['clair', 'pluie', 'pluie'], brume: ['clair', 'nuageux'], pluie: ['orage', 'nuageux', 'brume'], orage: ['pluie', 'nuageux'] };
+        const list = after[skies.weather.name];
+        if (spell > -1e6) weather(settings, list[Math.floor(Math.random() * list.length)]);
+        spell = 90 + Math.random() * 110;
+      }
+      skies.update(simDt, gs.camera);
+      physics.wet = skies.weather.wet;
+      if ((roofAt -= dt) < 0) {
+        roofAt = 0.3;
+        roof = physics.clearance(eye.set(pos.x, pos.y + 1, pos.z), up, 30) > 29 ? 1 : 0;
+      }
+      gs.lightAir(skies.air.beams, skies.air.lamp.value);
+      rain.update(simDt, gs.renderer, skies.weather.now.rain, skies.weather.wet, skies.wind, gs.camera, pos, view.root);
+      if (tech && settings.studio) rain.group.visible = false; // en atelier, la pluie ne cache pas les pièces
+      surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity);
+      // capteur de pluie : petite ou grande vitesse d'essuyage
+      const falling = skies.weather.now.rain * roof;
+      vehicle.wipers = falling > 0.75 ? 2 : falling > 0.05 ? 1 : 0;
+      windshield?.update(simDt, vehicle.harness, skies.weather.now.rain, roof, vehicle.speed, !tech && bodyMode === 0 && view.see.value < 0.02 && vehicle.windshieldOk, bodyMode === 0);
+      // route détrempée : la scène s'y reflète, dans le plan des quatre roues
+      const [fl, fr, rl, rr] = vehicle.corners;
+      if (vehicle.corners.every((c) => c.inContact)) {
+        side.copy(fr.contact).sub(rl.contact).cross(eye.copy(fl.contact).sub(rr.contact)).normalize();
+        if (side.y < 0) side.negate();
+        flat.n.lerp(side, 0.25).normalize();
+        flat.p.copy(fl.contact).add(fr.contact).add(rl.contact).add(rr.contact).multiplyScalar(0.25);
+      }
+      sea.update(simDt, gs.camera, skies.weather.now.wind);
+      if (gs.camera.position.x < -470 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, shore, up, []);
+      else if (skies.weather.wet > 0.12 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, flat.p, flat.n, bodyMode === 0 && view.see.value < 0.02 ? [view.mechGroup] : []);
+      else planar.off();
+      pipe.toWorld.value.copy(gs.camera.matrixWorld);
+      pipe.render(gs.scene, gs.camera);
+      // vue de cette image, pour que les particules sachent à la suivante ce qu'elles touchent
+      LAST.uV.value.copy(gs.camera.matrixWorldInverse);
+      LAST.uInvV.value.copy(gs.camera.matrixWorld);
+      LAST.uVP.value.multiplyMatrices(gs.camera.projectionMatrix, gs.camera.matrixWorldInverse);
       ui3d.update(dt, vehicle, gs.camera, view.root);
       pip.render(ui3d.pip);
       requestAnimationFrame(frame);
     };
     vehicle.onSnap = (p) => city.life.snap(p, vehicle);
-    city.shadow.patch(gs.scene);
     gs.scene.onBeforeRender = (_r, _s, camera) => city.shadow.bind(camera);
     (window as unknown as Record<string, unknown>).driftlab = {
       THREE,
@@ -404,12 +521,18 @@ async function boot(): Promise<void> {
       setTech,
       skids,
       gs,
+      skies,
+      sea,
+      surround,
+      planar,
+      pipe,
       city,
       crash,
       setRate: (i: number) => (rateIdx = i),
       travel,
       maps,
       driveFx,
+      fx,
       settings,
       menu,
       audit,
@@ -418,8 +541,14 @@ async function boot(): Promise<void> {
       /** Après avoir déplacé model.pivot à la main (ex. driftlab.model.pivot.position.x += 0.02), affiche les valeurs à reporter dans manifest.json. */
       adjustments: () => (modelRes ? exportAdjustments(modelRes) : null),
     };
-    document.getElementById('loading')!.classList.add('done');
-    requestAnimationFrame(frame);
+    loadMsg.textContent = 'Préparation des matières et des lumières…';
+    await nextFrame();
+    await pipe.warm(gs.scene, gs.camera, (n, of) => (loadMsg.textContent = `Préparation des matières et des lumières… ${Math.round((100 * n) / Math.max(of, 1))} %`));
+    last = performance.now();
+    requestAnimationFrame((now) => {
+      frame(now);
+      document.getElementById('loading')!.classList.add('done');
+    });
   } catch (err) {
     console.error(err);
     loadMsg.textContent = `Erreur au démarrage : ${err instanceof Error ? err.message : String(err)}`;

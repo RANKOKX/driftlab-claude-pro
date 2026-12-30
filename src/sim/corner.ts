@@ -3,7 +3,7 @@ import type { AxleSpec, SusHardpoints } from '../vehicles/types';
 import { GRAVITY, TAU, clamp, wrap } from './math';
 import { SuspensionGeometry, makePose } from './suspensionGeometry';
 import { pneumaticTrail } from './steering';
-import { SURFACES, type Surface } from './surfaces';
+import { SURFACES, wetGrip, type Surface } from './surfaces';
 import { relaxationFactor, tireForces } from './tire';
 import type { TireState } from './tireState';
 
@@ -21,6 +21,8 @@ export interface RayHit {
   distance: number;
   normal: Vector3;
   surface?: Surface;
+  /** Hauteur d'eau (mm). */
+  water?: number;
 }
 export type RayCaster = (origin: Vector3, dir: Vector3, maxLen: number) => RayHit | null;
 
@@ -72,6 +74,7 @@ const keep = (h: RayHit): void => {
   kept.distance = h.distance;
   kept.normal.copy(h.normal);
   kept.surface = h.surface;
+  kept.water = h.water;
 };
 /** Rayons supplémentaires de part et d'autre du moyeu, en fraction du rayon. */
 const ENVELOPE = [0.4, -0.4, 0.7, -0.7, 0.88, -0.88];
@@ -115,6 +118,9 @@ export class Corner {
   /** Effort porté directement par la jante (N) : au-delà de 30 kN elle pince la carcasse. */
   rimForce = 0;
   surface: Surface = 'asphalte';
+  /** Eau sous le pneu (mm), et part de la charge qu'elle porte : proche de 1, la roue flotte (aquaplanage). */
+  water = 0;
+  float = 0;
   private wasIn = false;
   /** Facteur d'adhérence (pneu brûlé < 1). */
   gripScale = 1;
@@ -294,7 +300,10 @@ export class Corner {
         const a = relaxationFactor(Math.max(Math.hypot(vx, vy), Math.abs(rw)), dt, t.relaxLength);
         this.kf += a * (kappaSS - this.kf);
         this.sf += a * (slipSS - this.sf);
-        const F = tireForces(t, fn, this.kf, this.sf, surface * this.gripScale * s.mu, air ? air.softness : 1);
+        this.water = hit.water ?? 0;
+        const wet = wetGrip(this.surface, this.water, Math.abs(vx), air ? air.pressureBar : 2.4, air ? air.treadMm : 7);
+        this.float = wet.lift;
+        const F = tireForces(t, fn, this.kf, this.sf, surface * this.gripScale * s.mu * wet.mu, air ? air.softness : 1);
         fx = F.fx;
         fy = F.fy;
         this.sigma = F.sigma;
@@ -309,6 +318,8 @@ export class Corner {
         this.kingpin = fy * (trail + this.casterTan * this.reff) + this.side * this.scrubRadius * fx;
         this.scrub = (s.mu * fn * Math.hypot(this.patch, 0.5 * t.width) * 0.55) / (1 + (Math.max(Math.abs(vx), Math.abs(rw)) / 0.8) ** 2);
         ftire.addScaledVector(nrm, fn).addScaledVector(df, fx).addScaledVector(dl, fy);
+        // l'eau chassée devant le pneu le freine : ρ·½v²·largeur·hauteur
+        if (this.water > 0) ftire.addScaledVector(df, -0.5 * vx * Math.abs(vx) * t.width * this.water);
       }
     }
     this.wasIn = this.inContact;

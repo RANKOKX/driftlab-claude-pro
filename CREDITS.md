@@ -11,3 +11,6 @@ DriftLab — MIT (voir LICENSE). Dépendances : Three.js (MIT), Rapier (Apache-2
 
 ## Ville
 Entièrement générée par le code (géométrie, textures, enseignes inventées) : aucun fichier ni marque extérieurs.
+
+## Ciel, météo et eau
+Aucun fichier extérieur : tout est calculé. Méthodes publiées dont le code s'inspire : S. Hillaire, « A Scalable and Production Ready Sky and Atmosphere Rendering Technique » (2020) ; F. J. Gerstner (vagues, 1802) ; W. B. Horne (aquaplanage, NASA, 1963) ; S. Hill (ajustement de la courbe ACES).

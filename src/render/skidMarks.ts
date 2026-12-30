@@ -86,7 +86,7 @@ export class SkidMarks {
       polygonOffsetUnits: -30,
       uniforms: { map: { value: rubberTexture() } },
       vertexShader: 'attribute float alpha; varying float vA; varying vec2 vUv; void main(){ vA = alpha; vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: 'uniform sampler2D map; varying float vA; varying vec2 vUv; void main(){ float t = texture2D(map, vUv).a; gl_FragColor = vec4(vec3(0.012,0.012,0.014), clamp(vA * (0.35 + 0.9 * t) * smoothstep(0.0, 0.25, t), 0.0, 0.93)); }',
+      fragmentShader: 'uniform sampler2D map; varying float vA; varying vec2 vUv; void main(){ float t = texture2D(map, vUv).a; gl_FragColor = vec4(vec3(0.0045,0.0045,0.005), clamp(vA * (0.35 + 0.9 * t) * smoothstep(0.0, 0.25, t), 0.0, 0.93)); }',
     });
     this.mesh = new THREE.Mesh(this.geo, mat);
     this.mesh.frustumCulled = false;

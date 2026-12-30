@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { CarView } from './carView';
+import { sceneColor } from './hdr';
+import { target, type Pipeline } from './pipeline';
 
 const LAYER = 1;
 
@@ -10,8 +12,10 @@ export class LivePip {
   private readonly eye = new THREE.Vector3();
   private readonly look = new THREE.Vector3();
   private readonly size = new THREE.Vector2();
+  private readonly back = new THREE.Color();
+  private image: THREE.WebGLRenderTarget | null = null;
 
-  constructor(private readonly r: THREE.WebGLRenderer, private readonly scene: THREE.Scene, private readonly view: CarView) {
+  constructor(private readonly pipe: Pipeline, private readonly r: THREE.WebGLRenderer, private readonly scene: THREE.Scene, private readonly view: CarView) {
     this.cam.layers.set(LAYER);
     view.mech.engine.traverse((o) => o.layers.enable(LAYER));
     scene.traverse((o) => {
@@ -37,23 +41,23 @@ export class LivePip {
     const y = this.size.y - b.bottom;
     const g = this.view.mech.engine.parent!;
     const was = g.visible;
-    const fog = this.scene.fog;
     const bg = this.scene.background;
     this.scene.background = null;
     g.visible = true;
-    this.scene.fog = null;
     r.shadowMap.autoUpdate = false;
-    r.setScissorTest(true);
-    r.setScissor(b.left, y, b.width, b.height);
-    r.setViewport(b.left, y, b.width, b.height);
-    r.setClearColor(0x2a313b, 1);
+    const k = r.getPixelRatio();
+    const [w, h] = [Math.round(b.width * k), Math.round(b.height * k)];
+    if (this.image?.width !== w || this.image.height !== h) {
+      this.image?.dispose();
+      this.image = target(w, h, { depthBuffer: true, samples: 4 });
+    }
+    r.setRenderTarget(this.image);
+    r.setClearColor(sceneColor(0x2a313b, this.back), 1);
     r.render(this.scene, cam);
-    r.setScissorTest(false);
-    r.setViewport(0, 0, this.size.x, this.size.y);
     r.setClearColor(0x000000, 1);
     r.shadowMap.autoUpdate = true;
-    this.scene.fog = fog;
     this.scene.background = bg;
+    this.pipe.present(this.image, b.left, y, b.width, b.height);
     g.visible = was;
   }
 }

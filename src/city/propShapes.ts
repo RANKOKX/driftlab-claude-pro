@@ -98,7 +98,12 @@ export function leafMaterial(u: { uTime: { value: number }; uDim: { value: numbe
       // les deux faces d'une feuille s'éclairent pareil : la lumière la traverse
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal); nonPerturbedNormal = normal;')
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * 0.0;')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= 0.6 * (1.0 - 0.55 * vDeep); reflectedLight.directDiffuse *= 1.3 * (1.0 - 0.35 * vDeep);');
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= 0.6 * (1.0 - 0.55 * vDeep); reflectedLight.directDiffuse *= 1.3 * (1.0 - 0.35 * vDeep);\n' +
+        // une feuille est mince : le soleil la traverse et en ressort vert-jaune, surtout à contre-jour
+        `#ifdef CITY_SHADOW
+        { vec3 face = normal * sign(dot(normal, geometryViewDir) + 1e-4); float th = 0.42 * saturate(-dot(face, uCityDir)) + 0.75 * pow(saturate(dot(-geometryViewDir, uCityDir)), 4.0);
+          reflectedLight.directDiffuse += directionalLights[0].color * gCityLit * diffuseColor.rgb * vec3(0.62, 0.86, 0.2) * th * (1.0 - 0.6 * vDeep); }
+        #endif`);
   };
   return m;
 }

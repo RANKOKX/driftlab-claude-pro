@@ -25,7 +25,7 @@ Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte
 
 ### Carrosserie, électricité, chocs
 - Onglet **Carrosserie** : structure colorée par nuance d'acier, boutons de crash-test (mur 56 km/h, poteau 32 km/h, parking 8 km/h), portières, capot, coffre, réparation. Le choc passe tout seul au ralenti.
-- Onglet **Électricité** : 13 circuits ; un clic sur une ligne retire ou remet son fusible.
+- Onglet **Électricité** : 16 circuits ; un clic sur une ligne retire ou remet son fusible.
 - Onglet **Eau et huile** : températures, radiateur, ventilateur, pression d'huile.
 - En conduite, la barre en haut à gauche commande phares, clignotants, nuit, portières, capot, coffre, vitres et crash-tests. Clavier : `,` `;` clignotants, `:` détresse, `0` nuit, touche à droite du `0` portières, `M` capot.
 
@@ -38,8 +38,15 @@ Le jeu s'ouvre sur la mécanique : carrosserie en radiographie, moteur et boîte
 ### Ville
 Boulevard de palmiers, centre-ville, plage et jetée, autoroute surélevée, rivière bétonnée, collines et observatoire, port, parking à étages, friches, et l'aire d'essai d'origine (rampes, crash-tests, herse à pneus). Bouton **Carte**, clic sur la mini-carte ou deuxième touche à droite du `0` : cliquer un lieu ou n'importe quelle rue. Circulation avec feux, voitures garées, poteaux et mobilier qui cèdent ; `0` pour la nuit.
 
+La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, montagnes à l'est et au sud. La voiture roule sur le relief qu'on voit.
+
+### Ciel, météo et mer
+- **Temps** : clair, nuageux, brume, pluie, orage, ou changeant tout seul (bouton « Temps » en conduite, ou menu Échap). **Heure** : matin, après-midi, soir, nuit.
+- La pluie change la conduite : adhérence réduite d'un quart, flaques dans les creux de la chaussée, et aquaplanage quand on les prend vite (plus tôt avec un pneu usé ou sous-gonflé). Les freins et la gomme refroidissent davantage ; les essuie-glaces ont leur moteur, leur câble et leur fusible.
+- La mer a de vraies vagues : la voiture y flotte, se remplit d'eau, puis coule. `R` pour revenir.
+
 ### Réglages (Échap)
-Qualité (auto, basse, moyenne, haute, ultra), ombres, netteté, distance, détails, rétroviseurs, circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. En qualité auto, le jeu allège la ville avant de toucher à la netteté.
+Qualité (auto, basse, moyenne, haute, ultra), puis chaque effet séparément : ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. En qualité auto, si l'image ralentit, le jeu allège d'abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.
 
 ## Contrôles
 

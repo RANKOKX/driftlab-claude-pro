@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { MovingProp, PhysicsWorld } from '../sim/world';
 import { CARS, PAINTS } from './carShapes';
-import { EW, FREEWAY, NS, seeded } from './layout';
+import { EW, FREEWAY, NS, seeded } from './site';
+import { lift } from './relief';
 
 /** Feux : un cycle de 44 s, décalé d'un carrefour à l'autre. 0 vert, 1 orange, 2 rouge. */
 export const CYCLE = 44;
@@ -60,6 +61,7 @@ export interface TrafficCar {
   dent: THREE.Vector4;
 }
 
+const TILT = new THREE.Quaternion();
 const DX = [1, 0, -1, 0];
 const DZ = [0, -1, 0, 1];
 
@@ -135,7 +137,7 @@ export class Traffic {
       dx = 2 * u * (leg.cx - leg.ax) + 2 * t * (leg.bx - leg.cx);
       dz = 2 * u * (leg.cz - leg.az) + 2 * t * (leg.bz - leg.cz);
     }
-    c.y = leg.y;
+    c.y = leg.y + lift(c.x, c.z);
     c.yaw = Math.atan2(-dz, dx);
   }
 
@@ -208,6 +210,7 @@ export class Traffic {
       if (off > 0.3 || dv > 0.9) {
         c.hit = true;
         c.body.body.setGravityScale(1, true);
+        this.physics.hover(c.body, false);
         c.v = 0;
         return this.wreck(c);
       }
@@ -296,12 +299,18 @@ export class Traffic {
     dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
     c.roll += (c.v * dt) / S.wheelR;
     c.steer += (Math.atan2(dyaw * S.wheelbase, Math.max(c.v * dt, 0.02)) - c.steer) * Math.min(1, dt * 8);
-    c.q.setFromAxisAngle(this.m.set(0, 1, 0), c.yaw);
+    // en côte, la voiture se cabre avec la rue : hauteur lue sous chaque essieu
+    const [ex, ez] = [Math.cos(c.yaw) * S.wheelbase * 0.5, -Math.sin(c.yaw) * S.wheelbase * 0.5];
+    const [ya, yb] = [c.leg.y + lift(c.x + ex, c.z + ez), c.leg.y + lift(c.x - ex, c.z - ez)];
+    c.y = (ya + yb) / 2;
+    c.q.setFromAxisAngle(this.m.set(0, 1, 0), c.yaw).multiply(TILT.setFromAxisAngle(this.m.set(0, 0, 1), Math.atan2(ya - yb, S.wheelbase)));
     // corps solide seulement près du joueur : on l'emmène à la vitesse voulue, les chocs gardent donc leur vraie quantité de mouvement
     const d = Math.hypot(c.x - P.x, c.z - P.z);
     if (!c.body && d < 45) {
       // posé un pas en arrière : à la fin de cette image, il sera exactement là où on le dessine
-      c.body = this.physics.addDynamicBox([c.x - Math.cos(c.yaw) * c.v * dt, c.y + S.half[1] + 0.03, c.z + Math.sin(c.yaw) * c.v * dt], S.half, S.mass, { x: 0, y: Math.sin(c.yaw / 2), z: 0, w: Math.cos(c.yaw / 2) });
+      const up = this.m.set(0, S.half[1] + 0.03, 0).applyQuaternion(c.q);
+      c.body = this.physics.addDynamicBox([c.x + up.x - Math.cos(c.yaw) * c.v * dt, c.y + up.y, c.z + up.z + Math.sin(c.yaw) * c.v * dt], S.half, S.mass, { x: c.q.x, y: c.q.y, z: c.q.z, w: c.q.w });
+      this.physics.hover(c.body, true); // ses roues la portent : la boîte ne doit pas racler la route dans les creux
       c.body.body.setGravityScale(0, true);
       c.ux = Math.cos(c.yaw) * c.v;
       c.uz = -Math.sin(c.yaw) * c.v;
@@ -312,13 +321,15 @@ export class Traffic {
     } else if (c.body) {
       const b = c.body.body;
       const t = b.translation();
-      c.ux = (c.x - t.x) / dt;
-      c.uz = (c.z - t.z) / dt;
-      b.setLinvel({ x: c.ux, y: (c.y + S.half[1] + 0.03 - t.y) / dt, z: c.uz }, true);
+      const up = this.m.set(0, S.half[1] + 0.03, 0).applyQuaternion(c.q);
+      c.ux = (c.x + up.x - t.x) / dt;
+      c.uz = (c.z + up.z - t.z) / dt;
+      b.setLinvel({ x: c.ux, y: (c.y + up.y - t.y) / dt, z: c.uz }, true);
+      // rotation qui amène le corps à l'orientation voulue pendant ce pas
       const r = b.rotation();
-      let e = c.yaw - 2 * Math.atan2(r.y, r.w);
-      e = Math.atan2(Math.sin(e), Math.cos(e));
-      b.setAngvel({ x: 0, y: e / dt, z: 0 }, true);
+      TILT.set(-r.x, -r.y, -r.z, r.w).premultiply(c.q);
+      const k = (TILT.w < 0 ? -2 : 2) / dt;
+      b.setAngvel({ x: TILT.x * k, y: TILT.y * k, z: TILT.z * k }, true);
     }
   }
 
@@ -333,7 +344,8 @@ export class Traffic {
     c.x = t.x + this.m.x;
     c.y = t.y + this.m.y;
     c.z = t.z + this.m.z;
-    c.yaw = 2 * Math.atan2(r.y, r.w);
+    this.m.set(1, 0, 0).applyQuaternion(c.q);
+    c.yaw = Math.atan2(-this.m.z, this.m.x);
     c.braking = true;
   }
 

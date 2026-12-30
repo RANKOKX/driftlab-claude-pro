@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Vector3, type Quaternion } from 'three';
 import type { RayHit } from './corner';
-import type { Surface } from './surfaces';
+import { waterDepth, type Surface } from './surfaces';
 
 export const PHYSICS_DT = 1 / 240;
 
@@ -52,6 +52,10 @@ const CELL = 24; // m, case de la grille des obstacles fixes
 const LIVE = 70;
 const DEAD = 105;
 const IDENT: Q4 = { x: 0, y: 0, z: 0, w: 1 };
+/** Groupes de collision de Rapier (appartenance << 16 | filtre) : le sol forme un groupe à part, qu'un corps porté par ses roues peut ignorer. */
+const SOIL = ((0x0002 << 16) | 0xffff) >>> 0;
+const ALL = 0xffffffff;
+const NO_SOIL = 0xfffffffd;
 
 /** Enveloppe de Rapier : gravité, sol, obstacles, requêtes de rayon pour les suspensions. */
 export class PhysicsWorld {
@@ -60,6 +64,8 @@ export class PhysicsWorld {
   readonly props: Prop[] = [];
   readonly debris: RAPIER.RigidBody[] = [];
   terrain: Terrain = FLAT;
+  /** Eau sur la chaussée (0 sèche, 1 détrempée), donnée par le temps qu'il fait. */
+  wet = 0;
   /** Clous et herses : zones (centre, demi-tailles, hauteur) et section percée par passage (mm²). */
   readonly spikes: { x: number; z: number; y: number; hx: number; hz: number; mm2: number }[] = [];
   private readonly moving: Prop[] = [];
@@ -99,7 +105,7 @@ export class PhysicsWorld {
     this.world.timestep = PHYSICS_DT;
     this.ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
     // sol : grand parallélépipède dont la face haute est à y = 0
-    this.ground = this.world.createCollider(RAPIER.ColliderDesc.cuboid(6000, 1, 6000).setTranslation(0, -1, 0).setFriction(1.0));
+    this.ground = this.world.createCollider(RAPIER.ColliderDesc.cuboid(6000, 1, 6000).setTranslation(0, -1, 0).setFriction(1.0).setCollisionGroups(SOIL));
   }
 
   /** Remplace la dalle plate par un relief ; les surfaces portantes (`addSlab`, `addMesh`) sont à déposer ensuite. */
@@ -111,13 +117,13 @@ export class PhysicsWorld {
 
   /** Dalle portante (sol, tablier de pont) : une boîte sans déformation de tôle associée. `surface` vide : celle du relief à cet endroit. */
   addSlab(center: V3, half: V3, surface?: Surface, rot: Q4 = IDENT): void {
-    const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setTranslation(center.x, center.y, center.z).setRotation(rot).setFriction(1));
+    const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setTranslation(center.x, center.y, center.z).setRotation(rot).setFriction(1).setCollisionGroups(SOIL));
     if (surface) this.surfaces.set(c.handle, surface);
   }
 
   /** Maillage portant (collines, routes en pente). `surface` vide : celle du relief à cet endroit. */
   addMesh(vertices: Float32Array, indices: Uint32Array, surface?: Surface): void {
-    const c = this.world.createCollider(RAPIER.ColliderDesc.trimesh(vertices, indices).setFriction(1));
+    const c = this.world.createCollider(RAPIER.ColliderDesc.trimesh(vertices, indices).setFriction(1).setCollisionGroups(SOIL));
     if (surface) this.surfaces.set(c.handle, surface);
   }
 
@@ -236,6 +242,11 @@ export class PhysicsWorld {
     return this.insert({ body, half, dynamic: true, pos: { x: center[0], y: center[1], z: center[2] }, rot: rotation, collider: c }) as MovingProp;
   }
 
+  /** Corps porté par des roues qu'on ne simule pas : il ne touche plus le sol (mais toujours les autres). */
+  hover(p: MovingProp, on: boolean): void {
+    p.collider?.setCollisionGroups(on ? NO_SOIL : ALL);
+  }
+
   /** Poteau fixe (cylindre vertical). `breaks` : effort (N) qui le descelle ; `y` : hauteur du pied. */
   addStaticPole(x: number, z: number, radius: number, height: number, breaks?: number, y = 0): Prop {
     const make = (): RAPIER.Collider => {
@@ -304,6 +315,7 @@ export class PhysicsWorld {
     this.hit.distance = h.timeOfImpact;
     this.hit.normal.set(h.normal.x, h.normal.y, h.normal.z);
     this.hit.surface = this.surfaces.get(h.collider.handle) ?? this.terrain.surface(origin.x, origin.z);
+    this.hit.water = this.wet > 0 ? waterDepth(this.hit.surface, origin.x, origin.z, this.wet, h.normal.y) : 0;
     return this.hit;
   }
 

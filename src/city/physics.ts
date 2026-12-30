@@ -1,6 +1,9 @@
+import { Quaternion, Vector3 } from 'three';
 import type { PhysicsWorld, Prop } from '../sim/world';
-import { FAR_HILLS, cityTerrain, ribbonFrames, riverSheet, terrainSheet } from './ground';
-import { CURB, EW, FREEWAY, HILLS_Z, RIVER, type CityPlan, type PropKind } from './layout';
+import { leaning } from './pools';
+import { FAR_HILLS, HILLS, cityTerrain, landSheet, ribbonFrames, riverSheet, steps, terrainSheet, type Sheet } from './ground';
+import { CURB, EW, FREEWAY, RIVER, type CityPlan, type PropKind } from './layout';
+import { CITY, CORNER, DrapedMesh, EAST, LAND, SOUTH_LAND } from './relief';
 import { MEDIAN, MEDIANS } from './roads';
 
 /** Mobilier fixé au sol : rayon, hauteur, effort qui le descelle (N) ; sans effort, il ne cède pas. */
@@ -28,6 +31,9 @@ const BOXES: Partial<Record<PropKind, [number, number, number]>> = {
   chateau: [2.4, 5, 2.4],
 };
 
+const Q = new Quaternion();
+const V = new Vector3();
+
 /** Murs invisibles d'une barrière : boîtes bout à bout le long d'un ruban. */
 const BARRIER_H = 0.52;
 
@@ -43,27 +49,29 @@ export function buildCityPhysics(w: PhysicsWorld, plan: CityPlan): void {
   // ------------------------------------------------------------------ sol nu
   const xr0 = RIVER.x - RIVER.top;
   const xr1 = RIVER.x + RIVER.top;
-  slab(-575, xr0, HILLS_Z, -236, 0, null, 6);
-  slab(-600, xr0, -236, 3000, 0, null, 6);
-  slab(xr1, 4000, HILLS_Z, 3000, 0, null, 6);
-  slab(xr0, xr1, RIVER.z1, 3000, 0, null, 6);
-  slab(-4000, -600, -236, 3000, -7, 'eau', 2);
+  const sheet = (t: Sheet): void => w.addMesh(t.pos, t.idx);
+  // ville, banlieues et montagnes : les nappes de relief ; plaine du port et de l'aire d'essai : une dalle
+  sheet(landSheet(CITY, undefined, undefined, undefined, undefined, [xr0, xr1]));
+  for (const L of [EAST, SOUTH_LAND, CORNER]) sheet(landSheet(L));
+  slab(-600, xr0, LAND.z0, LAND.z1, 0, null, 6);
+  slab(xr1, LAND.xe, LAND.z0, LAND.z1, 0, null, 6);
+  slab(xr0, xr1, RIVER.z1, LAND.z1, 0, null, 6);
+  slab(-4000, -600, -236, 5200, -7, 'eau', 2);
   slab(-4000, -760, -2400, -236, -7.4, 'eau', 2);
-  const beach = terrainSheet(-760, -575, -2400, -236, 6);
-  w.addMesh(beach.pos, beach.idx);
-  const hills = terrainSheet(-575, 1425, -2400, HILLS_Z, 8);
-  w.addMesh(hills.pos, hills.idx);
-  for (const [x0, x1, z0, z1, step] of FAR_HILLS) {
-    const t = terrainSheet(x0, x1, z0, z1, step);
-    w.addMesh(t.pos, t.idx);
-  }
+  sheet(terrainSheet(steps(-760, -575, 6), steps(-2400, -236, 6)));
+  for (const t of [...HILLS, ...FAR_HILLS]) sheet(terrainSheet(t.X, t.Z));
   const river = riverSheet();
   w.addMesh(river.pos, river.idx);
 
   // ------------------------------------------------------------------ trottoirs, terre-plein, sols particuliers
   // la nature du sol (béton, pelouse, asphalte…) est lue dans le plan, pas dans la dalle
-  for (const b of plan.blocks) slab(b.x0, b.x1, b.z0, b.z1, CURB, null, 0.6);
-  for (const [a, b] of MEDIANS) slab(a, b, EW[0].at - MEDIAN, EW[0].at + MEDIAN, CURB, 'herbe', 0.6);
+  const raised = new DrapedMesh();
+  for (const b of plan.blocks) raised.rect(b.x0, b.x1, b.z0, b.z1, CURB, CURB + 0.05);
+  w.addMesh(new Float32Array(raised.pos), new Uint32Array(raised.idx));
+  const green = new DrapedMesh();
+  for (const [a, b] of MEDIANS) green.rect(a, b, EW[0].at - MEDIAN, EW[0].at + MEDIAN, CURB, CURB + 0.05);
+  w.addMesh(new Float32Array(green.pos), new Uint32Array(green.idx), 'herbe');
+  // `y` d'un sol : hauteur au-dessus du terrain, sauf pour les esplanades en altitude
   for (const p of plan.patches) if (p.y > CURB + 1) slab(p.x0, p.x1, p.z0, p.z1, p.y, p.kind === 'parking' ? 'asphalte' : p.kind === 'bois' ? 'paves' : p.kind, 0.1);
 
   for (const d of plan.decks) slab(d.x0, d.x1, d.z0, d.z1, d.y, 'beton', d.t);
@@ -110,7 +118,11 @@ export function buildCityPhysics(w: PhysicsWorld, plan: CityPlan): void {
   for (const s of [-1, 1]) w.addStaticBox([FREEWAY.x0 + 0.4, FREEWAY.y + BARRIER_H, FREEWAY.z + s * FREEWAY.half * 0.5], [0.4, BARRIER_H, FREEWAY.half / 2], undefined, 'beton', 0.45);
 
   // ------------------------------------------------------------------ bâtiments
-  for (const v of plan.volumes) if (v.solid && v.y < 160) w.addStaticBox([v.x, v.y + v.h / 2, v.z], [v.w / 2, v.h / 2, v.d / 2], undefined, 'beton', 0.7);
+  for (const v of plan.volumes) {
+    if (!v.solid || v.y > 160) continue;
+    const y0 = v.foot === undefined ? v.y : v.foot - 0.5; // le soubassement descend sous le point le plus bas du terrain
+    w.addStaticBox([v.x, (y0 + v.y + v.h) / 2, v.z], [v.w / 2, (v.y + v.h - y0) / 2, v.d / 2], undefined, 'beton', 0.7);
+  }
 
   // ------------------------------------------------------------------ mobilier
   plan.props.forEach((p, index) => {
@@ -120,7 +132,9 @@ export function buildCityPhysics(w: PhysicsWorld, plan: CityPlan): void {
     const box = BOXES[p.kind];
     if (box) {
       const k = p.kind === 'haie' ? p.s : 1;
-      q = w.addStaticBox([p.x, p.y + box[1], p.z], [box[0] * k, box[1], box[2]], { x: 0, y: Math.sin(p.rot / 2), z: 0, w: Math.cos(p.rot / 2) }, 'beton', 0.5);
+      const r = leaning(p.rot, p.tilt, Q);
+      const c = V.set(0, box[1], 0).applyQuaternion(r);
+      q = w.addStaticBox([p.x + c.x, p.y + c.y, p.z + c.z], [box[0] * k, box[1], box[2]], { x: r.x, y: r.y, z: r.z, w: r.w }, 'beton', 0.5);
       if (p.kind === 'abribus') q.breaks = 60000;
     }
     if (q) q.tag = { kind: p.kind, index };

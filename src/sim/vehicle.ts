@@ -7,6 +7,7 @@ import { BrakeSystem } from './brakes';
 import { Cooling } from './cooling';
 import { DamageState } from './damage';
 import { ElectricalSystem } from './electrical';
+import { Flotation } from './flotation';
 import { FuelSystem, type FuelEvent } from './fuel';
 import { Corner, type Accumulator, type ChassisState } from './corner';
 import { Clutch, ElasticDriveline, Gearbox } from './drivetrain';
@@ -81,6 +82,11 @@ export class Vehicle {
   /** Vitres : 0 = fermées, 1 = ouvertes (consigne de l'interrupteur). */
   windowTarget = 0;
   windshieldOk = true;
+  /** Surface de la mer (altitude en un point), donnée par la ville ; `null` : pas d'eau. */
+  sea: ((x: number, z: number) => number) | null = null;
+  readonly flotation = new Flotation();
+  /** Essuie-glaces demandés : 0 arrêtés, 1 lents, 2 rapides (le capteur de pluie les commande). */
+  wipers = 0;
   private crashVersion = 0;
   private readonly wheelBox: WheelContact[];
   private readonly at = new Vector3();
@@ -264,12 +270,26 @@ export class Vehicle {
     return Math.abs(this.gearbox.ratioOf(clamp(gear, -1, this.gearbox.gearCount)) * wOut - this.inputOmega);
   }
 
+  /** Orientation d'une voiture posée là, dans la pente : hauteurs relevées sous l'avant, l'arrière et les deux côtés. */
+  private lying(x: number, z: number, yaw: number, ground: number): Quaternion {
+    const q = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), yaw);
+    const [c, s] = [Math.cos(yaw), Math.sin(yaw)];
+    const rise = (dx: number, dz: number): number => this.physics.floorAt(x + dx, ground, z + dz) - ground;
+    const [f, b, r, l] = [rise(1.25 * c, -1.25 * s), rise(-1.25 * c, 1.25 * s), rise(0.75 * s, 0.75 * c), rise(-0.75 * s, -0.75 * c)];
+    // une marche ou un obstacle n'est pas une pente
+    if (Math.max(Math.abs(f), Math.abs(b), Math.abs(r), Math.abs(l)) > 0.45 || Math.abs(f + b) > 0.12 || Math.abs(r + l) > 0.12) return q;
+    const e = new Quaternion();
+    q.multiply(e.setFromAxisAngle(new Vector3(0, 0, 1), Math.atan2(f - b, 2.5)));
+    return q.multiply(e.setFromAxisAngle(new Vector3(1, 0, 0), -Math.atan2(r - l, 1.5)));
+  }
+
   /** Remet la voiture au-dessus du sol à (x, z) avec le cap `yaw` ; le moteur reste en marche s'il l'était. */
   reset(x = 0, z = 0, yaw = 0, ground = this.physics.terrain.height(x, z)): void {
     const wasRunning = this.engine.running && !this.engine.dead;
+    this.flotation.reset();
     this.physics.follow(x, z, true);
     this.body.setTranslation({ x, y: ground + 0.7, z }, true);
-    const q = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), yaw);
+    const q = this.lying(x, z, yaw, ground);
     this.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -333,10 +353,10 @@ export class Vehicle {
     if (this.engine.ignition) this.engine.ignition = this.engine.starter = false;
     this.engine.reset();
     this.reset(x, z, yaw);
-    this.body.setTranslation({ x, y: this.spec.cgHeight, z }, true);
+    this.body.setTranslation({ x, y: this.physics.terrain.height(x, z) + this.spec.cgHeight, z }, true);
     this.readChassis();
     const v = this.ch.fwd.clone().multiplyScalar(forward).addScaledVector(this.ch.right, side);
-    this.body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    this.body.setLinvel({ x: v.x, y: v.y, z: v.z }, true);
     for (const c of this.corners) c.omega = forward / c.reff;
     this.shafts.carrier = 0.5 * (this.corners[2].omega + this.corners[3].omega);
     this.prevSpeed = forward;
@@ -741,6 +761,13 @@ export class Vehicle {
     this.acc.force.addScaledVector(ch.vel, -0.5 * spec.aero.rho * spec.aero.cdA * v2);
     this.acc.force.addScaledVector(ch.up, -0.5 * spec.aero.rho * spec.aero.clA * v2 * v2);
 
+    // ---- à l'eau : la coque flotte sur les vagues, puis se remplit ----
+    if (this.sea && ch.pos.x < -560 && ch.pos.y < 2) {
+      this.flotation.step(dt, ch, this.acc, this.sea, this.windowTarget > 0 || !this.windshieldOk || this.panels.some((p) => p.isOpen || p.detached));
+      // aspiration sous l'eau : le moteur avale de l'eau et se bloque
+      if (this.flotation.drowned && e.running) e.ignition = false;
+    } else if (this.flotation.sunk > 0) this.flotation.reset();
+
     // ---- circuit électrique : démarreur, alternateur, consommateurs, calculateur ----
     const el = this.electrical;
     const moving = this.panels.filter((p) => (p.spec.id === 'porteG' || p.spec.id === 'porteD') && !p.detached && Math.abs(p.glass - this.windowTarget) > 0.002).length;
@@ -758,6 +785,8 @@ export class Vehicle {
       abs: this.brakes.absActive.some(Boolean),
       windows: moving,
       steering: this.steering.amps,
+      wipers: this.wipers,
+      wetGlass: Math.min(1, this.physics.wet * 1.5),
       horn: !!inp.horn || (this.hornTime = Math.max(0, this.hornTime - dt)) > 0,
     });
     el.step(dt, { harness: amps, ignition: e.ignition, starterCmd: e.starter, engineOmega: e.omega, running: e.running, braking: brake > 0.1, health: this.damage.battery });
@@ -815,9 +844,9 @@ export class Vehicle {
     this.mountRate += dt * (e.netTorque / 9 - wm * wm * this.mountAngle - 2 * 0.15 * wm * this.mountRate);
     this.mountAngle += dt * this.mountRate;
     // échauffement des freins : énergie réellement dissipée par le frottement de garniture
-    this.brakes.thermal(dt, this.corners.map((c) => ({ omega: c.omega, radius: c.reff })), this.corners.map((c) => c.brakeSigned), speedMs);
+    this.brakes.thermal(dt, this.corners.map((c) => ({ omega: c.omega, radius: c.reff })), this.corners.map((c) => c.brakeSigned), speedMs, this.physics.wet);
     this.corners.forEach((c, i) => (c.temp = this.brakes.discT[i]));
-    this.corners.forEach((c, i) => this.tires[i].update(dt, { slipPower: c.slipPower, fn: c.fn, speed: Math.abs(c.omega * c.reff), air: speedMs, inContact: c.inContact, deflection: c.deflection }));
+    this.corners.forEach((c, i) => this.tires[i].update(dt, { slipPower: c.slipPower, fn: c.fn, speed: Math.abs(c.omega * c.reff), air: speedMs, inContact: c.inContact, deflection: c.deflection, water: c.water }));
 
     // réactions sur le châssis : couples d'essieu (entraînement - frein) et réaction du groupe moteur/boîte
     const tq = this.tmp;

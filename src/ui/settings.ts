@@ -1,10 +1,12 @@
+import type { Hour, WeatherName } from '../render/weather';
+
 /** Réglages du jeu : gardés dans le navigateur, appliqués aussitôt. */
 export interface Settings {
   /** Préréglage choisi ; « perso » dès qu'une ligne d'image est changée à la main. */
   quality: 'auto' | 'basse' | 'moyenne' | 'haute' | 'ultra' | 'perso';
   /** Netteté : part de la définition de l'écran (0,5 à 1). */
   sharpness: number;
-  /** 0 sans, 1 simples, 2 nettes, 3 très nettes. */
+  /** 0 sans, 1 simples, 2 douces (bord plus flou loin de l'objet), 3 très douces. */
   shadows: 0 | 1 | 2 | 3;
   /** Distance d'affichage de la ville (m) et densité des détails (0 à 2). */
   distance: number;
@@ -14,10 +16,25 @@ export interface Settings {
   minimap: boolean;
   /** Rétroviseurs calculés en vue intérieure. */
   mirrors: boolean;
+  /** Occlusion ambiante (creux et contacts assombris) : 0 sans, 1 légère, 2 fine. */
+  ao: 0 | 1 | 2;
+  /** Éclat autour des lumières vives. */
+  bloom: boolean;
+  /** Bords : 0 bruts, 1 lissage rapide, 2 plusieurs mesures par pixel. */
+  edges: 0 | 1 | 2;
+  /** Reflets : 0 ciel seul, 1 la rue sur la carrosserie, 2 aussi dans la route mouillée et la mer. */
+  reflections: 0 | 1 | 2;
+  /** Brume, rayons de lumière et nuages : 0 simples, 1 en volume, 2 fins. */
+  volumes: 0 | 1 | 2;
+  /** Particules calculées par la carte graphique : bien plus nombreuses, elles rebondissent. */
+  gpuParticles: boolean;
   /** Retours visuels. */
   arrows: boolean;
   labels: boolean;
   engineWindow: boolean;
+  /** Temps qu'il fait, et heure. */
+  weather: WeatherName | 'variable';
+  hour: Hour | 'nuit';
   smoke: number;
   sparks: boolean;
   shake: boolean;
@@ -42,9 +59,17 @@ export const DEFAULTS: Settings = {
   traffic: 2,
   minimap: true,
   mirrors: true,
+  ao: 2,
+  bloom: true,
+  edges: 2,
+  reflections: 2,
+  volumes: 1,
+  gpuParticles: true,
   arrows: true,
   labels: true,
   engineWindow: true,
+  weather: 'clair',
+  hour: 'jour',
   smoke: 1,
   sparks: true,
   shake: true,
@@ -58,12 +83,12 @@ export const DEFAULTS: Settings = {
   steerSpeed: 1,
 };
 
-type Preset = Pick<Settings, 'sharpness' | 'shadows' | 'distance' | 'details' | 'mirrors'>;
+type Preset = Pick<Settings, 'sharpness' | 'shadows' | 'distance' | 'details' | 'mirrors' | 'ao' | 'bloom' | 'edges' | 'reflections' | 'volumes' | 'gpuParticles'>;
 export const PRESETS: Record<'basse' | 'moyenne' | 'haute' | 'ultra', Preset> = {
-  basse: { sharpness: 0.65, shadows: 0, distance: 500, details: 0, mirrors: false },
-  moyenne: { sharpness: 0.8, shadows: 1, distance: 900, details: 1, mirrors: true },
-  haute: { sharpness: 1, shadows: 2, distance: 1400, details: 2, mirrors: true },
-  ultra: { sharpness: 1, shadows: 3, distance: 2600, details: 2, mirrors: true },
+  basse: { sharpness: 0.65, shadows: 0, distance: 500, details: 0, mirrors: false, ao: 0, bloom: false, edges: 0, reflections: 0, volumes: 0, gpuParticles: false },
+  moyenne: { sharpness: 0.8, shadows: 1, distance: 900, details: 1, mirrors: true, ao: 1, bloom: true, edges: 1, reflections: 1, volumes: 0, gpuParticles: false },
+  haute: { sharpness: 1, shadows: 2, distance: 1400, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 1, gpuParticles: true },
+  ultra: { sharpness: 1, shadows: 3, distance: 2600, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 2, gpuParticles: true },
 };
 
 const KEY = 'driftlab-reglages';
@@ -122,11 +147,22 @@ export class SettingsMenu {
     this.auto.className = 'hint';
     this.el.append(this.auto);
     const custom = (): void => void (this.s.quality = 'perso');
-    this.choice('Ombres', 'shadows', [[0, 'Sans'], [1, 'Simples'], [2, 'Nettes'], [3, 'Très nettes']], custom);
+    this.choice('Ombres du soleil', 'shadows', [[0, 'Sans'], [1, 'Simples'], [2, 'Douces'], [3, 'Très douces']], custom);
     this.range('Netteté', 'sharpness', 0.5, 1, 0.05, (v) => `${Math.round(v * 100)} %`, custom);
     this.range('Distance d’affichage', 'distance', 400, 3000, 100, (v) => `${v} m`, custom);
     this.choice('Détails de la ville', 'details', [[0, 'Peu'], [1, 'Moyen'], [2, 'Tous']], custom);
     this.toggleRow('Rétroviseurs en vue intérieure', 'mirrors', custom);
+    this.choice('Creux assombris', 'ao', [[0, 'Sans'], [1, 'Légers'], [2, 'Fins']], custom);
+    this.choice('Reflets', 'reflections', [[0, 'Ciel seul'], [1, 'Carrosserie'], [2, 'Route et mer aussi']], custom);
+    this.choice('Brume et nuages', 'volumes', [[0, 'Simples'], [1, 'En volume'], [2, 'Fins']], custom);
+    this.choice('Lissage des bords', 'edges', [[0, 'Sans'], [1, 'Rapide'], [2, 'Précis']], custom);
+    this.toggleRow('Éclat autour des lumières vives', 'bloom', custom);
+    this.toggleRow('Particules par la carte graphique', 'gpuParticles', custom);
+
+    this.section('Ciel et météo');
+    this.choice('Temps', 'weather', [['clair', 'Clair'], ['nuageux', 'Nuageux'], ['brume', 'Brume'], ['pluie', 'Pluie'], ['orage', 'Orage'], ['variable', 'Changeant']]);
+    this.choice('Heure', 'hour', [['matin', 'Matin'], ['jour', 'Après-midi'], ['soir', 'Soir'], ['nuit', 'Nuit']]);
+    this.hint('La pluie change la conduite : la route perd un quart de son adhérence, et dans une flaque prise vite les pneus flottent sur l’eau. Les essuie-glaces démarrent seuls, contact mis.');
 
     this.section('Ville');
     this.choice('Circulation', 'traffic', [[0, 'Aucune'], [1, 'Calme'], [2, 'Normale'], [3, 'Dense']]);
@@ -190,6 +226,12 @@ export class SettingsMenu {
   /** Ce que fait le réglage automatique en ce moment. */
   setAuto(text: string): void {
     if (this.auto.textContent !== text) this.auto.textContent = text;
+  }
+
+  /** Réglage changé ailleurs que dans le menu (touche, bouton de conduite). */
+  set<K extends keyof Settings>(key: K, value: Settings[K]): void {
+    this.s[key] = value;
+    this.changed();
   }
 
   private changed(): void {

@@ -89,6 +89,7 @@ export class BodyTech {
       ['ventilateur', B, [o(0.05, -0.01), [1.72, 0.05, 0.36], [1.85, -0.03, 0.12], [1.86, -0.05, 0.02]]],
       ['vitres', B, [o(-0.04, 0.0), [0.78, 0.16, 0.7], [0.68, 0.12, 0.84], [0.2, 0.02, 0.87], [-0.05, 0.0, 0.87]]],
       ['abs', B, [o(-0.02, -0.03), [1.35, 0.13, 0.3], [1.32, 0.12, -0.3], [1.36, 0.02, -0.52]]],
+      ['essuie', B, [o(-0.045, 0.01), [0.9, 0.26, 0.42], [0.86, 0.33, 0.2], [0.84, 0.36, 0.09]]],
       ['bord', G, [o(-0.045, -0.02), [0.85, 0.22, 0.4], [0.66, 0.26, 0.1], [0.42, 0.3, -0.34]]],
     ];
     const wire = (id: CircuitId, color: number, pts: P3[], flowOn = true): void => {
@@ -113,10 +114,16 @@ export class BodyTech {
     deform.add(fg, 0);
     this.feed = new FlowLine(feed, 0.055, 0.011, tech.current);
     parent.add(focus.tag(this.feed.mesh, EL, true));
+    // moteur d'essuie-glaces : carcasse, réducteur, et la manivelle qui mène les deux balais
+    const wiper = merge([cyl(0.03, 0.1, 'z', 20).translate(0.84, 0.34, 0.13), box(0.055, 0.04, 0.06, 0.84, 0.345, 0.055)]);
+    add(setUV(wiper, 6), tech.castAlu, EL);
+    deform.add(wiper, 0);
+    this.crank = add(merge([box(0.012, 0.008, 0.05, 0, 0, 0.02), cyl(0.006, 0.02, 'y', 10).translate(0, 0.008, 0.04)]), tech.cut, EL);
+    this.crank.position.set(0.84, 0.37, 0.055);
     // fusibles : une lame de couleur par circuit, noire quand elle a fondu
     v.harness.circuits.forEach((c, i) => {
       const mat = plain(c.fuse <= 5 ? 0xd9a066 : c.fuse <= 7.5 ? 0x9a5b34 : c.fuse <= 10 ? 0xe0443a : c.fuse <= 15 ? 0x3f8fe0 : c.fuse <= 25 ? 0xe8e8e8 : c.fuse <= 30 ? 0x3fbf6a : 0xf08a24, 0.4, 0);
-      const g = box(0.014, 0.016, 0.022, fx - 0.06 + (i % 7) * 0.02, fy + 0.003, fz + (i < 7 ? -0.022 : 0.022));
+      const g = box(0.014, 0.016, 0.022, fx - 0.066 + (i % 8) * 0.0185, fy + 0.003, fz + (i < 8 ? -0.022 : 0.022));
       add(g, mat, EL);
       deform.add(g, 0);
       this.fuses.push({ id: c.id, mat });
@@ -207,11 +214,15 @@ export class BodyTech {
     lamp('stop', 'Feux stop', [-2.28, 0.29, -0.3]);
     lamp('clignG', 'Clignotant gauche', [-2.15, 0.29, -0.84]);
     lamp('vitres', 'Lève-vitre', [-0.05, 0.0, 0.87]);
+    lamp('essuie', 'Moteur d’essuie-glaces', [0.84, 0.36, 0.09]);
   }
 
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
   private readonly tmp3 = new THREE.Vector3();
+
+  /** Manivelle des essuie-glaces, tournée par leur moteur. */
+  private readonly crank: THREE.Mesh;
 
   circuitText(id: CircuitId): string {
     const c = this.v.harness.get(id);
@@ -219,7 +230,7 @@ export class BodyTech {
     if (c.cut) return '⚠ câble coupé';
     const b = id === 'phareG' ? this.v.harness.beamL : id === 'phareD' ? this.v.harness.beamR : null;
     if (b && !b.ok) return '⚠ ampoule cassée';
-    if (c.I < 0.02) return 'éteint';
+    if (c.I < 0.02) return id === 'essuie' ? 'au repos' : 'éteint';
     return b ? `${f(c.V, 1)} V · ${f(c.I, 1)} A · ${f(b.flux)} lm` : `${f(c.V, 1)} V · ${f(c.I, 1)} A`;
   }
 
@@ -297,6 +308,7 @@ export class BodyTech {
 
   update(dt: number, sys: System | null): void {
     const { v } = this;
+    this.crank.rotation.y = v.harness.wiperAngle;
     if (v.crash.version !== this.version) {
       this.version = v.crash.version;
       for (const b of this.beams) this.shape(b);

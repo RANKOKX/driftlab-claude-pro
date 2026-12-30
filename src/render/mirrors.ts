@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { MIRROR } from './hdr';
+import { target, type Pipeline } from './pipeline';
 
 const VERT = /* glsl */ `
 uniform vec3 uN;
@@ -37,7 +39,6 @@ void main() {
   // chaque glace est à côté de l'objectif : on vise un point du rayon à 14 m derrière, là où sont les voitures qui suivent
   vec4 q = uView * vec4(vAt + r * 14.0 - uEye, 0.0);
   vec2 uv = q.w > 0.02 ? q.xy / q.w * 0.5 + 0.5 : vec2(0.5, 0.9);
-  // l'image copiée est déjà en couleurs d'écran
   gl_FragColor = vec4(texture2D(uBack, clamp(uv, 0.004, 0.996)).rgb * uGain, 1.0);
 }`;
 
@@ -48,8 +49,8 @@ interface Glass {
 }
 
 /**
- * Rétroviseurs. La route derrière la voiture est dessinée une fois dans un coin de l'écran, puis copiée ; chaque glace y lit ce que l'œil du
- * conducteur voit par réflexion, d'après sa propre orientation et sa courbure.
+ * Rétroviseurs. La route derrière la voiture est dessinée une fois dans une petite image ; chaque glace y lit ce que l'œil du conducteur voit par
+ * réflexion, d'après sa propre orientation et sa courbure.
  */
 export class Mirrors {
   /** Réglage du joueur, et cadence (une image sur n). */
@@ -58,10 +59,11 @@ export class Mirrors {
   private readonly cam = new THREE.PerspectiveCamera(25, 2, 0.2, 900);
   private readonly glasses: Glass[] = [];
   private readonly view = { value: new THREE.Matrix4() };
-  private readonly back = { value: null as THREE.FramebufferTexture | null };
+  private readonly back = { value: null as THREE.Texture | null };
+  private image: THREE.WebGLRenderTarget | null = null;
+  private raw: THREE.WebGLRenderTarget | null = null;
   private readonly from = { value: new THREE.Vector3() };
   private readonly size = new THREE.Vector2();
-  private readonly at = new THREE.Vector2();
   private live = false;
   private count = 0;
 
@@ -85,7 +87,7 @@ export class Mirrors {
   }
 
   /** À appeler avant l'image principale. @param inside vrai quand on regarde depuis le siège. */
-  render(r: THREE.WebGLRenderer, scene: THREE.Scene, inside: boolean): void {
+  render(pipe: Pipeline, r: THREE.WebGLRenderer, scene: THREE.Scene, inside: boolean): void {
     const on = inside && this.enabled && this.glasses.length > 0;
     if (on !== this.live) {
       this.live = on;
@@ -94,6 +96,7 @@ export class Mirrors {
     }
     if (!on || this.count++ % this.every) return;
     const { cam, root } = this;
+    cam.layers.enable(MIRROR);
     // vue prise entre les trois glaces, vers l'arrière, voiture masquée
     cam.up.set(0, 1, 0).applyQuaternion(root.quaternion);
     root.localToWorld(cam.position.set(0.12, 0.6, 0));
@@ -101,37 +104,28 @@ export class Mirrors {
     cam.lookAt(root.localToWorld(new THREE.Vector3(-12, 0.1, 0)));
     r.getDrawingBufferSize(this.size);
     const w = Math.min(896, Math.floor(this.size.x / 2) * 2);
-    const h = Math.min(w / 2, this.size.y);
-    if (!this.back.value || this.back.value.image.width !== w || this.back.value.image.height !== h) {
-      this.back.value?.dispose();
-      const t = new THREE.FramebufferTexture(w, h);
-      t.minFilter = THREE.LinearMipmapLinearFilter;
-      t.magFilter = THREE.LinearFilter;
-      t.generateMipmaps = true;
-      t.anisotropy = 4;
-      this.back.value = t;
+    const h = w / 2;
+    if (this.image?.width !== w) {
+      this.image?.dispose();
+      // versions réduites de l'image : sans elles, les façades grouillent dans une petite glace
+      this.image = target(w, h, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 4 });
+      this.raw?.depthTexture?.dispose();
+      this.raw?.dispose();
+      const z = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+      z.minFilter = z.magFilter = THREE.NearestFilter;
+      this.raw = target(w, h, { depthBuffer: true, depthTexture: z, samples: 2 });
+      this.back.value = this.image.texture;
     }
     cam.aspect = w / h;
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
     this.view.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    const k = r.getPixelRatio();
     const was = root.visible;
     root.visible = false;
     r.shadowMap.autoUpdate = false;
-    r.setScissorTest(true);
-    r.setScissor(0, 0, w / k, h / k);
-    r.setViewport(0, 0, w / k, h / k);
+    r.setRenderTarget(this.raw);
     r.render(scene, cam);
-    r.copyFramebufferToTexture(this.back.value, this.at);
-    // versions réduites de l'image : sans elles, les façades grouillent dans une petite glace
-    const gl = r.getContext() as WebGL2RenderingContext;
-    r.state.bindTexture(gl.TEXTURE_2D, (r.properties.get(this.back.value) as { __webglTexture: WebGLTexture }).__webglTexture);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    r.state.unbindTexture();
-    r.setScissorTest(false);
-    r.getSize(this.size);
-    r.setViewport(0, 0, this.size.x, this.size.y);
+    pipe.through(this.raw!, this.image, cam); // la brume est aussi dans le rétroviseur
     r.shadowMap.autoUpdate = true;
     root.visible = was;
     if (this.count === 1) for (const g of this.glasses) this.swap(g.mesh, g.live);

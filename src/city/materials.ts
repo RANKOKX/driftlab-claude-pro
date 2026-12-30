@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { WET, WET_READ } from '../render/wet';
+import { TBN, reliefMaps, type Layer } from './reliefMaps';
 import { facadeTextures, groundTextures, signTexture } from './textures';
 
 /** Réglages communs à toutes les matières de la ville : nuit, atmosphère d'atelier (vue technique), temps. */
@@ -26,23 +28,33 @@ export const daylight = (sh: { fragmentShader: string }, sky: string): void => {
 };
 
 /** Façades : murs peints par la texture, et derrière chaque vitre une vraie pièce (murs, sol, plafond, mobilier) calculée en perspective. */
-export function facadeMaterial(u: CityUniforms, aniso: number): THREE.MeshStandardMaterial {
-  const tex = { value: facadeTextures(aniso) };
+const L = (depth: number, top: number, low: number): Layer => ({ depth, top, low });
+/** Relief et poli des façades, dans l'ordre des dessins. */
+const WALLS: Layer[] = [L(9, 0.32, 0.5), L(9, 0.35, 0.5), L(10, 0.8, 0.95), L(12, 0.72, 0.9), L(11, 0.78, 0.97), L(6, 0.88, 0.95), L(9, 0.75, 0.92), L(12, 0.8, 0.92), L(14, 0.42, 0.62), L(8, 0.82, 0.95), L(9, 0.7, 0.88), L(7, 0.3, 0.6), L(9, 0.5, 0.7), L(8, 0.8, 0.95), L(11, 0.62, 0.85), L(9, 0.32, 0.5), L(15, 0.7, 0.92), L(7, 0.9, 0.98), L(16, 0.4, 0.6)];
+/** Sols : asphalte, trottoir, herbe, sable, terre, pavés, béton, bois. */
+const SOILS: Layer[] = [L(2.1, 0.8, 0.96), L(2.6, 0.82, 0.95), L(7, 0.86, 1), L(4, 0.93, 1), L(6, 0.92, 1), L(9, 0.74, 0.96), L(3.4, 0.8, 0.94), L(7, 0.66, 0.92)];
+
+export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRenderer): THREE.MeshStandardMaterial {
+  const drawn = facadeTextures(aniso);
+  const tex = { value: drawn };
+  const nor = { value: reliefMaps(r, drawn, WALLS, true, aniso).texture };
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
   m.customProgramCacheKey = () => 'facade';
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, u, { uFacade: tex });
+    Object.assign(sh.uniforms, u, { uFacade: tex, uFacadeN: nor });
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aFac; attribute vec2 aCell; flat varying vec4 vFac; varying vec2 vCell; varying vec3 vWp; varying vec3 vWn;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFac = aFac; vCell = aCell; vWp = (modelMatrix * vec4(position, 1.0)).xyz; vWn = normal;');
+      .replace('#include <common>', '#include <common>\nattribute vec4 aFac; attribute vec2 aCell; attribute float aLow; flat varying vec4 vFac; varying vec2 vCell; varying vec3 vWp; varying vec3 vWn; varying float vUp;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFac = aFac; vCell = aCell; vWp = (modelMatrix * vec4(position, 1.0)).xyz; vWn = normal; vUp = position.y - aLow;');
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        uniform highp sampler2DArray uFacade; uniform float uNight; uniform float uDim; uniform float uRooms;
+        uniform highp sampler2DArray uFacade; uniform highp sampler2DArray uFacadeN; uniform float uNight; uniform float uDim; uniform float uRooms;
         flat varying vec4 vFac; varying vec2 vCell; varying vec3 vWp; varying vec3 vWn;
+        varying float vUp; // hauteur au-dessus du trottoir
         ${NOISE}
-        float gWall; float gGloss; vec3 gRoom;
+        float gWall; float gGloss; vec3 gRoom; vec4 gNor; vec2 gCell; float gSill;
+        ${TBN}
         /** Pièce vue à travers la vitre : on cherche le premier mur que rencontre le regard. */
         vec3 roomColor(vec2 cell, vec2 f, vec3 N, float layer, float far){
           vec2 r = h22(cell + vFac.y * 0.137);
@@ -91,18 +103,27 @@ export function facadeMaterial(u: CityUniforms, aniso: number): THREE.MeshStanda
       )
       .replace(
         '#include <map_fragment>',
-        `vec4 fac = texture(uFacade, vec3(vCell * 0.5, vFac.x));
-        gWall = fac.a; gGloss = 0.0; gRoom = vec3(0.0);
-        vec3 N0 = normalize(vWn);
+        `vec3 N0 = normalize(vWn);
         float up = step(0.35, abs(N0.y));
+        // la vitre est vingt centimètres derrière le mur : le regard entre de biais dans l'embrasure et peut buter sur son côté
+        gCell = vCell; gSill = 0.0; vec4 fac = texture(uFacade, vec3(vCell * 0.5, vFac.x)); vec2 fx = dFdx(vCell) * 0.5, fy = dFdy(vCell) * 0.5; float fpx = max(length(fx), length(fy)) * 512.0;
+        if (fac.a < 0.5 && up < 0.5 && fpx < 5.0) {
+          vec3 Vw = normalize(vWp - cameraPosition), Tw = vec3(N0.z, 0.0, -N0.x); float vn_ = max(-dot(Vw, N0), 0.12);
+          vec2 st = vec2(dot(Vw, Tw), Vw.y) / vn_ * (vFac.x < 1.5 || abs(vFac.x - 15.0) < 0.5 ? 0.05 : 0.2) / vec2(vFac.z, vFac.w); st = clamp(st, vec2(-0.22), vec2(0.22)) * (1.0 - smoothstep(2.0, 5.0, fpx));
+          for (int i = 1; i <= 4; i++) { vec4 c = textureGrad(uFacade, vec3((vCell + st * float(i) * 0.25) * 0.5, vFac.x), fx, fy); if (c.a > 0.5) { fac = c; gSill = 1.0 - 0.13 * float(i); break; } }
+          if (gSill == 0.0) { gCell = vCell + st; fac = textureGrad(uFacade, vec3(gCell * 0.5, vFac.x), fx, fy); }
+        }
+        gNor = textureGrad(uFacadeN, vec3(gCell * 0.5, vFac.x), fx, fy);
+        gWall = fac.a; gGloss = 0.0; gRoom = vec3(0.0);
         vec3 mur = fac.rgb / max(fac.a, 0.05);
         // taches larges : deux murs voisins ne sont jamais exactement pareils
         mur *= 0.86 + 0.28 * vn(vWp.xz * 0.21 + vWp.y * 0.17);
-        mur *= 0.8 + 0.2 * smoothstep(0.0, 1.6, vWp.y);
+        mur *= 0.8 + 0.2 * smoothstep(0.0, 1.6, vUp);
+        if (gSill > 0.0) mur *= 0.42 + 0.3 * gSill; // côté de l'embrasure, moins éclairé
         if (gWall < 0.97 && up < 0.5) {
-          vec2 cell = floor(vCell);
+          vec2 cell = floor(gCell);
           float px = max(fwidth(vCell.x), fwidth(vCell.y));
-          gRoom = roomColor(cell, vCell - cell, N0, vFac.x, smoothstep(0.25, 0.8, px)) * (1.0 - 0.75 * uDim);
+          gRoom = roomColor(cell, gCell - cell, N0, vFac.x, smoothstep(0.25, 0.8, px)) * (1.0 - 0.75 * uDim);
           bool mirror = vFac.x < 1.5 || abs(vFac.x - 15.0) < 0.5;
           gGloss = mirror ? 0.62 : 0.12;
           if (mirror) gRoom *= 0.62;
@@ -111,16 +132,18 @@ export function facadeMaterial(u: CityUniforms, aniso: number): THREE.MeshStanda
         diffuseColor.rgb *= mix(vitre, mur, gWall);`,
       )
       .replace('#include <color_fragment>', 'diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vColor.rgb, gWall) * (1.0 - 0.62 * uDim);')
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.07, 0.9, gWall);')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.05, gNor.b, gWall);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        { float near = 1.0 - smoothstep(60.0, 190.0, length(vViewPosition)); vec2 b = (gNor.xy * 2.0 - 1.0) * near * step(0.5, gWall) * (1.0 - 0.8 * step(0.01, gSill)); if (near > 0.0) normal = bumped(normal, -vViewPosition, vCell, b); }`)
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gGloss * (1.0 - gWall);')
       .replace(
         '#include <emissivemap_fragment>',
         `totalEmissiveRadiance += gRoom * (1.0 - gWall);
         // lueur des lampadaires sur le bas des façades
-        totalEmissiveRadiance += uNight * (1.0 - uDim) * mur * vColor.rgb * vec3(1.0, 0.62, 0.3) * 0.16 * exp(-max(vWp.y, 0.0) / 5.5) * (1.0 - up) * gWall;`,
+        totalEmissiveRadiance += uNight * (1.0 - uDim) * mur * vColor.rgb * vec3(1.0, 0.62, 0.3) * 0.16 * exp(-max(vUp, 0.0) / 5.5) * (1.0 - up) * gWall;`,
       );
     // au fond des rues, on voit moins de ciel qu'en haut des tours
-    daylight(sh, 'mix(0.42, 0.62, smoothstep(0.0, 45.0, vWp.y))');
+    daylight(sh, 'mix(0.56, 0.8, smoothstep(0.0, 45.0, vUp))');
   };
   return m;
 }
@@ -129,26 +152,32 @@ export function facadeMaterial(u: CityUniforms, aniso: number): THREE.MeshStanda
  * Sols : une seule matière pour les rues, trottoirs, pelouses, plages et ponts. Le marquage est calculé, pas dessiné dans une image : il reste net
  * sous les roues comme à cent mètres.
  */
-export function groundMaterial(u: CityUniforms, aniso: number, size: number): THREE.MeshStandardMaterial {
-  const tex = { value: groundTextures(aniso, size) };
+export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: THREE.WebGLRenderer): THREE.MeshStandardMaterial {
+  const drawn = groundTextures(aniso, size);
+  const tex = { value: drawn };
+  const nor = { value: reliefMaps(r, drawn, SOILS, false, aniso).texture };
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
   m.customProgramCacheKey = () => 'sol';
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, u, { uSol: tex });
+    Object.assign(sh.uniforms, u, WET, { uSol: tex, uSolN: nor });
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aRoad; attribute vec2 aSol; varying vec4 vRoad; flat varying vec2 vSol; varying vec3 vWp;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoad = aRoad; vSol = aSol; vWp = (modelMatrix * vec4(position, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nattribute vec4 aRoad; attribute vec2 aSol; varying vec4 vRoad; flat varying vec2 vSol; varying vec3 vWp; varying float vNy;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoad = aRoad; vSol = aSol; vNy = normal.y; vWp = (modelMatrix * vec4(position, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        uniform highp sampler2DArray uSol; uniform float uNight; uniform float uDim; uniform float uTime;
-        varying vec4 vRoad; flat varying vec2 vSol; varying vec3 vWp;
+        uniform highp sampler2DArray uSol; uniform highp sampler2DArray uSolN; uniform float uNight; uniform float uDim; uniform float uTime;
+        varying vec4 vRoad; flat varying vec2 vSol; varying vec3 vWp; varying float vNy;
         ${NOISE}
-        float gRough; float gHeight; float gPaint;
+        ${WET_READ}
+        float gRough; float gHeight; float gPaint; vec4 gNor; vec2 gUv; float gBump;
+        ${TBN}
         /** Bande de largeur w centrée en c, lissée à un pixel près. */
         float ln(float x, float c, float w){ float a = max(fwidth(x), 1e-4); return clamp(0.5 - (abs(x - c) - w * 0.5) / a, 0.0, 1.0) * min(1.0, w / a); }
-        float dash(float s, float period, float on){ return ln(mod(s + on * 0.5, period), on * 0.5, on); }
+        /** Même bande répétée à chaque période ; de loin elle se fond en sa teinte moyenne. La pente se lit sur x, qui ne saute pas d'une période à l'autre. */
+        float rep(float x, float period, float c, float w){ float a = max(fwidth(x), 1e-4), d = abs(mod(x - c + period * 0.5, period) - period * 0.5); return mix(clamp(0.5 - (d - w * 0.5) / a, 0.0, 1.0) * min(1.0, w / a), w / period, smoothstep(0.4 * period, period, a)); }
+        float dash(float s, float period, float on){ return rep(s, period, 0.0, on); }
         float box(vec2 p, vec2 c, vec2 h){ return ln(p.x, c.x, 2.0 * h.x) * ln(p.y, c.y, 2.0 * h.y); }
         float arrow(vec2 p){ // flèche « tout droit », longue de 4 m
           float s = box(p, vec2(0.0, 1.3), vec2(0.08, 1.3));
@@ -167,7 +196,7 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
             bool av = k > 1.5;
             float w = vSol.y;
             // passage piéton en bandes, ligne d'arrêt du côté qui arrive
-            o.x += step(1.0, e) * step(e, 4.4) * ln(mod(x + 0.45, 0.9), 0.45, 0.45) * step(a, w * 0.5 - 0.5) * ln(e, 2.7, 3.0);
+            o.x += step(1.0, e) * step(e, 4.4) * rep(x + 0.45, 0.9, 0.45, 0.45) * step(a, w * 0.5 - 0.5) * ln(e, 2.7, 3.0);
             o.x += ln(e, 5.6, 0.45) * step(0.0, x * side) * step(a, w * 0.5 - 0.3);
             o.y += open * (ln(a, 0.16, 0.11));
             if (av) {
@@ -178,15 +207,15 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
             }
             // places de stationnement
             float edge = w * 0.5 - 2.45;
-            o.x += step(9.0, e) * step(edge, a) * ln(mod(s, 6.4), 3.2, 0.1) * step(a, w * 0.5 - 0.15) * 0.8;
+            o.x += step(9.0, e) * step(edge, a) * rep(s, 6.4, 3.2, 0.1) * step(a, w * 0.5 - 0.15) * 0.8;
           } else if (k < 3.5) {
             // chaussée du boulevard, à sens unique, 12 m
-            o.x += step(1.0, e) * ln(mod(x + 0.45, 0.9), 0.45, 0.45) * ln(e, 2.7, 3.0) * step(a, 5.8);
+            o.x += step(1.0, e) * rep(x + 0.45, 0.9, 0.45, 0.45) * ln(e, 2.7, 3.0) * step(a, 5.8);
             o.x += step(L * 0.5, s) * ln(e, 5.6, 0.45) * step(a, 5.8);
             o.y += open * ln(x, -5.75, 0.11);
             o.x += open * (ln(x, -2.2, 0.12) + ln(x, 1.3, 0.12)) * dash(s, 12.0, 3.0);
             o.x += open * ln(x, 3.5, 0.1);
-            o.x += step(9.0, e) * step(3.5, x) * ln(mod(s, 6.4), 3.2, 0.1) * 0.8;
+            o.x += step(9.0, e) * step(3.5, x) * rep(s, 6.4, 3.2, 0.1) * 0.8;
             o.x += step(L * 0.5, s) * (arrow(vec2(x + 4.0, e - 9.0)) + arrow(vec2(x + 0.45, e - 9.0)));
           } else if (k < 4.5) {
             // autoroute : deux chaussées de trois voies
@@ -198,8 +227,8 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
           else if (k < 6.5) { o.y += ln(a, 0.14, 0.1); o.x += ln(a, 4.75, 0.12); }
           else if (k < 7.5) {
             // parking : épis perpendiculaires de part et d'autre d'une allée
-            o.x += ln(mod(x, 2.75), 1.375, 0.1) * step(3.2, abs(s)) * step(abs(s), 8.2);
-          } else if (k < 8.5) o.x += 0.55 * max(ln(mod(x + 5.0, 10.0), 5.0, 0.07), ln(mod(s + 5.0, 10.0), 5.0, 0.07));
+            o.x += rep(x, 2.75, 1.375, 0.1) * step(3.2, abs(s)) * step(abs(s), 8.2);
+          } else if (k < 8.5) o.x += 0.55 * max(rep(x + 5.0, 10.0, 5.0, 0.07), rep(s + 5.0, 10.0, 5.0, 0.07));
           return min(o, vec2(1.0));
         }`,
       )
@@ -208,11 +237,12 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
         `float ly = vSol.x;
         float tile = ly < 0.5 ? 0.21 : ly < 1.5 ? 0.1667 : ly < 4.5 ? 0.16 : ly < 5.5 ? 0.42 : ly < 6.5 ? 0.125 : 0.42;
         vec2 uvw = (vRoad.w > 3.5 && vRoad.w < 6.5 ? vRoad.xy : ly > 6.5 ? vWp.zx : vWp.xz) * tile; // planches en travers de la jetée
-        vec4 t1 = texture(uSol, vec3(uvw, ly));
+        vec4 t1 = texture(uSol, vec3(uvw, ly)); gUv = uvw; gNor = texture(uSolN, vec3(uvw, ly)); gBump = 1.0;
         float macro = vn(vWp.xz * 0.043) * 0.6 + vn(vWp.xz * 0.31) * 0.4;
         if (ly < 4.5 && ly != 1.0) {
           vec4 t2 = texture(uSol, vec3(uvw.yx * 0.37 + 0.31, ly));
           t1 = mix(t1, t2, 0.42);
+          vec4 n2 = texture(uSolN, vec3(uvw.yx * 0.37 + 0.31, ly)); gNor = vec4(0.5 + (gNor.xy - 0.5) * 0.8 + (n2.yx - 0.5) * 0.5, mix(gNor.ba, n2.ba, 0.42));
         }
         vec3 sol = t1.rgb * (0.82 + 0.36 * macro);
         if (vWp.z < -1236.0 && ly > 3.5 && ly < 4.5) {
@@ -222,7 +252,7 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
           float touffe = smoothstep(0.7 - 0.36 * vert, 0.88 - 0.3 * vert, t);
           sol = mix(sol, vec3(0.075, 0.092, 0.04) * (0.6 + 0.9 * vn(vWp.xz * 5.3)), touffe * 0.78);
         }
-        gHeight = t1.a; gRough = ly < 0.5 ? 0.86 : 0.95; gPaint = 0.0;
+        gHeight = t1.a; gRough = gNor.b; gPaint = 0.0; sol *= mix(1.0, gNor.a, ly < 0.5 ? 0.25 : 0.55);
         if (ly < 0.5) {
           // reprises d'enrobé, plus sombres, et usure claire
           vec2 c = floor(vWp.xz / vec2(9.0, 5.0));
@@ -243,24 +273,22 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
         gPaint = max(pt.x, pt.y) * worn;
         sol = mix(sol, pt.y > pt.x ? vec3(0.78, 0.52, 0.07) : vec3(0.72), gPaint * 0.92);
         // eau peu profonde et sable mouillé
-        if (vSol.y < -0.5) { sol = mix(vec3(0.03, 0.08, 0.085), vec3(0.06, 0.13, 0.13), macro); gRough = 0.3; gHeight = vn(vWp.xz * 1.7 + uTime * 0.6); }
+        if (vSol.y < -0.5) { sol = mix(vec3(0.03, 0.08, 0.085), vec3(0.06, 0.13, 0.13), macro); gRough = 0.12; gBump = 0.0; }
+        gRough = mix(gRough, 0.62, gPaint);
+        if (vSol.y > -0.5) wetLook(vWp, vNy, ly < 1.5 || ly > 4.5 ? 1.0 : 0.0, sol, gRough);
         diffuseColor.rgb *= sol * (1.0 - 0.7 * uDim);`,
       )
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(gRough, 0.62, gPaint);')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRough;')
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n reflectedLight.indirectSpecular = wetMirror(reflectedLight.indirectSpecular, vWp, inverseTransformDirection(normal, viewMatrix), saturate(dot(normal, geometryViewDir)));')
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
         {
-          // relief du revêtement, seulement là où on peut le voir
-          float near = 1.0 - smoothstep(14.0, 34.0, length(vViewPosition));
-          if (near > 0.0) {
-            vec3 dx = dFdx(vViewPosition), dy = dFdy(vViewPosition);
-            float hx = dFdx(gHeight), hy = dFdy(gHeight);
-            vec3 r1 = cross(dy, normal), r2 = cross(normal, dx);
-            float det = dot(dx, r1);
-            vec3 g = sign(det) * (hx * r1 + hy * r2);
-            normal = normalize(abs(det) * normal + g * 0.011 * near);
-          }
+          // relief du revêtement ; dans une flaque, l'eau le recouvre
+          float near = gBump * (1.0 - smoothstep(35.0, 130.0, length(vViewPosition)));
+          if (near > 0.0) normal = bumped(normal, -vViewPosition, gUv, (gNor.xy * 2.0 - 1.0) * near * (1.0 - 0.6 * gPaint) * (1.0 - gPud) * (1.0 - 0.45 * gWet));
+          vec2 r = wetSlope(vWp, length(vViewPosition));
+          if (gWet > 0.0) normal = normalize(normal + (viewMatrix * vec4(-r.x, 0.0, -r.y, 0.0)).xyz);
         }`,
       )
       .replace(
@@ -282,7 +310,7 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
           totalEmissiveRadiance += uNight * (1.0 - uDim) * town * diffuseColor.rgb * vec3(1.0, 0.67, 0.36) * (0.13 + 1.9 * pool);
         }`,
       );
-    daylight(sh, '0.52');
+    daylight(sh, '0.78');
   };
   return m;
 }
@@ -290,47 +318,4 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number): TH
 export function signMaterial(aniso: number): THREE.MeshStandardMaterial {
   const t = signTexture(aniso);
   return new THREE.MeshStandardMaterial({ map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.12, roughness: 0.55, side: THREE.DoubleSide });
-}
-
-/** Mer : houle en mouvement, transparente au bord. */
-export function seaMaterial(u: CityUniforms): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0x0d3a4a, roughness: 0.12, metalness: 0.05, transparent: true, opacity: 0.94 });
-  m.customProgramCacheKey = () => 'mer';
-  m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, u);
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWp = (modelMatrix * vec4(position, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uTime; uniform float uDim; uniform float uNight; varying vec3 vWp;
-        ${NOISE}
-        float swell(vec2 p){
-          float t = uTime;
-          return 0.5 * sin(p.x * 0.11 + t * 0.9 + 1.7 * vn(p * 0.02)) + 0.3 * vn(p * 0.35 + vec2(t * 0.45, t * 0.2)) + 0.18 * vn(p * 1.1 - vec2(t * 0.7, -t * 0.5)) + 0.07 * vn(p * 3.2 + t); }`,
-      )
-      .replace(
-        '#include <map_fragment>',
-        `float shore = vWp.x + 575.0;                      // m depuis le haut de la plage (négatif au large)
-        float lap = -63.5 + 2.6 * sin(uTime * 0.55 + vWp.z * 0.03) + 3.0 * vn(vec2(vWp.z * 0.06, uTime * 0.12));
-        float sandy = step(vWp.z, -236.0);
-        float foam = sandy * (smoothstep(5.0, 0.0, abs(shore - lap)) * (0.5 + 0.5 * vn(vWp.xz * 1.3 + uTime * 0.3))
-          + smoothstep(2.2, 0.0, abs(shore - lap + 15.0 + 4.0 * vn(vWp.zz * 0.04))) * vn(vWp.xz * 0.9 + uTime * 0.2));
-        diffuseColor.rgb = mix(mix(vec3(0.02, 0.10, 0.15), vec3(0.09, 0.33, 0.36), smoothstep(-190.0, -60.0, shore) * sandy), vec3(0.9), clamp(foam, 0.0, 1.0));
-        diffuseColor.rgb *= 1.0 - 0.6 * uDim;
-        // l'eau s'amincit jusqu'au sable
-        diffuseColor.a = mix(0.97, clamp(foam, 0.0, 0.9), sandy * smoothstep(-100.0, -60.5, shore));`,
-      )
-      .replace(
-        '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
-        {
-          float e = 0.25; float fade = 1.0 - smoothstep(120.0, 900.0, length(vViewPosition));
-          float h0 = swell(vWp.xz), hx = swell(vWp.xz + vec2(e, 0.0)), hz = swell(vWp.xz + vec2(0.0, e));
-          vec3 nw = normalize(vec3(-(hx - h0) / e * (0.12 + 0.5 * fade), 1.0, -(hz - h0) / e * (0.12 + 0.5 * fade)));
-          normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
-        }`,
-      );
-  };
-  return m;
 }
