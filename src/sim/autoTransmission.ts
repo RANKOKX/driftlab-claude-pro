@@ -102,12 +102,18 @@ export class AutoTransmission {
       const upRpm = (mood > 0 ? 4400 + 2600 * throttle : mood < 0 ? 2500 + 3900 * throttle : 3200 + 3400 * throttle) * k;
       const downRpm = Math.max((mood > 0 ? 2350 + 1200 * throttle : mood < 0 ? 1450 + 1000 * throttle : 1700 + 1100 * throttle) * k, idle + 320 + 260 * throttle);
       const g = s.targetGear;
-      // embrayage ouvert ou convertisseur qui glisse : c'est le régime de la boîte qui compte
-      const rpm = smooth && s.syncRpm !== undefined ? Math.max(s.syncRpm, s.rpm > upRpm * 1.12 ? s.rpm : 0) : s.rpm;
-      if (rpm > upRpm && g < s.gearCount) wanted = g + 1;
-      else if (rpm < downRpm && g > 1) {
-        const predicted = (rpm * s.ratioOf(g - 1)) / s.ratioOf(g);
-        if (predicted < upRpm - 400 * k) wanted = g - 1;
+      // Embrayage ou convertisseur qui glisse : c'est le régime de la boîte, donc la vitesse des roues, qui décide. Un moteur qui s'emballe à
+      // l'arrêt ne doit pas faire monter les rapports : la voiture se traînerait en quatrième.
+      const box = s.syncRpm ?? s.rpm;
+      const racing = smooth ? box > upRpm || s.rpm > upRpm * 1.12 : s.rpm > upRpm;
+      const low = smooth ? box : Math.min(s.rpm, box);
+      if (racing && box > 0.72 * upRpm && g < s.gearCount) wanted = g + 1;
+      else if (low < downRpm && g > 1) {
+        // après un gros freinage ou un choc, il descend directement au rapport qui convient
+        const at = (q: number): number => (Math.max(low, 0) * s.ratioOf(q)) / s.ratioOf(g);
+        let to = g;
+        while (to > 1 && at(to) < downRpm && at(to - 1) < upRpm - 400 * k) to--;
+        wanted = to;
       }
       if (still && throttle < 0.05 && g > 1) wanted = 1;
     }

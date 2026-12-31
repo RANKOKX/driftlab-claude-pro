@@ -51,6 +51,14 @@ L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, 
 - **Roues** : couple reçu par chaque roue ; avec quatre roues motrices, répartition automatique, ponts bloqués ou deux roues.
 - **Carte**, **Voiture** (pneus, phares, portières, vitres, nitro) et **Lumière** (couleur et effet des LED).
 
+## Stations-service
+
+Deux stations essence (boulevard des Palmiers, et sortie de la voie rapide près de l'aérodrome) et une grande station électrique de douze bornes dans les docks, toutes sur la carte. S'arrêter à côté d'une pompe ou d'une borne suffit : le pompiste fait couper le contact, décroche le pistolet, fait le tour de la voiture s'il le faut, ouvre la trappe, remplit, referme et relance le moteur. Accélérer pendant le plein, c'est repartir tout de suite. Tout est gratuit.
+
+- Un plein complet prend 15 à 20 s selon la taille du réservoir ; une recharge complète, une minute (la puissance baisse au-dessus de 70 %, comme sur une vraie batterie).
+- La trappe à carburant et la prise de charge ne sont jamais du même côté ; leur dessin est relevé sur la tôle de chaque carrosserie, et le goulot de la vue technique y arrive.
+- Panne sèche loin de tout (General et mobile) : un bidon de 6 L arrive au bout de deux secondes ; batterie 12 V à plat : coup de booster.
+
 ## Connexion Google et sauvegarde (Firebase)
 
 Voitures créées, voiture en cours et dernier endroit sont gardés sur l'appareil. Avec la connexion Google, ils suivent le joueur partout. À relier une seule fois, gratuitement :
@@ -111,7 +119,7 @@ La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, mont
 - La mer a de vraies vagues : la voiture y flotte, se remplit d'eau, puis coule. `R` pour revenir.
 
 ### Réglages (Échap)
-Qualité (auto, basse, moyenne, haute, ultra), puis chaque effet séparément : ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. En qualité auto, si l'image ralentit, le jeu allège d'abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.
+Qualité (auto, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. **Priorité à la fluidité** baisse la netteté quand l'image ralentit, à toutes les qualités. En qualité auto, si l'image ralentit, le jeu allège d'abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.
 
 ## Contrôles
 
@@ -142,7 +150,7 @@ Version de développement. En GENERAL, `K` montre les touches utiles pour jouer.
 | Phares | J |
 | Essais batterie : décharger / batterie neuve | U / Y |
 | Pousser la voiture (démarrage à l'élan) | Tab |
-| Faire le plein (maintenir, à l'arrêt, moteur coupé) | P |
+| Faire le plein sur place (Experimental ; maintenir, à l'arrêt, moteur coupé) | P |
 | Essais : percer le réservoir / étincelle / explosion forcée | L / O / Retour arrière |
 | Répartition de freinage avant/arrière | `]` / `[` (ou pavé `+` / `-`) |
 | Caméra | C (poursuite, intérieur, inspection, libre) |

@@ -9,6 +9,16 @@ export interface Spot {
 }
 
 const CELL = 40;
+/** Champ de vision (à plat) : direction du regard, cosinus du demi-angle devant, et derrière (rétroviseurs ; −1 : tout, 2 : rien). */
+export interface Sight {
+  x: number;
+  z: number;
+  front: number;
+  back: number;
+}
+export const ALL_ROUND: Sight = { x: 1, z: 0, front: -1, back: -1 };
+/** Autour de la caméra, tout est gardé : ombres, reflets et objets qui dépassent dans l'image. */
+const KEEP = 45;
 const UP = new THREE.Vector3(0, 1, 0);
 const N = new THREE.Vector3();
 const T = new THREE.Quaternion();
@@ -111,11 +121,20 @@ export class Pool {
       }
   }
 
-  update(x: number, z: number, k: number): void {
-    if (!this.dirty && Math.hypot(x - this.cx, z - this.cz) < 7) return;
+  private readonly seen: Sight = { ...ALL_ROUND };
+  private k = 0;
+  /**
+   * Ce qui est derrière la caméra ou sur ses côtés n'est pas envoyé à la carte graphique. La liste n'est refaite que si la caméra a avancé de
+   * quelques mètres ou tourné de quelques degrés : `sight` contient déjà la marge qu'il faut.
+   */
+  update(x: number, z: number, k: number, sight: Sight = ALL_ROUND): void {
+    const o = this.seen;
+    if (!this.dirty && k === this.k && Math.hypot(x - this.cx, z - this.cz) < 7 && o.front === sight.front && o.back === sight.back && o.x * sight.x + o.z * sight.z > 0.993) return;
     this.dirty = false;
+    this.k = k;
     this.cx = x;
     this.cz = z;
+    Object.assign(o, sight);
     const [r0, r1] = [this.reach[0] * k, this.reach[1] * k];
     const lim = this.far ? r0 * r0 : r1 * r1;
     let n = 0;
@@ -123,7 +142,13 @@ export class Pool {
     const [A, B] = [this.near, this.far];
     const capA = A.instanceMatrix.count;
     const capB = B?.instanceMatrix.count ?? 0;
+    const { x: sx, z: sz, front, back } = sight;
+    const all = front <= -1;
     this.around(x, z, r1, (i, d) => {
+      if (!all && d > KEEP * KEEP) {
+        const c = ((this.mat[16 * i + 12] - x) * sx + (this.mat[16 * i + 14] - z) * sz) / Math.sqrt(d);
+        if (c < front && -c < back) return;
+      }
       if (d < lim && n < capA) {
         this.copy(i, A, n++);
       } else if (B && f < capB) this.copy(i, B, f++);

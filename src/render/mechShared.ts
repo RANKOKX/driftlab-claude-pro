@@ -179,6 +179,8 @@ export const C_EX = new THREE.Color(0x8d8178);
 
 /** Ce que le reste du jeu attend d'une mécanique dessinée, qu'elle soit celle de la voiture d'origine ou d'une voiture du garage. */
 export interface MechView {
+  /** À appeler à la place de `update` quand la caisse cache tout : seul le levier bouge. */
+  idle(dt: number, rate: number): void;
   readonly clock: VisualClock;
   /** Groupe qui porte le moteur (il bascule sur ses supports). */
   readonly engine: THREE.Group;

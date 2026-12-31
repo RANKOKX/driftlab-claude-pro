@@ -1,5 +1,6 @@
 import { ROUTES, along, nearestOn } from '../city/country';
-import { CityMap } from '../city/map';
+import { CityMap, stationPin } from '../city/map';
+import { STATIONS } from '../city/stationSites';
 import type { Place } from '../city/layout';
 import { LANE, PAINT, ROADS, roadRect } from '../city/roads';
 import { lift } from '../city/relief';
@@ -53,9 +54,26 @@ export class MapPanel {
     close.addEventListener('click', () => this.toggle(false));
     head.append(close);
     side.append(head);
+    // le plein d'abord : trois raccourcis, avec la même pastille que sur la carte
+    const fill = document.createElement('div');
+    fill.className = 'pleins';
+    for (const s of STATIONS) {
+      const p = map.plan.places.find((q) => q.id === s.id)!;
+      const pin = document.createElement('canvas');
+      pin.width = pin.height = 60;
+      stationPin(pin.getContext('2d')!, 30, 30, 29, s.kind === 'essence');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.title = p.name;
+      b.append(pin, Object.assign(document.createElement('b'), { textContent: s.kind === 'essence' ? 'Essence' : 'Électrique' }), Object.assign(document.createElement('span'), { textContent: s.short }));
+      b.addEventListener('click', () => this.pick(p));
+      fill.append(b);
+    }
+    side.append(fill);
     const list = document.createElement('div');
     list.className = 'places';
     for (const p of map.plan.places) {
+      if (STATIONS.some((s) => s.id === p.id)) continue;
       const b = document.createElement('button');
       b.type = 'button';
       b.append(Object.assign(document.createElement('b'), { textContent: p.name }), Object.assign(document.createElement('span'), { textContent: WHY[p.id] ?? '' }));
@@ -181,6 +199,7 @@ export class MapPanel {
     g.drawImage(b, w / 2 - this.cx * k, h / 2 - this.cy * k, b.width * k, b.height * k);
     const dot = 5 * px;
     for (const q of this.map.plan.places) {
+      if (STATIONS.some((s) => s.id === q.id)) continue;
       const [x, y] = to(q);
       g.beginPath();
       g.arc(x, y, dot, 0, 7);
@@ -190,6 +209,7 @@ export class MapPanel {
       g.fill();
       g.stroke();
     }
+    for (const s of STATIONS) stationPin(g, ...to({ x: s.frame.X, z: s.frame.Z }), 12 * px, s.kind === 'essence');
     const [x, y] = to(p);
     g.save();
     g.translate(x, y);

@@ -31,6 +31,8 @@ import { buildRimStyle } from './parts/rimStyles';
 import { DISC_FACE_IN, DISC_FACE_OUT, buildBrake, buildTireGeometry, type Tread } from './parts/wheelParts';
 import { cyl, merge } from './geo';
 import { buildFuelParts } from './parts/fuelParts';
+import { Flaps } from './flaps';
+import { portsOf } from '../sim/ports';
 import { ARROWS, Focus, type System } from './focus';
 import type { MechView } from './mechShared';
 import { Mechanics } from './mechanics';
@@ -146,6 +148,8 @@ export class CarView {
   /** Caisse fabriquée d'après la configuration du garage ; `null` : modèle 3D d'origine. */
   gen: GenBody | null = null;
   panels: Shell | null = null;
+  /** Trappe à carburant et prise de charge. */
+  flaps: Flaps | null = null;
   private readonly baseColors = new Map<THREE.Material, THREE.Color>();
   private lastChar = -1;
   private holeMarker: THREE.Mesh | null = null;
@@ -276,7 +280,7 @@ export class CarView {
   private buildFuelTank(): void {
     const { m, v } = this;
     const spec = v.spec.fuel;
-    const f = buildFuelParts(spec);
+    const f = buildFuelParts(spec, portsOf(v).carburant?.at);
     const FU: System[] = ['carburant'];
     const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
     shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
@@ -512,6 +516,10 @@ export class CarView {
       for (const o of [...cg.children]) if (o !== upright) guts.add(o);
       cg.add(guts);
       this.guts.push(guts);
+      const main = new Set<THREE.Object3D>(wheel.children);
+      upright.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh && o.castShadow && !main.has(o)) this.minor.push(o as THREE.Mesh);
+      });
       this.focus.tag(cg, CH); // tout le reste du coin : bras, fusée, ressort, amortisseur, jante, pneu
       this.corners.push(cv);
     });
@@ -664,10 +672,13 @@ export class CarView {
     cv.upright.rotation.x = -(p.uprightAngle - g.uprightAngle0);
     cv.steerPivot.quaternion.setFromAxisAngle(cv.kpAxis, (link ? link.phi : 0) + c.bent * c.side);
     cv.spin.rotation.z = -(c.spin - c.omega * lag); // interpolation entre deux pas physiques
+    // bras, ressorts, arbres et flexibles : posés seulement quand on peut les voir
+    const near = rest || this.lod === 1 || this.lod < 0;
     // rougeoiement : rouge sombre dès ~250 °C (lisibilité), orange vif vers 800 °C
     const heat = smoothstep(230, 800, c.temp);
     cv.discMat.emissive.setRGB(0.55 + 0.45 * heat, 0.02 + 0.42 * heat * heat, 0.0);
     cv.discMat.emissiveIntensity = heat * 2.4;
+    if (!near) return;
     // garnitures : elles se rapprochent du disque avec la pression d'étrier et s'amincissent avec l'usure
     const bs = this.v.brakes;
     const gap = bs.padGap(cv.index);
@@ -763,7 +774,7 @@ export class CarView {
     }
 
     // flexible de frein : du point fixe sur la caisse à l'étrier, il suit le débattement et le braquage
-    if (!rest) {
+    if (!rest && this.bare) {
       const start = this.mech.hoseStart[cv.index];
       const k = c.axle.brake.discRadius / 0.165;
       const endP = cv.hub.localToWorld(tmpA.set(-0.13 * k, 0.09 * k, -0.06));
@@ -779,17 +790,23 @@ export class CarView {
     const { v } = this;
     this.root.position.copy(pos);
     this.root.quaternion.copy(quat);
-    this.root.updateMatrixWorld(true);
+    this.root.updateWorldMatrix(true, false);
     const real = dt / Math.max(rate, 1e-3);
     if (this.see.update(real, this.root)) this.applyBody();
-    this.mech.update(dt, rate, this.slowParts);
-    this.links.update();
+    const bare = this.bared();
+    if (this.live && this.drivelineGroup.parent !== this.mechGroup) this.mechGroup.add(this.drivelineGroup);
+    this.expose(bare);
+    if (bare || this.live) {
+      this.mech.update(dt, rate, this.slowParts);
+      this.links.update();
+      this.updateFuelTank();
+    } else this.mech.idle(dt, rate);
     this.cockpit.update(real, v, this.night, this.mech.shift);
+    this.flaps?.update(real);
     this.updateBody(dt);
 
     this.updateCornersAll(lag);
     this.placeWheels();
-    this.updateFuelTank();
     this.updateChar();
     const braking = v.brakeEff > 0.05 && v.electrical.voltage > 6;
     const hs = v.harness;
@@ -816,6 +833,35 @@ export class CarView {
     this.m.lampFront.emissiveIntensity = v.electrical.headlights && v.electrical.voltage > 9 ? 2.4 : 0.25;
   }
 
+  /** Fenêtre « moteur en direct » ouverte : la mécanique travaille même si la caisse la cache. */
+  live = false;
+  /** Recul de la caméra à la dernière image (m), et trou dans la tôle assez grand pour voir dedans (relevé à chaque nouvelle déformation). */
+  private away = 0;
+  private torn = { version: -1, open: false };
+  /**
+   * La mécanique se voit-elle ? En vue technique, capot ou malle ouverts, ou quand un choc a ouvert la voiture. Fermée, une voiture ne montre pas ses
+   * organes : ils ne sont alors ni dessinés, ni animés, ni même parcourus.
+   */
+  private bared(): boolean {
+    if (this.technical || this.see.open || this.mode > 0 || (!this.modelRes && !this.gen)) return true;
+    if (this.away > 32) return false;
+    const { v, torn } = this;
+    if (torn.version !== v.crash.version) {
+      torn.version = v.crash.version;
+      torn.open = Math.max(v.crash.regionCrush('avant'), v.crash.regionCrush('arrière'), v.crash.regionCrush('capot'), v.crash.regionCrush('coffre')) > 0.24;
+    }
+    return torn.open || v.bumpers.avant <= 0 || v.bumpers['arrière'] <= 0 || v.corners.some((c) => c.lost) || v.panels.some((p) => (p.spec.id === 'capot' || p.spec.id === 'coffre') && (p.detached || p.angle > 0.04));
+  }
+  private bare = true;
+  private expose(on: boolean): void {
+    this.drivelineGroup.visible = on;
+    if (on === this.bare) return;
+    this.bare = on;
+    // sortie de la voiture, la mécanique ne coûte plus rien : ses centaines de pièces ne sont plus visitées à chaque image
+    if (on) this.mechGroup.add(this.drivelineGroup);
+    else if (!this.live) this.drivelineGroup.removeFromParent();
+  }
+
   /** Tôle, portières, faisceau et lampes ; la mécanique apparaît dès qu'un panneau s'ouvre. */
   private updateBody(dt: number): void {
     const { v } = this;
@@ -823,8 +869,6 @@ export class CarView {
     if (!this.panels) this.deform.update();
     this.bodyTech.update(dt, this.see.open || this.mode > 0 ? (this.focus.current ?? 'ensemble') : null);
     if (!this.modelRes && !this.gen) return;
-    const peek = v.panels.some((p) => p.detached || p.angle > 0.04) || v.crash.absorbed > 4000;
-    this.drivelineGroup.visible = this.mode >= 1 || this.see.open || peek;
     for (const s of this.skins) if (s.mesh.userData.gone !== undefined) s.mesh.visible = !!s.mesh.userData.base && !s.mesh.userData.gone;
     const w = this.panels!.windshield;
     const g = this.see.clip(this.panels!.windshieldMaterial);
@@ -836,7 +880,7 @@ export class CarView {
   }
 
   private updateCornersAll(lag: number): void {
-    this.root.updateMatrixWorld(true);
+    this.mechGroup.updateWorldMatrix(true, false);
     for (const cv of this.corners) this.updateCorner(cv, false, lag);
   }
 
@@ -916,6 +960,7 @@ export class CarView {
     const coats = new Set<THREE.Material>();
     for (const mm of this.panels.meshes) for (const q of Array.isArray(mm.material) ? mm.material : [mm.material]) if ((q as THREE.MeshPhysicalMaterial).clearcoat > 0.5) coats.add(q);
     coats.forEach(wetPaint);
+    this.fitFlaps();
     this.buildMirrors();
     this.applyBody();
   }
@@ -932,7 +977,15 @@ export class CarView {
     for (const q of g.inside) this.addInterior(q);
     this.brakeLamps.push(...g.brakeLamps);
     [g.coats.paint, g.coats.roof, g.coats.hood, g.coats.shell, g.coats.kit].forEach(wetPaint);
+    this.fitFlaps();
     this.buildMirrors();
+  }
+
+  /** Pose les trappes sur la tôle terminée. */
+  private fitFlaps(): void {
+    const f = (this.flaps = new Flaps(portsOf(this.v), this.deform, this.panels!.exterior, this.gen?.coats.paint ?? this.m.paint));
+    this.root.add(f.group);
+    for (const q of f.skins) this.addSkin(q, false, true);
   }
 
   /** Glaces du modèle (une par portière) et glace centrale posée sur sa coque. */
@@ -982,15 +1035,20 @@ export class CarView {
     }
     for (const o of this.interior) o.visible = !full && this.mode < 2 && !(model && this.cabinStatic.includes(o));
     this.cockpit.controls.visible = this.mode < 2;
+    if (this.flaps) this.flaps.group.visible = !full && this.mode < 1;
     this.see.showGhosts(open && !full);
-    this.drivelineGroup.visible = !model || this.mode >= 1 || open;
+    this.expose(this.bared());
   }
 
   private readonly tireLod: { mesh: THREE.Mesh; fine: THREE.BufferGeometry; lite: THREE.BufferGeometry }[] = [];
+  /** Petites pièces des roues qui font de l'ombre, vues de près seulement. */
+  private readonly minor: THREE.Mesh[] = [];
   /** Bras, ressorts, amortisseurs, arbres de roue : cachés par la caisse fermée. */
   private readonly guts: THREE.Group[] = [];
   private lod = -1;
   private inside = false;
+  /** Qualité basse : l'habitacle ne garde que le volant, les compteurs et l'écran. */
+  trimmed = false;
 
   /** Vitres : fumées vues du dehors, presque claires vues du siège, noircies par un incendie. */
   private tint(): void {
@@ -1004,19 +1062,24 @@ export class CarView {
    * et la sculpture des pneus que l'œil ne distingue plus.
    */
   setDetail(distance: number, inside: boolean): void {
+    this.away = distance;
     if (inside !== this.inside) {
       this.inside = inside;
       this.tint();
     }
     const bare = this.technical || this.see.open || this.mode > 0;
-    const hurt = this.v.panels.some((p) => p.detached || p.angle > 0.04) || this.v.corners.some((c) => c.lost) || this.v.crash.absorbed > 4000;
-    const far = this.lod === 0 || this.lod === 2 ? 4.3 : 4.8; // petite hystérésis
+    const hurt = this.bare && distance < 14;
+    const far = this.lod === 0 || this.lod === 2 ? 3.4 : 3.9; // petite hystérésis
     const n = bare ? 1 : inside ? 2 : distance > far && !hurt ? 0 : 1;
+    // qualité basse : du siège, le poste garde ses compteurs, son écran et son volant ; pédales, leviers et boutons ne sont plus dessinés
+    this.cockpit.fine.visible = n > 0 && !(this.trimmed && inside);
+    this.cockpit.dash.visible = n > 0;
     if (n === this.lod) return;
     this.lod = n;
+    // de loin, l'ombre d'une roue est celle de son pneu et de sa jante : inutile d'y ajouter disque, étrier et fusée
+    for (const m of this.minor) m.castShadow = n === 1;
     for (const t of this.tireLod) t.mesh.geometry = n === 1 ? t.fine : t.lite;
     for (const g of this.guts) g.visible = n === 1;
-    this.cockpit.fine.visible = n > 0;
   }
 
   /** Isole un système (vue technique) ; `null` : toutes les pièces en matière réelle. */
@@ -1045,6 +1108,7 @@ export class CarView {
       for (const x of Array.isArray(q.material) ? q.material : [q.material]) if (x && !shared.has(x)) mats.add(x);
       if (q.userData.mat && !shared.has(q.userData.mat)) mats.add(q.userData.mat as THREE.Material);
     };
+    if (!this.drivelineGroup.parent) this.mechGroup.add(this.drivelineGroup);
     this.root.traverse(drop);
     this.looseWheels.traverse(drop);
     for (const t of this.tireLod) {

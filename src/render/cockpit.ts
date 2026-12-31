@@ -150,6 +150,8 @@ export class Cockpit {
   readonly controls = new THREE.Group();
   /** Pédales, levier, compteurs, voyants : les petites pièces des commandes. */
   readonly fine = new THREE.Group();
+  /** Compteurs et écran : toujours là vus du siège, quelle que soit la qualité. */
+  readonly dash = new THREE.Group();
   readonly wheel = new THREE.Group();
   readonly wheelSpin = new THREE.Group();
   readonly pedals: THREE.Group[] = [];
@@ -369,11 +371,12 @@ export class Cockpit {
     lamp('porte', -0.19, 0.03, R, (q) => q.panels.some((p) => p.isOpen));
 
     // ------------------------------------------------------------ écran central et boutons
-    this.screen = paper(SCREEN.w, SCREEN.h);
+    this.screen = paper(SCREEN.w * SCREEN.k, SCREEN.h * SCREEN.k);
     const sg = new THREE.Group();
-    facing(sg, v3(0.246, 0.318, 0.0), 0.16, -0.16);
-    put(roundedBox(0.262, 0.156, 0.014, 0.01).translate(0, 0, -0.008), piano, sg);
-    this.panel = put(new THREE.PlaneGeometry(0.248, 0.1424).translate(0, 0, 0.0006), this.screen.m, sg);
+    // grande dalle de 38 cm de diagonale, tournée vers le conducteur
+    facing(sg, v3(0.234, 0.326, 0.064), 0.16, -0.22);
+    put(roundedBox(0.346, 0.204, 0.014, 0.01).translate(0, 0, -0.008), piano, sg);
+    this.panel = put(new THREE.PlaneGeometry(0.332, 0.1906).translate(0, 0, 0.0006), this.screen.m, sg);
     this.panel.name = 'écran';
     this.controls.add(sg);
     const knob = (p: THREE.Vector3, r: number, tilt = 0.12): THREE.Group => {
@@ -509,8 +512,8 @@ export class Cockpit {
     this.trim.scale.z = desk.cab.k;
     for (const o of this.controls.children) if (o.position.z < -0.1 || (o as THREE.Mesh).isMesh) o.position.z += desk.dz;
     // tout sauf le volant : inutile de le dessiner vu du dehors, à travers les vitres teintées
-    for (const o of [...this.controls.children]) if (o !== this.wheel) this.fine.add(o);
-    this.controls.add(this.fine);
+    for (const o of [...this.controls.children]) if (o !== this.wheel) (o === pod || o === sg || o === sb ? this.dash : this.fine).add(o);
+    this.controls.add(this.fine, this.dash);
     // les garnitures seront découpées par la coupe « voir à travers », pas les commandes : chacune ses matières
     const own = new Map<THREE.Material, THREE.Material>();
     this.trim.traverse((o) => {

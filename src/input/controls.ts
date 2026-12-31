@@ -231,7 +231,7 @@ export class Controls {
     if (!PLAY.lab) {
       // General et mobile : on joue, on ne sabote pas. Pannes, essais et réglages de mise au point restent dans la version de développement.
       const { drive: d, ui: u } = out;
-      d.puncture = d.ignite = d.explode = d.batteryDrain = d.batteryCharge = d.push = d.ignitionOnly = false;
+      d.puncture = d.ignite = d.explode = d.batteryDrain = d.batteryCharge = d.push = d.ignitionOnly = d.refuel = false; // le plein se fait en station
       u.toggleDebug = u.bodyMode = u.toggleAbs = u.cycleRate = false;
       u.biasDelta = 0;
     }

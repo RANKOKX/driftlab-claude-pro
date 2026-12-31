@@ -91,6 +91,42 @@ export class Sound {
     this.play(kind, a);
   }
 
+  /** Gestes du pompiste : pistolet décroché, enclenché, raccroché, trappe. */
+  station(what: 'decroche' | 'clic' | 'accroche' | 'trappe'): void {
+    this.play(what === 'clic' ? 'relais' : what === 'trappe' ? 'porte' : 'levier', what === 'trappe' ? 0.16 : what === 'clic' ? 0.9 : 0.7);
+  }
+  private motor: { out: GainNode; tone: OscillatorNode[]; hiss: BiquadFilterNode } | null = null;
+  /** Ronron de la pompe et bruit du liquide, ou souffle d'une borne ; `k` de 0 à 1. */
+  pump(k: number, electric: boolean): void {
+    if (!this.ctx || !this.gain || (!this.motor && k === 0)) return;
+    const ctx = this.ctx;
+    if (!this.motor) {
+      const out = new GainNode(ctx, { gain: 0 });
+      const low = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 420 });
+      const tone = [98, 196.6, 295].map((f, i) => {
+        const o = new OscillatorNode(ctx, { type: i ? 'sine' : 'triangle', frequency: f });
+        o.connect(new GainNode(ctx, { gain: [0.3, 0.16, 0.07][i] })).connect(low);
+        o.start();
+        return o;
+      });
+      low.connect(out);
+      const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      const src = new AudioBufferSourceNode(ctx, { buffer: buf, loop: true });
+      const hiss = new BiquadFilterNode(ctx, { type: 'bandpass', frequency: 900, Q: 0.7 });
+      src.connect(hiss).connect(new GainNode(ctx, { gain: 0.11 })).connect(out);
+      src.start();
+      out.connect(this.gain);
+      this.motor = { out, tone, hiss };
+    }
+    const { out, tone, hiss } = this.motor;
+    const t = ctx.currentTime;
+    tone.forEach((o, i) => o.frequency.setTargetAtTime((electric ? [100, 300, 600] : [98, 196.6, 295])[i], t, 0.05));
+    hiss.frequency.setTargetAtTime(electric ? 2100 : 900, t, 0.05);
+    out.gain.setTargetAtTime(k * (electric ? 0.1 : 0.2), t, 0.12);
+  }
+
   private play(kind: 'choc' | 'verre' | 'pneu' | 'porte' | 'levier' | 'relais' | 'rideau' | 'neon' | 'pose' | 'petarade', a: number): void {
     this.node?.port.postMessage({ type: 'hit', kind, a: clamp(a, 0, 1.6) });
   }

@@ -2,6 +2,7 @@ import { LAKE, LIGHT, ROUTES, VILLAGE, groundHeight, lakeAt } from './country';
 import { EW, FREEWAY, GARAGE_FRAME, HILLS_Z, LOT, NS, PAD, RIVER, type CityPlan } from './layout';
 import { LAND } from './relief';
 import { ROADS, JUNCTIONS, SOUTH, roadRect } from './roads';
+import { STATIONS } from './stationSites';
 import { bend, bendYaw, through, type Frame } from './warp';
 
 /** Étendue dessinée (m) et finesse du plan (pixels par mètre). */
@@ -13,6 +14,32 @@ const K = 0.62;
 
 type P2 = readonly [number, number];
 const ROUTE_COLOR = { route: '#97a2ae', rapide: '#e0a23a', piste: '#d8604f', terre: '#b08a5c', vol: '#8fa4b8' } as const;
+
+/** Pastille d'une station : goutte rouge pour l'essence, éclair vert pour les bornes. */
+export function stationPin(g: CanvasRenderingContext2D, x: number, y: number, r: number, gas: boolean): void {
+  g.save();
+  g.translate(x, y);
+  g.scale(r / 33, r / 33);
+  g.fillStyle = '#14181f';
+  g.beginPath();
+  g.arc(0, 0, 33, 0, 7);
+  g.fill();
+  g.fillStyle = gas ? '#d9482f' : '#1f9d70';
+  g.beginPath();
+  g.arc(0, 0, 28, 0, 7);
+  g.fill();
+  g.fillStyle = '#fff';
+  g.beginPath();
+  if (gas) {
+    g.moveTo(0, -19);
+    g.bezierCurveTo(6, -8, 13, -2, 13, 6);
+    g.arc(0, 6, 13, 0, Math.PI);
+    g.bezierCurveTo(-13, -2, -6, -8, 0, -19);
+  } else for (const [i, [px, py]] of ([[4, -20], [-12, 3], [-1, 3], [-4, 20], [12, -4], [1, -4]] as const).entries()) (i ? g.lineTo(px, py) : g.moveTo(px, py));
+  g.closePath();
+  g.fill();
+  g.restore();
+}
 
 /** Plan du pays dessiné une fois : sert à la mini-carte, à l'écran de bord et au choix d'un lieu. Tout y suit les courbes de la ville. */
 export class CityMap {
@@ -106,6 +133,8 @@ export class CityMap {
     label('Port', -455, 90, 50, '#c3cbd6');
     label('Aérodrome', 1860, 120, 44, '#c3cbd6');
     label('Garage', GARAGE_FRAME.x, GARAGE_FRAME.z - 16, 26, '#ffd27a');
+    // stations : une pastille de couleur, une goutte pour l'essence, un éclair pour les bornes
+    for (const s of STATIONS) stationPin(g, s.frame.X, s.frame.Z, 33, s.kind === 'essence');
   }
 
   /** Fond : relief ombré comme sur une carte d'état-major (lumière du nord-ouest), mer, lac, forêts et cultures. */

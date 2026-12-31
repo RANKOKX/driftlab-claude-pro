@@ -96,6 +96,8 @@ export class Vehicle {
   }
   allDrive: AllDrive = 'auto';
   driveMode: DriveMode = 'confort';
+  /** Station-service : débit du pistolet (L/s) et durée d'une recharge complète (s), 0 quand rien n'est branché. */
+  readonly service = { lps: 0, charge: 0 };
   /** Bouteilles de protoxyde : reste (kg), et robinet ouvert en ce moment. */
   nitroKg = 0;
   nitroOn = false;
@@ -291,7 +293,8 @@ export class Vehicle {
     physics.setExcluded(this.body);
     const hull = (hx: number, hy: number, hz: number, x: number, y: number, z: number) => {
       const c = physics.world.createCollider(
-        RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setDensity(0).setFriction(0.6).setRestitution(0.05),
+        // bords arrondis et peu de frottement : le noyau glisse sur une arête du sol au lieu d'y planter le nez
+        RAPIER.ColliderDesc.roundCuboid(hx - 0.06, hy - 0.06, hz - 0.06, 0.06).setTranslation(x, y, z).setDensity(0).setFriction(0.3).setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min).setRestitution(0.02),
         this.body,
       );
       physics.registerChassisCollider(c);
@@ -300,7 +303,7 @@ export class Vehicle {
     // noyau rigide : moteur, cellule de survie, réservoir. Autour, tout est tôle déformable (CrashBody) et s'écrase avant de l'atteindre
     const x0 = spec.hull.front - 0.72;
     const x1 = -spec.hull.rear + 0.62;
-    hull((x0 - x1) / 2, 0.2, hw - 0.42, (x0 + x1) / 2, -0.06, 0);
+    hull((x0 - x1) / 2, 0.17, hw - 0.42, (x0 + x1) / 2, -0.03, 0);
     if (!spec.plan) hull(0.6, 0.2, hw - 0.5, -0.42, 0.36, 0);
     else {
       // cellule de survie : du haut du plancher au toit, plus basse si la voiture est découverte
@@ -363,6 +366,8 @@ export class Vehicle {
     p.liftScale = m === 'eco' ? 1.5 : m === 'sport' ? 0.7 : 1;
     p.even = this.allDrive === 'bloque';
     p.rest = this.allDrive === 'deux' && this.both ? (this.mainAxle === 'avant' ? 'arriere' : 'avant') : null;
+    // batterie seule : le pont que l'on mettrait au repos est peut-être le seul qui puisse pousser
+    if (p.rest && this.thermal && p.mode === 'electrique' && !p.units.some((u) => u.place !== 'vilebrequin' && u.place !== p.rest)) p.rest = null;
   }
   /** Course de pédale perçue : paresseuse en éco (sauf pied au plancher), vive en sport. */
   private gas(x: number): number {
@@ -449,6 +454,7 @@ export class Vehicle {
       const soc = this.power.battery.soc;
       const { closed } = this.power.battery;
       this.power.battery.cut = false;
+      this.power.limp = 1;
       if (!closed) this.power.reset();
       this.power.battery.soc = soc;
     }
@@ -575,6 +581,25 @@ export class Vehicle {
       this.crashVersion = crash.version;
       this.consequences();
     }
+    if (this.loose.length) this.sweep(dt);
+  }
+
+  /** Ce qui est tombé devant ou sous la voiture est repoussé sur le côté quand elle avance : elle ne bute pas sur ses propres pièces. */
+  private sweep(dt: number): void {
+    const { ch } = this;
+    const v = ch.vel.length();
+    if (v < 0.5) return;
+    const { front, rear, side } = this.plan.reach;
+    for (const l of this.loose) {
+      const t = l.body.translation();
+      const d = this.disp.set(t.x - ch.pos.x, t.y - ch.pos.y, t.z - ch.pos.z);
+      const [a, b, h] = [d.dot(ch.fwd), d.dot(ch.right), d.dot(ch.up)];
+      if (a > front + 0.3 || a < -rear - 0.3 || Math.abs(b) > side + 0.35 || Math.abs(h) > 1.1) continue;
+      const q = l.body.linvel();
+      const want = this.disp.copy(ch.vel).multiplyScalar(0.55).addScaledVector(ch.right, Math.sign(b || 1) * (1.5 + 0.12 * v)).addScaledVector(ch.up, 0.35);
+      const k = Math.min(1, 12 * dt) * l.body.mass();
+      l.body.applyImpulse({ x: (want.x - q.x) * k, y: (want.y - q.y) * k, z: (want.z - q.z) * k }, true);
+    }
   }
 
   /** Appelé quand un poteau ou une borne se descelle (le décor le couche). */
@@ -696,7 +721,7 @@ export class Vehicle {
     // au-delà d'environ 55 cm, le choc atteint le moteur lui-même
     const front = this.crash.regionCrush('avant');
     const block = this.plan.engineFront ? front : this.crash.regionCrush('arrière');
-    if (this.thermal && block > 0.55) this.damage.engine = Math.min(this.damage.engine, clamp(1 - 4 * (block - 0.55), 0, 1));
+    if (this.thermal && block > 0.55) this.damage.engine = Math.min(this.damage.engine, clamp(1 - 4 * (block - 0.55), DamageState.LIMP, 1));
     if (Math.max(this.dent(0.35, 0.63, 0), this.dent(-0.05, 0.79, 0.5), this.dent(-0.05, 0.79, -0.5), this.dent(0.7, 0.44, 0)) > 0.025 || front > 0.45) this.windshieldOk = false; // la secousse d'un gros choc frontal suffit à le fendre
   }
 
@@ -753,6 +778,7 @@ export class Vehicle {
   /** Couple aux roues que l'antipatinage laisse passer sur chaque pont (N·m). */
   private readonly limit = [1e5, 1e5];
 
+  private escTime = 0;
   /** Correcteur de trajectoire : la voiture tourne trop ou pas assez, une roue est freinée pour la remettre sur la ligne du volant. */
   private stability(dt: number, handbrake: number): void {
     if (this.spec.stability === undefined) return;
@@ -763,8 +789,13 @@ export class Vehicle {
     const beta = Math.abs(v) > 4 ? Math.atan2(ch.vel.dot(ch.right), Math.abs(v)) : 0;
     // la voiture se met en travers : on freine la roue avant extérieure même si le volant l'explique
     const drift = -Math.sign(beta) * Math.max(0, Math.abs(beta) - 0.09 - dead) * 1.6;
-    const need = v > 5 && handbrake < 0.1 ? err + drift : 0;
-    const p = clamp((Math.abs(need) - dead) * 1.5e7, 0, 7e6) * smoothstep(5, 9, Math.abs(v));
+    // roue perdue, pneu à plat, direction faussée : le calculateur ne sait plus où va la voiture, il se met en retrait. Il ne freine pas non plus
+    // indéfiniment : si l'écart demeure, c'est lui qui a tort
+    const lost = this.corners.some((c, i) => c.lost || !this.brakes.absEnabled || Math.abs(this.wheelBent(i)) > 0.02 || this.tires[i].flat) || this.steering.broken.some(Boolean);
+    const need = v > 8 && handbrake < 0.1 && !lost ? err + drift : 0;
+    const p0 = clamp((Math.abs(need) - dead) * 1.5e7, 0, 7e6) * smoothstep(8, 13, Math.abs(v));
+    this.escTime = p0 > 6e5 ? this.escTime + dt : Math.max(0, this.escTime - 2 * dt);
+    const p = p0 * (1 - 0.8 * smoothstep(1.2, 2.2, this.escTime));
     const k = 1 - Math.exp(-dt / 0.02);
     for (let i = 0; i < 4; i++) {
       const left = i % 2 === 0;
@@ -786,6 +817,14 @@ export class Vehicle {
     if (!on || p.battery.spec.kWh < 5 || p.battery.soc >= 0.999) return;
     const J = p.battery.spec.kWh * 3.6e6;
     const was = p.battery.soc;
+    if (this.service.charge > 0) {
+      // hyperchargeur : plein régime jusqu'à 70 %, puis la puissance baisse pour ménager les cellules ; la recharge complète dure `charge` secondes
+      const k = was < 0.7 ? 1.25 : 1.25 - ((was - 0.7) * 8) / 3;
+      p.charge(dt, 350e3);
+      p.battery.soc = Math.min(1, was + ((0.943 * k) / this.service.charge) * dt);
+      this.charging = 280e3 * k;
+      return;
+    }
     p.charge(dt, 250e3);
     const got = Math.max(p.battery.soc - was, 0);
     this.charging = (got * J) / dt;
@@ -848,6 +887,12 @@ export class Vehicle {
     const conv = this.spec.gearbox.converter;
     if (!conv) return [this.clutch.capacity(), 1];
     const e = this.engine;
+    // hybride qui roule sur sa batterie : la boîte ouvre son embrayage de marche avant, sinon la turbine brasserait l'huile contre un moteur
+    // arrêté et retiendrait la voiture comme un frein
+    if (!e.running && !e.starter && this.power?.ready) {
+      this.creep = g.lockup = 0;
+      return [0, 1];
+    }
     const wIn = Math.abs(G * this.outputCarrier);
     const nu = clamp(wIn / Math.max(e.omega, 15), 0, 1.4);
     // coupleur : le couple pris au moteur croît comme le carré du régime et s'annule quand la turbine le rattrape
@@ -950,7 +995,8 @@ export class Vehicle {
       exhaustTemp: this.exhaustTemp,
       maxDiscTemp: Math.max(...this.brakes.discT),
       impactDeltaV: tankHit,
-      refuel: !!inp.refuel,
+      refuel: !!inp.refuel || this.service.lps > 0,
+      lps: this.service.lps || undefined,
       stationary: ch.vel.length() < 1.5,
     };
     if (this.thermal) {
@@ -959,7 +1005,7 @@ export class Vehicle {
       if (inp.explode) this.fuel.explode(fctx);
     }
     this.fuel.update(fctx);
-    this.plug(dt, !!inp.refuel && fctx.stationary && !e.ignition);
+    this.plug(dt, (!!inp.refuel || this.service.charge > 0) && fctx.stationary && !e.ignition);
     for (const ev of this.fuel.drainEvents()) {
       this.events.push(ev);
       if (ev.type === 'explosion') this.applyBlast(ev.center, ev.deltaV);
@@ -967,7 +1013,7 @@ export class Vehicle {
     if (this.impactDeltaV > 12 && !this.hardImpactLatched) {
       this.hardImpactLatched = true;
       this.damage.onHardImpact();
-      if (this.power) this.power.battery.cut = true; // le fusible pyrotechnique isole la haute tension
+      this.power?.trip(); // la haute tension est isolée, le temps de vérifier
     } else if (this.impactDeltaV < 3) this.hardImpactLatched = false;
     this.damage.update(dt, this.fuel.carFire);
     // la pompe tourne avec la tension de bord et n'aspire que s'il y a du liquide à la crépine : la suite est affaire de pression
@@ -981,7 +1027,7 @@ export class Vehicle {
     cool.step(dt, { wallHeat: Math.max(e.power.wall, 0), frictionHeat: e.power.friction, rpm: e.rpm, speed: this.speed, fanOmega: this.harness.fanOmega });
     e.wallK = cool.wallK;
     e.oilDrag = cool.drag;
-    if (e.running) this.damage.engine = Math.max(0, this.damage.engine - cool.wear * dt);
+    if (e.running) this.damage.hurt(cool.wear * dt);
     const over = spec.engine.limiterRpm * (8300 / 7600);
     if (e.rpm > over) this.damage.onOverrev(dt, e.rpm, over);
     this.corners.forEach((c, i) => (c.gripScale = this.damage.gripScale(i) * this.tires[i].grip()));

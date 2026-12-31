@@ -10,8 +10,9 @@ import { kitMaterial } from './kit';
 import { planCity, type CityPlan, type Place } from './layout';
 import { Life } from './life';
 import { DrapedMesh, LAND } from './relief';
-import { facadeMaterial, groundMaterial, signMaterial, type CityUniforms } from './materials';
+import { facadeMaterial, groundMaterial, signMaterial, type CityUniforms, type Fineness, type Skin } from './materials';
 import { buildCityPhysics } from './physics';
+import { Quarters } from './quarters';
 import { Soup } from './soup';
 import { buildStreets } from './streets';
 import { bend, placed, unbend } from './warp';
@@ -36,24 +37,39 @@ export class City {
     fragmentShader: 'uniform vec3 uSunLight, uSkyLight; void main() { gl_FragColor = vec4(vec3(0.05, 0.049, 0.047) * (uSunLight * 0.12 + uSkyLight), 1.0); }',
   });
   private readonly machines: Machines;
+  private readonly quarters: Quarters[];
+  private readonly skins: Skin[];
+  /** Définition et richesse des textures de la ville (0 simples à 3 très fines). */
+  set textures(q: Fineness) {
+    for (const k of this.skins) k.set(q);
+  }
+  /** Rayon (m) où la ville garde tout son dessin ; au-delà, elle est simplifiée. */
+  fine = 520;
+  /** Assises des sols, inutiles au loin. */
+  private readonly seats: { m: THREE.Mesh; x: number; z: number; r: number }[] = [];
   private readonly look = new THREE.Vector3();
 
   constructor(private readonly physics: PhysicsWorld, renderer: THREE.WebGLRenderer, sun: THREE.Vector3, textureSize = 1024) {
     const aniso = renderer.capabilities.getMaxAnisotropy();
     buildCityPhysics(physics, this.plan);
-    const facade = facadeMaterial(this.uniforms, aniso, renderer);
-    const ground = groundMaterial(this.uniforms, aniso, textureSize, renderer);
+    const { material: facade, skin: walls } = facadeMaterial(this.uniforms, aniso, renderer);
+    const { material: ground, skin: soils } = groundMaterial(this.uniforms, aniso, textureSize, renderer);
+    this.skins = [walls, soils];
     const solid = buildBuildings(this.plan);
     const streets = buildStreets(this.plan, solid);
     buildFixtures(this.plan, solid);
     const { board, frame } = buildSigns(this.plan);
     const casters: THREE.BufferGeometry[] = [];
-    for (const m of streets.meshes(ground, (q) => (q.receiveShadow = true))) (this.group.add(m), casters.push(m.geometry));
-    for (const m of solid.meshes(facade, (q) => (q.receiveShadow = true))) (this.group.add(m), casters.push(m.geometry));
+    // chaque quartier existe en deux finesses : ce qui est loin est dessiné plus simplement, et par grands blocs
+    this.quarters = [new Quarters(streets, ground, 0.55, 15), new Quarters(solid, facade, 1.5, 0)];
+    for (const q of this.quarters) {
+      this.group.add(...q.meshes);
+      casters.push(...q.full);
+    }
     this.signs = signMaterial(aniso);
     const add = (s: Soup, mat: THREE.Material): void => {
       const m = new THREE.Mesh(s.build(), mat);
-      m.matrixAutoUpdate = false;
+      m.matrixAutoUpdate = m.matrixWorldAutoUpdate = false;
       this.group.add(m);
       casters.push(m.geometry);
     };
@@ -71,8 +87,10 @@ export class City {
           g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(d.pos), 3));
           g.setIndex(d.idx);
           const m = new THREE.Mesh(g, this.seat);
-          m.matrixAutoUpdate = false;
+          m.matrixAutoUpdate = m.matrixWorldAutoUpdate = false;
           this.group.add(m);
+          g.computeBoundingSphere();
+          this.seats.push({ m, x: g.boundingSphere!.center.x, z: g.boundingSphere!.center.z, r: g.boundingSphere!.radius });
         }
     }
     this.life = new Life({ ...this.plan, props: this.plan.props.map(placed), cars: this.plan.cars.map(placed) }, physics, this.uniforms);
@@ -124,6 +142,9 @@ export class City {
   update(dt: number, v: Vehicle, pos: THREE.Vector3, camera: THREE.Camera): void {
     this.uniforms.uTime.value += dt;
     camera.getWorldDirection(this.look);
+    const { x: ex, z: ez } = camera.position;
+    for (const q of this.quarters) q.update(ex, ez, this.fine);
+    for (const q of this.seats) q.m.visible = Math.hypot(q.x - ex, q.z - ez) - q.r < 1300;
     // vue technique : le fond sombre cache tout au-delà de cent mètres
     this.life.traffic.nose.copy(v.ch.fwd).multiplyScalar(v.spec.length / 2 - 0.9);
     this.life.update(dt, pos, v.ch.vel, camera, this.look, this.uniforms.uDim.value > 0.5 ? Math.min(this.scale, 0.3) : this.scale);

@@ -132,10 +132,10 @@
   #audit .item b { font-weight:600; }
   #audit .mark { color:#2fd07f; font-weight:700; } #audit .off .mark { color:#ffb020; }
   @media (max-width:700px) { #audit .item { grid-template-columns:22px 1fr; } #audit .item > div:last-child { grid-column:2; } }
-  #seebar { position:fixed; left:50%; bottom:30px; transform:translateX(-50%); display:flex; align-items:center; gap:10px; padding:8px 14px; border-radius:12px; background:rgba(12,15,20,.72); border:1px solid var(--line); font-size:13px; z-index:3; }
+  #seebar { position:fixed; left:50%; bottom:30px; transform:translateX(-50%); display:none; align-items:center; gap:10px; padding:8px 14px; border-radius:12px; background:rgba(12,15,20,.72); border:1px solid var(--line); font-size:13px; z-index:3; }
   #seebar input { width:190px; accent-color:var(--accent); cursor:pointer; }
   #seebar output { min-width:46px; color:var(--dim); font-variant-numeric:tabular-nums; }
-  body.tech #seebar { left:calc(50% + 40px); }
+  body.tech #seebar { display:flex; left:calc(50% + 40px); }
   @media (max-width:1100px) { #seebar { bottom:158px; } #seebar input { width:120px; } }
   #minimap { position:fixed; left:20px; bottom:184px; width:176px; height:176px; border-radius:50%; border:3px solid rgba(12,15,20,.8); cursor:pointer; display:none; z-index:2; }
   #minimap.on { display:block; }
@@ -149,6 +149,11 @@
   #map header button { border:1px solid var(--line); background:rgba(255,255,255,.07); border-radius:8px; padding:6px 10px; font-size:13px; cursor:pointer; white-space:nowrap; }
   #map header kbd { margin-left:8px; }
   #map .places { display:grid; gap:4px; }
+  #map .pleins { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; margin-bottom:10px; }
+  #map .pleins button { display:grid; justify-items:center; gap:1px; border:0; border-radius:11px; padding:10px 4px 9px; background:rgba(255,255,255,.08); cursor:pointer; }
+  #map .pleins button:hover { background:rgba(255,255,255,.17); }
+  #map .pleins canvas { width:30px; height:30px; margin-bottom:4px; }
+  #map .pleins b { font-size:14px; font-weight:650; } #map .pleins span { font-size:12px; color:var(--dim); }
   #map .places button { display:block; width:100%; text-align:left; border:0; border-radius:9px; padding:8px 11px; background:rgba(255,255,255,.05); cursor:pointer; }
   #map .places button:hover { background:var(--accent); color:#14181f; }
   #map .places b { display:block; font-size:14.5px; font-weight:650; }
@@ -189,7 +194,9 @@
   <kbd>Entrée</kbd> vue mécanique ⇄ conduite · <kbd>7</kbd> <kbd>8</kbd> partie précédente / suivante · souris : tourner et zoomer<br>
   <b>La voiture</b><br>
   touche à droite du <kbd>0</kbd> : portières · <kbd>M</kbd> capot · <kbd>J</kbd> phares · touche à gauche de <kbd>Maj droite</kbd> : klaxon<br>
-  <kbd>,</kbd> <kbd>;</kbd> clignotants · <kbd>:</kbd> détresse · <kbd>P</kbd> faire le plein, à l’arrêt et moteur coupé<br>
+  <kbd>,</kbd> <kbd>;</kbd> clignotants · <kbd>:</kbd> détresse<br>
+  <b>Plein et recharge</b><br>
+  deux stations essence et une grande station électrique, sur la carte : arrête-toi à côté d’une pompe ou d’une borne, on s’occupe du reste ; accélérer pour repartir<br>
   <b>Le monde</b><br>
   2<sup>e</sup> touche à droite du <kbd>0</kbd> : carte · <kbd>0</kbd> nuit / jour · <kbd>Échap</kbd> réglages, volant, sauvegarde<br>
   <kbd>K</kbd> cette aide
@@ -210,7 +217,7 @@
   <b>Freinage</b><br>
   <kbd>B</kbd> ABS · <kbd>[</kbd> <kbd>]</kbd> (ou pavé <kbd>-</kbd> <kbd>+</kbd>) répartition avant/arrière<br>
   <b>Carburant</b><br>
-  <kbd>P</kbd> faire le plein (maintenir, à l'arrêt, moteur coupé)<br>
+  <kbd>P</kbd> faire le plein n'importe où (maintenir, à l'arrêt, moteur coupé) · en station : arrête-toi à côté d'une pompe ou d'une borne<br>
   <b>Essais de fuite et d'incendie</b><br>
   <kbd>L</kbd> percer le réservoir · <kbd>O</kbd> étincelle · <kbd>⌫</kbd> explosion forcée · <kbd>R</kbd> tout réinitialiser<br>
   <b>Moteur et électricité</b><br>

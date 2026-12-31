@@ -1,3 +1,4 @@
+import { CHARGE_TIME, PLUG_KWH, fillTime } from '../sim/ports';
 import './garage.css';
 import { BODIES, FAMILIES, bodyOf, type FamilyId } from '../bodies/catalog';
 import { buildSpec, figures, peak, rimRange, type Figures } from '../garage/build';
@@ -945,6 +946,8 @@ export class GarageUi {
     row('Par cheval', `${nf(f.mass / P, 1)} kg`, f.mass / P, g ? g.mass / ch(g.power) : undefined, 'kg', -1, 1);
     this.stats.append(el('dt', '', 'Avant / arrière'), el('dd', '', `${nf(f.front * 100)} / ${nf(100 - f.front * 100)} %`));
     row('Autonomie', `${nf(Math.round(f.range / 10) * 10)} km`, Math.round(f.range / 10) * 10, g ? Math.round(g.range / 10) * 10 : undefined, 'km', 1);
+    if (f.thermal) this.stats.append(el('dt', '', 'Plein en station'), el('dd', '', `${nf(spec.fuel.capacityL)} L en ${nf(fillTime(spec.fuel.capacityL))} s`));
+    if (spec.electric && spec.electric.battery.kWh >= PLUG_KWH) this.stats.append(el('dt', '', 'Hypercharge'), el('dd', '', `${nf(spec.electric.battery.kWh)} kWh en ${CHARGE_TIME} s`));
     row('Vitesse maximale', `${nf(topSpeed(spec, f.thermal, f.electric) * 3.6)} km/h`, topSpeed(spec, f.thermal, f.electric) * 3.6, g ? topSpeed(buildSpec(this.before), g.thermal, g.electric) * 3.6 : undefined, 'km/h', 1);
     this.curves.el.hidden = !f.thermal || !(this.mode === 'pieces' && (this.cat === 'moteur' || this.cat === 'essai'));
     if (!this.curves.el.hidden) this.curves.set(spec.engine);

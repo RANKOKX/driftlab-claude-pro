@@ -217,6 +217,7 @@ export class CrashBody {
     this.crush = new Float64Array(n);
     this.scratch = new Float64Array(n);
     this.force = new Float64Array(n);
+    this.exact = new Float64Array(n);
     // bouts des longerons : les points de bouclier les plus proches de chacun
     const rails = (r: Region): number[] => {
       const ends = this.members.filter((m) => m.kind === 'axial' && m.id.startsWith(r === 'avant' ? 'crashbox' : 'longeronAR'));
@@ -343,6 +344,8 @@ export class CrashBody {
    */
   private readonly grid = new Float64Array(64);
   private readonly old = new Float64Array(64);
+  /** Écart entre le relevé et le vrai sol sous chaque point de la peau, pour le pas en cours. */
+  private readonly exact: Float64Array;
   private ix = NaN;
   private iz = NaN;
   private from: Terrain | null = null;
@@ -467,6 +470,7 @@ export class CrashBody {
     };
 
     const skin = ground || st.some((o) => o.body);
+    if (land) this.exact.fill(NaN);
     for (let s = 0; s < SUB; s++) {
       let sum = 0;
       for (let i = skin ? 0 : this.nodes.length; i < this.nodes.length; i++) {
@@ -479,8 +483,15 @@ export class CrashBody {
           const o = k < 0 ? null : st[k];
           let d: number;
           if (!o) {
-            d = (land ? this.landHeight(x.x, x.z) : terrain.height(x.x, x.z)) - x.y;
+            const grid = land ? this.landHeight(x.x, x.z) : terrain.height(x.x, x.z);
+            d = grid - x.y;
             if (d <= 0) continue;
+            if (land) {
+              // entre deux mailles le relevé peut dépasser le vrai sol (bord de talus) : un point qui touche est vérifié une fois par pas
+              if (Number.isNaN(this.exact[i])) this.exact[i] = Math.min(terrain.height(x.x, x.z) - grid, 0);
+              d += this.exact[i];
+              if (d <= 0) continue;
+            }
             terrain.normal(x.x, x.z, n);
             d *= n.y;
           } else {
@@ -497,7 +508,7 @@ export class CrashBody {
           const vn = vr.dot(n);
           let F = ks * d;
           // caisse en bois : elle cède avant une tôle renforcée
-          if (o && o.m < 60 && Fy > 3000) F = Math.min(F, 3000);
+          if (o && o.m < 150 && Fy > 3000) F = Math.min(F, 3000);
           if (F > Fy) {
             const dp = d - Fy / ks;
             nb.copy(n).applyMatrix3(Rt).multiplyScalar(dp);
@@ -537,7 +548,8 @@ export class CrashBody {
               if (o.t.y + o.p.half[1] < wh.hub.y - 0.12 && Math.abs(n.dot(wh.fwd)) > Math.abs(n.dot(wh.axle))) continue;
               hit = true;
               vr.crossVectors(w, r).add(v);
-              const F = clamp(1.6e5 * d + (d > 0.05 ? 5e5 * (d - 0.05) : 0) - 900 * vr.dot(n), 0, 60000);
+              // un objet léger se fait pousser : il ne peut pas retenir une roue
+              const F = clamp(1.6e5 * d + (d > 0.05 ? 5e5 * (d - 0.05) : 0) - 900 * vr.dot(n), 0, Math.min(60000, 45 * o.m));
               f.copy(n).multiplyScalar(F);
               tq.copy(r).sub(tmp.copy(wh.hub).sub(ch.pos)).cross(f);
               this.wheelMoment[k] += tq.dot(ch.up) / SUB;

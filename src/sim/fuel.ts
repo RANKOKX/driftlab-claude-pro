@@ -46,6 +46,8 @@ export interface FuelContext {
   /** Variation de vitesse équivalente d'un choc récent sur le châssis (m/s). */
   impactDeltaV: number;
   refuel: boolean;
+  /** Débit du pistolet (L/s), quand une station donne le sien. */
+  lps?: number;
   stationary: boolean;
 }
 
@@ -442,7 +444,7 @@ export class FuelSystem {
     // ravitaillement
     this.refueling = false;
     if (ctx.refuel && ctx.stationary && !this.ignited && !this.exploded && !ctx.engine.running && this.volumeL < this.spec.capacityL) {
-      const add = Math.min(this.spec.capacityL - this.volumeL, this.spec.refuelRateLps * dt);
+      const add = Math.min(this.spec.capacityL - this.volumeL, (ctx.lps ?? this.spec.refuelRateLps) * dt);
       this.volumeL += add;
       this.liquid.addAt(-t.lx * 0.36, t.lz * 0.44, add / 1000); // au pied du goulot : le jet fait des vagues
       this.refueling = true;

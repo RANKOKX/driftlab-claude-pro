@@ -1,6 +1,8 @@
 /* General et mobile : l'essentiel à l'écran */
 #play { display:none; } body.v-jeu #play { display:block; }
 #gauge { position:fixed; right:22px; bottom:20px; width:236px; height:236px; pointer-events:none; z-index:2; }
+/* du siège, les compteurs et l'écran de la voiture sont devant les yeux : le compteur de l'interface se range dans le coin */
+body.cabine:not(.v-tactile) #gauge { width:100px; height:100px; right:10px; bottom:8px; }
 #drift { position:fixed; left:50%; top:66px; transform:translateX(-50%); display:grid; justify-items:center; gap:2px; pointer-events:none; z-index:2; opacity:0; transition:opacity .25s; text-shadow:0 2px 12px rgba(0,0,0,.65); font-variant-numeric:tabular-nums; }
 #drift.on { opacity:1; }
 #drift b { font-size:42px; font-weight:800; letter-spacing:-.035em; line-height:1; }
@@ -20,3 +22,17 @@ body.v-jeu.tech #msg { top:70px; }
 body.v-telephone #gauge { right:calc(max(12px, env(safe-area-inset-right)) + 114px); top:max(10px, env(safe-area-inset-top)); bottom:auto; width:112px; height:112px; }
 body.v-tablette #gauge { right:auto; left:50%; transform:translateX(-50%); width:190px; height:190px; bottom:12px; }
 body.v-tactile #drift { top:64px; } body.v-telephone #drift b { font-size:28px; } body.v-telephone #drift span { font-size:12.500px; } body.v-telephone #drift i { width:120px; }
+
+/* plein et recharge */
+#plein { position:fixed; left:50%; bottom:26px; transform:translate(-50%, 14px); display:flex; align-items:center; gap:16px; width:min(430px, calc(100vw - 32px)); padding:14px 20px 14px 16px; border:1px solid var(--line); border-radius:16px; background:rgba(14,17,22,.9); opacity:0; visibility:hidden; transition:opacity .22s, transform .22s, visibility .22s; z-index:3; --c:#e8a13a; }
+#plein.on { opacity:1; visibility:visible; transform:translate(-50%, 0); }
+#plein.elec { --c:#35c07f; }
+#plein > i { flex:none; display:grid; place-items:center; width:54px; height:54px; border-radius:14px; background:color-mix(in srgb, var(--c) 22%, transparent); color:var(--c); }
+#plein > div { flex:1; min-width:0; display:grid; gap:2px; }
+#plein b { font-size:19px; font-weight:750; letter-spacing:-.01em; font-variant-numeric:tabular-nums; }
+#plein span { font-size:14px; color:#c9d0d9; font-variant-numeric:tabular-nums; }
+#plein .rail { height:7px; margin:7px 0 4px; border-radius:4px; background:rgba(255,255,255,.14); overflow:hidden; }
+#plein .rail u { display:block; height:100%; width:0; border-radius:4px; background:var(--c); }
+#plein small { font-size:12.5px; color:#97a1ad; }
+body.v-telephone #plein { bottom:auto; top:calc(max(12px, env(safe-area-inset-top)) + 54px); width:min(330px, 46vw); padding:9px 14px 9px 10px; gap:10px; } body.v-telephone #plein > i { width:40px; height:40px; } body.v-telephone #plein b { font-size:15px; } body.v-telephone #plein span { font-size:12px; } body.v-telephone #plein small { display:none; }
+body.v-tablette #plein { bottom:220px; }

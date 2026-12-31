@@ -80,6 +80,10 @@ export class PowerManager {
   power = 0;
   /** Courant demandé par le réseau 12 V (W). */
   aux = 0;
+  /** Part de puissance permise : 1 en bonne santé, moins en mode secours après un choc. */
+  limp = 1;
+  /** Attente avant que le calculateur referme les relais ouverts par un choc (s). */
+  private rearm = 0;
   private timer = 0;
   private held = 0;
   private closing = 0;
@@ -108,6 +112,13 @@ export class PowerManager {
     return u && u.count === 2 ? 0.5 * u.motors[0].spec.inertia * u.ratio * u.ratio : -1;
   }
 
+  /** Choc violent : la haute tension est coupée, la voiture file en roue libre ; deux secondes plus tard elle repart en mode secours. */
+  trip(): void {
+    this.battery.cut = true;
+    this.rearm = 2;
+    this.limp = 0.5;
+  }
+
   private speeds(u: PowerUnit, i: PowerIn): number[] {
     if (u.place === 'vilebrequin') return [i.crank * u.ratio];
     if (u.place === 'boite') return [i.input * u.ratio];
@@ -117,6 +128,10 @@ export class PowerManager {
 
   step(dt: number, i: PowerIn): void {
     const b = this.battery;
+    if (b.cut && i.on && this.rearm > 0 && (this.rearm -= dt) <= 0) {
+      b.cut = false;
+      this.closing = 0;
+    }
     // relais principaux : précharge, puis fermeture
     this.closing = i.on ? Math.min(1, this.closing + dt / 0.5) : 0;
     b.closed = this.closing >= 1;
@@ -137,7 +152,7 @@ export class PowerManager {
     const speeds = this.units.map((u) => this.speeds(u, i));
     const limits = this.units.map((u, n) => u.motors.map((m, k) => m.limit(speeds[n][k], v).torque));
     /** Couple maximal de chaque groupe, ramené à la roue. */
-    const wheelMax = (u: PowerUnit, n: number): number => (u.place === 'vilebrequin' ? 0 : limits[n].reduce((s, t) => s + t, 0) * u.ratio * (u.place === 'boite' ? Math.abs(i.ratio) : 1));
+    const wheelMax = (u: PowerUnit, n: number): number => (u.place === 'vilebrequin' || u.place === this.rest ? 0 : limits[n].reduce((s, t) => s + t, 0) * u.ratio * (u.place === 'boite' ? Math.abs(i.ratio) : 1));
     const emMax = this.units.reduce((s, u, n) => s + wheelMax(u, n), 0);
     this.decide(dt, i, emMax);
 
@@ -186,7 +201,7 @@ export class PowerManager {
     // ---- la batterie fixe la limite : tout le monde réduit d'autant
     this.units.forEach((u, n) => want[n].forEach((t, k) => (demand += t * speeds[n][k] + (t * speeds[n][k] > 0 ? 0.06 : -0.04) * Math.abs(t * speeds[n][k]))));
     demand += this.aux;
-    const cap = demand > 0 ? b.maxOut / Math.max(demand, 1) : b.maxIn / Math.max(-demand, 1);
+    const cap = demand > 0 ? (b.maxOut * this.limp) / Math.max(demand, 1) : b.maxIn / Math.max(-demand, 1);
     const k0 = clamp(cap, 0, 1);
     if (k0 < 1 && demand < 0) {
       this.regenF *= k0;
@@ -226,7 +241,7 @@ export class PowerManager {
     }
     this.held += dt;
     const soc = this.battery.soc;
-    const can = this.units.some((u) => u.place !== 'vilebrequin');
+    const can = this.units.some((u) => u.place !== 'vilebrequin' && u.place !== this.rest);
     let want = this.engineOn;
     if (!can) want = true; // le moteur électrique ne peut pas entraîner la voiture seul
     else if (this.spec.series) {
@@ -293,7 +308,13 @@ export class PowerManager {
     const goal = this.mode === 'recharge' ? 0.97 : 0.55;
     if (i.throttle > (this.mode === 'recharge' ? 0.85 : 0.5) && soc > 0.1) return max * smoothstep(0.45, 0.8, i.throttle) * (alone || this.mode === 'sport' ? 1 : 0.6);
     if (i.throttle < 0.03 && i.crank > i.idle * RPM_TO_RAD * 1.4) return -0.8 * max;
-    return soc < goal ? -max * 0.35 * clamp((goal - soc) / 0.12, 0, 1) * clamp((i.crank / (i.idle * RPM_TO_RAD) - 0.95) / 0.3, 0, 1) : 0;
+    if (soc >= goal) return 0;
+    // la génératrice ne prend que ce que le thermique a en trop : une petite part de son couple à bas régime, davantage une fois lancé, et presque
+    // rien quand la voiture démarre
+    const turn = i.crank / (i.idle * RPM_TO_RAD);
+    const spare = 0.42 * i.engineMax * clamp((turn - 1.15) / 1.6, 0, 1) * smoothstep(2, 9, Math.abs(i.speed) + (i.neutral || i.throttle < 0.03 ? 9 : 0)) * (1 - 0.7 * i.throttle);
+    if (spare > 0) this.pedal = clamp(Math.max(this.pedal, i.throttle + 0.75 * (spare / Math.max(i.engineMax, 1))), 0, 1);
+    return -Math.min(max * 0.35, spare) * clamp((goal - soc) / 0.12, 0, 1);
   }
 
   /** Recharge sur une borne : puissance que la batterie accepte (W). */
@@ -306,6 +327,8 @@ export class PowerManager {
   }
 
   reset(): void {
+    this.limp = 1;
+    this.rearm = 0;
     this.battery.reset();
     this.units.forEach((u) => u.motors.forEach((m) => m.reset()));
     this.engineOn = false;

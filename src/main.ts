@@ -56,8 +56,11 @@ import { MapPanel } from './ui/mapPanel';
 import { PlayHud } from './ui/play';
 import { MODES as DRIVES, type ScreenPage } from './ui/carScreen';
 import { ScreenPanel } from './ui/screenPanel';
+import { FillCard } from './ui/fillCard';
+import { Stations } from './city/stations';
+import { portsOf, type PortKind } from './sim/ports';
 import { SeeBar } from './ui/seeBar';
-import { SettingsMenu, loadSettings, type Settings } from './ui/settings';
+import { PIXELS, SettingsMenu, loadSettings, type Settings } from './ui/settings';
 import { RATES, TechUi, viewsOf } from './ui/techUi';
 import { WheelSetup } from './ui/wheelSetup';
 
@@ -100,6 +103,7 @@ async function boot(): Promise<void> {
     const city = new City(physics, gs.renderer, gs.sunDir);
     gs.scene.add(city.group);
     const site = new GarageSite(city, physics);
+    const stations = new Stations(city, physics);
     const room = new GarageRoom(gs.renderer, physics);
     gs.scene.add(room.group);
     city.plan.places.push(GARAGE_PLACE);
@@ -273,12 +277,16 @@ async function boot(): Promise<void> {
      * versions de jeu, il se resserre à chaque arrêt ; dans l'atelier, il n'agit qu'à l'arrivée quelque part.
      */
     let held = true;
+    let insist = 0;
+    const FRAME = { dt: 0.016 };
     const keep = (q: DriveInputs): DriveInputs => {
       const still = Math.abs(vehicle.speed);
       if (held) {
         const live = vehicle.thermal && !vehicle.power ? vehicle.engine.running : vehicle.engine.ignition;
         const go = Math.max(q.throttle, vehicle.assisted && vehicle.auto.intent === 'R' ? q.brake : 0) > 0.04;
-        if (q.push || still > 1.5 || (go && (live || PLAY.lab)) || (PLAY.lab && (q.clutch > 0.1 || q.handbrake > 0.1))) held = false;
+        // moteur en panne : on insiste une seconde et demie, et la voiture est rendue à la pente
+        insist = go && !live ? insist + FRAME.dt : 0;
+        if (insist > 1.5 || q.push || still > 1.5 || (go && (live || PLAY.lab)) || (PLAY.lab && (q.clutch > 0.1 || q.handbrake > 0.1))) held = false;
       } else if (!PLAY.lab && vehicle.assisted && still < 0.15 && q.throttle < 0.04 && q.brake < 0.04) held = true;
       return held ? { ...q, handbrake: 1 } : q;
     };
@@ -312,22 +320,31 @@ async function boot(): Promise<void> {
     const auto = new AutoQuality();
     const sound = new Sound();
     const applySettings = (s: Settings): void => {
-      if (s.quality !== 'auto') auto.reset();
-      const d = auto.drop;
-      gs.setSharpness(s.sharpness * auto.scale);
+      const own = `${s.quality} ${s.sharpness} ${s.textures} ${s.shadows} ${s.volumes} ${s.reflections}`;
+      if (own !== chosen && s.quality !== 'auto') auto.reset(); // nouveau choix du joueur : on repart de la pleine définition
+      chosen = own;
+      const d = s.quality === 'auto' ? auto.drop : 0;
+      gs.setSharpness(s.sharpness * auto.scale, PIXELS[s.quality]);
+      city.textures = d > 2 ? (Math.min(s.textures, 1) as Settings['textures']) : s.textures;
       const shadows = d > 2 ? (Math.min(s.shadows, 1) as Settings['shadows']) : s.shadows;
       gs.setShadows(shadows);
       city.shadow.quality(shadows);
+      contact.gain = shadows ? 1 : 1.55;
       const lod = Math.max(0, s.details - Math.max(0, d - 2));
       city.scale = clamp(s.distance / 1400, 0.35, 2) * [0.45, 0.75, 1][lod];
+      // rayon où la ville garde tous ses détails, et finesse des autres voitures
+      city.fine = [200, 300, 420][lod] * (s.distance > 2000 ? 1.5 : 1);
+      city.life.detail = [0.45, 0.7, s.distance > 2000 ? 1.4 : 1][lod];
       city.interiors = lod > 0;
       city.life.wanted = [0, 14, 34, 58][s.traffic];
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
-      pipe.options = { ao: d > 3 ? 0 : d > 0 && s.ao > 1 ? 1 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 1 ? (gs.renderer.getPixelRatio() > 1.4 ? 2 : 4) : 0, fxaa: s.edges > 0 };
+      const mega = (gs.renderer.getPixelRatio() ** 2 * window.innerWidth * window.innerHeight) / 1e6;
+      pipe.options = { ao: d > 3 ? 0 : d > 0 && s.ao > 1 ? 1 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 1 ? (mega > 2.2 ? 2 : 4) : 0, fxaa: s.edges > 0 };
       skies.air.steps = d > 1 || visit.inside ? 0 : [0, 16, 28][s.volumes];
       skies.clouds.quality([512, 768, 1024][s.volumes], [40, 52, 76][s.volumes], [64, 64, 100][s.volumes]);
       skies.haze(s.distance * (d > 2 ? 0.7 : 1));
       surround.enabled = s.reflections > 0 && d < 4;
+      surround.every = s.reflections > 1 ? (s.quality === 'ultra' ? 1 : 2) : 3;
       planarOn = s.reflections > 1 && d < 2;
       planar.every = d ? 2 : 1;
       planar.scale = s.volumes > 1 && !d ? 0.75 : 0.5;
@@ -339,6 +356,7 @@ async function boot(): Promise<void> {
       driveFx.density = s.smoke;
       driveFx.sparksOn = s.sparks;
       view.mirrors.enabled = s.mirrors && d < 4;
+      view.trimmed = lod === 0; // habitacle allégé : compteurs et écran restent
       view.mirrors.every = d ? 3 : 2;
       view.slowParts = s.slowParts;
       ARROWS.on = s.arrows;
@@ -348,6 +366,7 @@ async function boot(): Promise<void> {
       document.body.classList.toggle('nolabels', !s.labels);
       menu.setAuto(s.quality === 'auto' ? 'Si l’image ralentit, le jeu allège d’abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.' : '');
     };
+    let chosen = '';
     let planarOn = true;
     let touchSteer = '';
     /** Temps affiché, et secondes avant le suivant quand il est changeant. */
@@ -584,6 +603,7 @@ async function boot(): Promise<void> {
       skies.setIndoor(on ? { env: room.base } : null);
       if (on) {
         skies.lampLevel(1);
+        gs.scene.updateMatrixWorld();
         if (!room.env) room.capture(gs.scene, view.root);
         skies.lampLevel(0);
       } else {
@@ -594,6 +614,23 @@ async function boot(): Promise<void> {
       }
       applySettings(settings);
     };
+    // stations-service : le pompiste travaille sur la vraie trappe de la voiture
+    const fillCard = new FillCard();
+    stations.port = (kind: PortKind, at, n) => {
+      if (!view.flaps?.spot(kind, at, n)) {
+        const p = portsOf(vehicle)[kind];
+        if (!p) return false;
+        at.set(...p.at);
+        n.set(0, 0, p.side);
+      }
+      at.applyMatrix4(view.root.matrixWorld);
+      n.transformDirection(view.root.matrixWorld);
+      return true;
+    };
+    stations.flap = (kind, open) => view.flaps?.set(kind, open);
+    stations.lamp = (k) => view.flaps?.glow(k);
+    stations.say = (text, ms) => hud.notify(text, ms);
+    stations.sound = (what) => sound.station(what);
     const frames = (): void => room.hang(store.data.cars.map((c) => c.photo).filter(Boolean));
     /** Petite photo de la voiture, toujours sous le même angle : rendue et relue sans que l'écran change. */
     const photo = (): string => {
@@ -613,6 +650,7 @@ async function boot(): Promise<void> {
       cam.updateMatrixWorld();
       pipe.toWorld.value.copy(cam.matrixWorld);
       planar.off();
+      gs.scene.updateMatrixWorld();
       pipe.render(gs.scene, cam);
       const c = document.createElement('canvas');
       c.width = 320;
@@ -726,7 +764,7 @@ async function boot(): Promise<void> {
     /** General et mobile : accélérer suffit à lancer le moteur, au départ comme après un calage. */
     let wakeAt = PLAY.lab ? Infinity : performance.now() + 600;
     const wake = (now: number, gas: number): boolean => {
-      if (PLAY.lab || visit.active) return false;
+      if (PLAY.lab || visit.active || stations.busy) return false;
       const e = vehicle.engine;
       const alive = vehicle.thermal && !vehicle.power?.ready ? e.running || e.starter : e.ignition;
       const first = wakeAt > 0 && now > wakeAt && !e.ignition;
@@ -736,6 +774,35 @@ async function boot(): Promise<void> {
       return true;
     };
     let wokeAt = 0;
+    /** General et mobile : on n'est jamais bloqué. Panne sèche : un bidon ; batterie 12 V à plat : un booster ; réserve : où aller. */
+    const stuck = { dry: 0, flat: 0, low: false };
+    const help = (dt: number): void => {
+      const { fuel, power, electrical, engine: e, damage } = vehicle;
+      if (visit.active || stations.busy || fuel.exploded) return;
+      const km = (k: PortKind): string => `${(stations.closest(k, pos) / 1000).toFixed(1).replace('.', ',')} km`;
+      const gas = vehicle.thermal ? fuel.volumeL / fuel.spec.capacityL : 1;
+      const volt = power && power.battery.spec.kWh >= 5 ? power.battery.soc : vehicle.thermal ? 0 : 1;
+      const low = vehicle.thermal ? gas < 0.12 && volt < 0.3 : volt < 0.12;
+      if (low && !stuck.low) hud.notify(vehicle.thermal ? `Réserve : station essence à ${km('carburant')}. Ouvre la carte pour la trouver.` : `Batterie faible : station électrique à ${km('charge')}. Ouvre la carte pour la trouver.`, 6000);
+      stuck.low = low;
+      if (PLAY.lab) return;
+      const rest = Math.abs(vehicle.speed) < 0.6;
+      stuck.dry = rest && vehicle.thermal && fuel.volumeL < 0.05 && !fuel.holes.length && !(power && power.battery.soc > 0.06) ? stuck.dry + dt : 0;
+      if (stuck.dry > 2.5) {
+        stuck.dry = 0;
+        fuel.volumeL = Math.min(6, fuel.spec.capacityL);
+        hud.notify(`Panne sèche : un bidon de 6 L vient d’être versé. Station essence à ${km('carburant')}.`, 6000);
+      }
+      stuck.flat = rest && !e.running && vehicle.thermal && !power?.ready && e.ignition && electrical.soc < 0.3 ? stuck.flat + dt : 0;
+      if (stuck.flat > 2.5) {
+        stuck.flat = 0;
+        electrical.setCharge(0.75);
+        damage.battery = Math.max(damage.battery, 0.75);
+        hud.notify('Batterie de démarrage à plat : coup de booster, tu peux redémarrer.', 5000);
+      }
+    };
+    /** Vue du siège : le compteur de l'interface se fait petit, la voiture a les siens. */
+    let seated = false;
     /** Le conseil sur l'écran tactile n'est donné qu'une fois. */
     let told = false;
     /** Ce que les mains sentent : couple de la colonne, chocs des roues avant, ABS, limiteur, perte d'adhérence. */
@@ -759,9 +826,9 @@ async function boot(): Promise<void> {
 
     const frame = (now: number): void => {
       const raw = (now - last) / 1000;
-      const dt = clamp(raw, 0, 0.05);
+      const dt = (FRAME.dt = clamp(raw, 0, 0.05));
       last = now;
-      if (settings.quality === 'auto' && auto.update(raw)) applySettings(settings);
+      if ((settings.quality === 'auto' || settings.steady) && auto.update(raw, settings.quality === 'auto')) applySettings(settings);
       const { drive, ui: keys } = controls.update(dt, Math.abs(vehicle.speed), vehicle.steering.lock);
       const near = !visit.active && !tech && site.offers(vehicle.ch.pos, vehicle.speed);
       invite.classList.toggle('on', near && !menu.open && !maps.open);
@@ -852,6 +919,11 @@ async function boot(): Promise<void> {
       const paused = (menu.open && Math.abs(vehicle.speed) > 0.8) || maps.open || wheelPage.open;
       const simDt = paused ? 0 : dt * rate;
       acc += simDt;
+      // le pompiste fait couper le moteur pendant le plein, et le relance avant de laisser partir
+      if (stations.ignition !== null && stations.ignition !== vehicle.engine.ignition && now - kickAt > 700) {
+        drive.toggleIgnition = true;
+        kickAt = now;
+      } else if (stations.hold) drive.toggleIgnition = false;
       if (visit.active) {
         // contact : la touche I et le bouton disent ce que l'on veut, l'atelier s'en charge
         if (drive.toggleIgnition && visit.phase === 'dedans') {
@@ -862,7 +934,7 @@ async function boot(): Promise<void> {
         drive.toggleIgnition = late && !visit.busy && visit.phase !== 'entree' && lively !== vehicle.engine.ignition;
         if (drive.toggleIgnition) kickAt = now;
       }
-      let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : keep(drive);
+      let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : stations.hold ? { ...keep(drive), throttle: 0, brake: 0.5, handbrake: 1, steer: 0, shiftUp: false, shiftDown: false } : keep(drive);
       let steps = 0;
       while (acc >= PHYSICS_DT && steps < 24) {
         prevP.copy(curP);
@@ -884,6 +956,7 @@ async function boot(): Promise<void> {
       const hall = visit.inside;
       pip.visible = PLAY.lab && settings.engineWindow && tech === null && rig.mode === 0 && !hud.debugOn && !menu.open && !visit.active;
       view.night = gs.night;
+      view.live = pip.visible;
       view.setDetail(gs.camera.position.distanceTo(pos), rig.mode === 1);
       view.update(pos, quat, simDt, rate, PHYSICS_DT - acc);
       if (hall) {
@@ -891,8 +964,10 @@ async function boot(): Promise<void> {
         skies.lampLevel(room.level);
         surround.fix(room.env, room.level * 0.95);
       } else {
+        city.life.rear = rig.mode === 1 && view.mirrors.enabled;
         city.update(simDt, vehicle, pos, gs.camera);
         site.update(simDt, pos, city.uniforms.uDim.value);
+        if (simDt > 0) stations.update(simDt, vehicle, pos, gs.camera.position, drive.throttle, !visit.active, city.uniforms.uDim.value, gs.night);
       }
       gs.street.intensity = gs.night && !tech && !hall ? 46 : 0;
       if (gs.night) city.life.nearestLamp(pos.x, pos.z, gs.street.position);
@@ -929,11 +1004,17 @@ async function boot(): Promise<void> {
       gs.updateBeams(vehicle);
       bar.update(dt);
       remember(dt);
+      if (!paused) help(dt);
+      fillCard.update(stations.now, tech === null && !visit.active && !menu.open && !maps.open);
+      sound.pump(paused || hall || !stations.now ? 0 : stations.now.rate > 0 && stations.now.phase === 'plein' ? 1 : 0, stations.now?.kind === 'charge');
       maps.update(dt, vehicle, settings.minimap && tech === null && rig.mode !== 1 && !hud.debugOn && !visit.active);
+      const seat = rig.mode === 1 && !tech && !visit.active;
+      if (seat !== seated) document.body.classList.toggle('cabine', (seated = seat));
       rig.shake = settings.shake ? fx.shake : 0;
       rig.shift = visit.active ? (ui.open ? ui.shift : 0) : PLAY.lab && window.innerWidth > 900 ? 172 / window.innerWidth : 0; // recentre la voiture à côté des panneaux
       rig.update(dt, pos, quat, vehicle.ch.vel, eye);
       visit.camera(gs.camera);
+      hud.quiet = stations.hold;
       hud.update(dt, vehicle, rig.name, bodyMode);
       seeBar.update(view.see.value);
       play?.update(dt, simDt, vehicle, tech === null && !visit.active);
@@ -957,7 +1038,6 @@ async function boot(): Promise<void> {
         sound.city.weather(paused || hall ? 0 : w.now.rain, w.now.wind, roof, paused || hall ? 0 : wash * Math.min(1, Math.abs(vehicle.speed) / 26) ** 1.3, Math.abs(vehicle.speed), ear.inside, street);
         while (w.thunder.length && w.thunder[0].in <= 0) sound.city.thunder(w.thunder.shift()!.power, ear.inside, street);
       }
-      view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech);
       gs.camera.updateMatrixWorld();
       if (settings.weather === 'variable' && !hall && (spell -= simDt) < 0) {
         // un temps en appelle un autre, sans sauter du grand soleil à l'orage
@@ -976,7 +1056,6 @@ async function boot(): Promise<void> {
       gs.lightAir(skies.air.beams, skies.air.lamp.value);
       rain.update(simDt, gs.renderer, raining, physics.wet, skies.wind, gs.camera, pos, view.root);
       if ((tech && settings.studio) || hall) rain.group.visible = false; // en atelier, la pluie ne cache pas les pièces
-      surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity);
       // capteur de pluie : petite ou grande vitesse d'essuyage
       const falling = raining * roof;
       vehicle.wipers = falling > 0.75 ? 2 : falling > 0.05 ? 1 : 0;
@@ -990,6 +1069,10 @@ async function boot(): Promise<void> {
         flat.p.copy(fl.contact).add(fr.contact).add(rl.contact).add(rr.contact).multiplyScalar(0.25);
       }
       if (!hall) sea.update(simDt, gs.camera, skies.weather.now.wind);
+      // tout est à sa place : les positions sont calculées une seule fois, et servent à toutes les vues de cette image
+      gs.scene.updateMatrixWorld();
+      view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech);
+      surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity);
       if (hall) {
         if (settings.reflections > 0 && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);
         else planar.off();
@@ -1008,6 +1091,14 @@ async function boot(): Promise<void> {
       requestAnimationFrame(frame);
     };
     gs.scene.onBeforeRender = (_r, _s, camera) => city.shadow.bind(camera);
+    gs.scene.updateMatrixWorld();
+    gs.scene.matrixWorldAutoUpdate = false;
+    // fenêtre agrandie ou réduite : le nombre de pixels calculés est revu
+    let resized = 0;
+    window.addEventListener('resize', () => {
+      window.clearTimeout(resized);
+      resized = window.setTimeout(() => applySettings(settings), 200);
+    });
     (window as unknown as Record<string, unknown>).driftlab = {
       THREE,
       get vehicle() {
@@ -1022,6 +1113,7 @@ async function boot(): Promise<void> {
       visit,
       room,
       site,
+      stations,
       store,
       cloud,
       garage: ui,

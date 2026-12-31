@@ -182,6 +182,23 @@ export class ShapePlan implements BodyPlan {
     return this.chassis(X, Y, z * (S.half / REF_HALF));
   }
 
+  flank(x: number, y: number): number {
+    const { surface: S } = this.i;
+    const [X, Y] = [x - this.i.cgBack, y + this.i.cgHeight];
+    const g = S.lower;
+    // moyenne des mailles voisines, pondérée par la proximité
+    let [sum, w] = [0, 0];
+    for (const p of g.p) {
+      if (Math.abs(p.nz) < 0.3) continue;
+      const d = Math.hypot(p.x - X, p.y - Y);
+      if (d > 0.16) continue;
+      const k = 1 / (d * d + 1e-4);
+      sum += k * Math.abs(p.z);
+      w += k;
+    }
+    return w > 0 ? sum / w : S.half * 0.93;
+  }
+
   skin(): SkinPoint[] {
     const { design: d, surface: S } = this.i;
     const s = S.s;

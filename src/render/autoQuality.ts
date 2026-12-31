@@ -24,8 +24,8 @@ export class AutoQuality {
   /** Premières secondes : la carte graphique prépare ses programmes, les saccades n'y disent rien de sa puissance. */
   private warm = 4;
 
-  /** @param dt durée réelle de l'image (s). @returns vrai si un réglage vient de changer. */
-  update(dt: number): boolean {
+  /** @param dt durée réelle de l'image (s). @param whole faux : les effets sont choisis par le joueur, seule la définition bouge. @returns vrai si un réglage vient de changer. */
+  update(dt: number, whole = true): boolean {
     if (dt <= 0 || dt > 0.4) return false; // onglet en arrière-plan, chargement
     if (this.warm > 0) {
       this.warm -= dt;
@@ -38,7 +38,7 @@ export class AutoQuality {
     this.bad = this.fps < 47 ? this.bad + dt : 0;
     this.good = this.fps > 57 ? this.good + dt : 0;
     if (this.bad > 0.9) {
-      if (this.drop < DROPS) {
+      if (whole && this.drop < DROPS) {
         this.holdCity = 60;
         return this.set(this.scale, this.drop + 1);
       }

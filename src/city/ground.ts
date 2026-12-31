@@ -39,7 +39,8 @@ export function cityTerrain(plan: CityPlan): Terrain {
     if (z < EW[0].at + 3 && z > EW[EW.length - 1].at && x > NS[0].at && x < NS[NS.length - 1].at) {
       if (blockIndex(x, z) || inMedian(x, z)) return lift(x, z) + CURB;
     } else if (plotAt(x, z)) return lift(x, z) + CURB;
-    const r = inCountry(x, z) ? roadAt(x, z) : null;
+    // les routes de campagne commencent dans la ville : leur rampe passe au-dessus du sol des derniers pâtés
+    const r = inCountry(x, z) || (z > HILLS_Z && z < HILLS_Z + 60) ? roadAt(x, z) : null;
     return r && r.d < r.half ? r.y : groundHeight(x, z);
   };
   const height = (X: number, Z: number): number => over(...unbend(X, Z));

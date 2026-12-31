@@ -6,7 +6,7 @@ import { CARS, PAINTS, TYRE_W, carGeometry, farCar, trafficWheel } from './carSh
 import { Kit, kitMaterial } from './kit';
 import { EW, HILLS_Z, NS, type CityPlan, type PropKind } from './layout';
 import type { CityUniforms } from './materials';
-import { Pool } from './pools';
+import { ALL_ROUND, Pool, type Sight } from './pools';
 import { LOOSE, SHAPES, WIND, bush, hedge, leafMaterial, leafTexture, palmCrown, palmTrunk, pineCrown, pineTrunk, rock, treeCrown, treeTrunk } from './propShapes';
 import { CYCLE, Traffic, lightOffset, type TrafficCar } from './traffic';
 import { unbend } from './warp';
@@ -50,6 +50,8 @@ export class Life {
   readonly traffic: Traffic;
   /** Nombre de voitures en circulation (réglage). */
   wanted = 34;
+  /** Finesse des autres voitures : distance à laquelle elles se simplifient (1 = 95 m). */
+  detail = 1;
   readonly casters: { pool: Pool; leaf: boolean }[] = [];
   readonly leafMap: THREE.Texture;
   private readonly series = new Map<string, Series>();
@@ -59,7 +61,7 @@ export class Life {
   private acc = 1;
   private readonly signals: THREE.InstancedMesh;
   private readonly signalAt: { i: number; n: number }[] = [];
-  private readonly flow: { body: THREE.InstancedMesh[]; lit: THREE.InstancedBufferAttribute[]; wheels: THREE.InstancedMesh };
+  private readonly flow: { body: THREE.InstancedMesh[]; far: THREE.InstancedMesh[]; lit: THREE.InstancedBufferAttribute[]; wheels: THREE.InstancedMesh };
   private readonly blobs: THREE.InstancedMesh;
 
   constructor(private readonly plan: CityPlan, private readonly physics: PhysicsWorld, readonly uniforms: CityUniforms) {
@@ -132,6 +134,7 @@ export class Life {
     const flowMat = kitMaterial(uniforms, 'flow');
     flowMat.defines = { ...flowMat.defines, DENTS: '' };
     const body: THREE.InstancedMesh[] = [];
+    const far: THREE.InstancedMesh[] = [];
     const lit: THREE.InstancedBufferAttribute[] = [];
     for (let t = 0; t < 5; t++) {
       const g = dentable(carGeometry(t, false), 64);
@@ -140,9 +143,10 @@ export class Life {
       g.setAttribute('aLit', a);
       const m = this.mover(g, flowMat, 64, true);
       body.push(m);
+      far.push(this.mover(farCar(t), parked, 64, true));
       lit.push(a);
     }
-    this.flow = { body, lit, wheels: this.mover(trafficWheel(), kit, 256, false) };
+    this.flow = { body, far, lit, wheels: this.mover(trafficWheel(), kit, 256, false) };
 
     // ------------------------------------------------------------ ombre de contact sous les voitures
     const shade = document.createElement('canvas');
@@ -206,8 +210,19 @@ export class Life {
         out.set(h[i], h[i + 1], h[i + 2]);
       }
     }
+    for (let i = 0; i < this.spots.length; i += 3) {
+      const d = (this.spots[i] - x) ** 2 + (this.spots[i + 2] - z) ** 2;
+      if (d >= best) continue;
+      best = d;
+      out.set(this.spots[i], this.spots[i + 1], this.spots[i + 2]);
+    }
     return Math.sqrt(best);
   }
+  /** Autres lampes capables d'éclairer la voiture (auvents des stations) : x, y, z à la suite. */
+  addLamps(at: readonly number[]): void {
+    this.spots.push(...at);
+  }
+  private readonly spots: number[] = [];
 
   private mover(g: THREE.BufferGeometry, m: THREE.Material, cap: number, tint: boolean): THREE.InstancedMesh {
     const q = new THREE.InstancedMesh(g, m, cap);
@@ -367,9 +382,28 @@ export class Life {
     }
   }
 
+  /** Champ de vision du moment : devant, et derrière si les rétroviseurs sont regardés. */
+  private readonly sight: Sight = { ...ALL_ROUND };
+  /** Rétroviseurs dessinés : on garde aussi ce qui est derrière. */
+  rear = false;
+  private aim(cam: THREE.Camera, look: THREE.Vector3): void {
+    const s = this.sight;
+    const flat = Math.hypot(look.x, look.z);
+    const c = cam as THREE.PerspectiveCamera;
+    // vue plongeante : la notion de « devant » disparaît, on garde tout
+    if (flat < 0.5 || !c.isPerspectiveCamera) return void Object.assign(s, ALL_ROUND);
+    s.x = look.x / flat;
+    s.z = look.z / flat;
+    // demi-angle horizontal de l'image, élargi par l'inclinaison du regard, plus 14° de marge pour ne pas refaire la liste à chaque degré
+    const half = Math.atan((Math.tan((c.fov * Math.PI) / 360) * Math.max(c.aspect, 1)) / flat) + 0.25;
+    s.front = half > 2.6 ? -1 : Math.cos(half);
+    s.back = this.rear ? 0.72 : 2;
+  }
+
   update(dt: number, player: THREE.Vector3, vel: THREE.Vector3, cam: THREE.Camera, look: THREE.Vector3, scale: number): void {
     const { x, z } = cam.position;
-    for (const s of this.series.values()) for (const p of s.pools) p.update(x, z, scale);
+    this.aim(cam, look);
+    for (const s of this.series.values()) for (const p of s.pools) p.update(x, z, scale, this.sight);
     // ------------------------------------------------------------ objets à portée de choc
     this.acc += dt;
     if (this.acc > 0.12) {
@@ -414,7 +448,7 @@ export class Life {
       this.crumple(c.body, player, c.dent);
     }
     this.traffic.update(dt, this.wanted, player.x, player.y, player.z, vel, look);
-    this.drawTraffic();
+    this.drawTraffic(x, z);
     this.drawBlobs(cam.position);
   }
 
@@ -424,11 +458,25 @@ export class Life {
     if (q.instanceColor) q.instanceColor.needsUpdate = q.count > 0;
   }
 
-  private drawTraffic(): void {
-    const { body, lit, wheels } = this.flow;
-    for (const m of body) m.count = 0;
+  private drawTraffic(x: number, z: number): void {
+    const { body, far, lit, wheels } = this.flow;
+    for (const m of [...body, ...far]) m.count = 0;
     wheels.count = 0;
+    const s = this.sight;
     for (const c of this.traffic.cars) {
+      // hors du champ : ni caisse ni roues ; au-delà de 95 m, la même voiture en quelques faces, roues comprises
+      const d = Math.hypot(c.x - x, c.z - z);
+      if (d > 45 && s.front > -1) {
+        const k = ((c.x - x) * s.x + (c.z - z) * s.z) / d;
+        if (k < s.front && -k < s.back) continue;
+      }
+      if (d > 95 * this.detail) {
+        const f = far[c.type];
+        if (f.count >= 64) continue;
+        f.setMatrixAt(f.count, M.compose(V.set(c.x, c.y, c.z), c.q, ONE));
+        f.setColorAt(f.count++, C.setHex(c.color));
+        continue;
+      }
       const m = body[c.type];
       if (m.count >= 64) continue;
       M.compose(V.set(c.x, c.y, c.z), c.q, ONE);
@@ -441,6 +489,7 @@ export class Life {
       this.drawWheels(c);
     }
     for (const m of body) this.flush(m);
+    for (const m of far) this.flush(m);
     this.flush(wheels);
     this.drawLights();
   }

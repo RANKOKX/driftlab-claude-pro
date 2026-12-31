@@ -47,7 +47,7 @@ export class GameScene {
     // soleil + ombres suivant la voiture
     this.sun = new THREE.DirectionalLight(0xfff1dd, 3.1);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(4096, 4096);
+    this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
     sc.left = -SHADOW_HALF;
     sc.right = SHADOW_HALF;
@@ -89,16 +89,17 @@ export class GameScene {
     this.light();
   }
 
-  /** Netteté de l'image : part de la définition de l'écran. */
-  setSharpness(k: number): void {
-    const r = Math.min(window.devicePixelRatio || 1, 2) * k;
+  /** Netteté de l'image : part de la définition de l'écran. @param budget millions de pixels calculés, au plus. */
+  setSharpness(k: number, budget = 4): void {
+    const area = Math.max(window.innerWidth * window.innerHeight, 1);
+    const r = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt((budget * 1e6) / area)) * k;
     if (Math.abs(r - this.renderer.getPixelRatio()) > 0.01) this.renderer.setPixelRatio(r);
   }
 
   /** Ombres : 0 sans, 1 simples, 2 nettes, 3 très nettes. */
   setShadows(level: 0 | 1 | 2 | 3): void {
     this.sun.castShadow = level > 0;
-    const n = [1024, 1536, 3072, 4096][level];
+    const n = [1024, 1024, 2048, 3072][level];
     if (this.sun.shadow.mapSize.x === n) return;
     this.sun.shadow.mapSize.set(n, n);
     this.sun.shadow.map?.dispose();

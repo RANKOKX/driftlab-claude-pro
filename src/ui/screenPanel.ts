@@ -17,8 +17,8 @@ export class ScreenPanel {
   constructor(private readonly canvas: HTMLCanvasElement, private readonly camera: THREE.PerspectiveCamera, private readonly look: () => { screen: CarScreen; panel: THREE.Mesh; source: HTMLCanvasElement; near: boolean }) {
     this.root.id = 'screen';
     this.root.setAttribute('aria-label', 'Écran de la voiture');
-    this.view.width = SCREEN.w;
-    this.view.height = SCREEN.h;
+    this.view.width = SCREEN.w * SCREEN.k;
+    this.view.height = SCREEN.h * SCREEN.k;
     const close = document.createElement('button');
     close.type = 'button';
     close.textContent = '×';

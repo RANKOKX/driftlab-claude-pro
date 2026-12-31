@@ -8,6 +8,10 @@ export interface Settings {
   quality: 'auto' | 'basse' | 'moyenne' | 'haute' | 'ultra' | 'perso';
   /** Netteté : part de la définition de l'écran (0,5 à 1). */
   sharpness: number;
+  /** Textures : 0 simples, 1 moyennes, 2 fines, 3 très fines (définition des images, relief, richesse des sols et des murs). */
+  textures: 0 | 1 | 2 | 3;
+  /** Si l'image ralentit, la définition baisse d'elle-même, sans toucher aux effets choisis. */
+  steady: boolean;
   /** 0 sans, 1 simples, 2 douces (bord plus flou loin de l'objet), 3 très douces. */
   shadows: 0 | 1 | 2 | 3;
   /** Distance d'affichage de la ville (m) et densité des détails (0 à 2). */
@@ -59,6 +63,8 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   quality: 'auto',
   sharpness: 1,
+  textures: 2,
+  steady: true,
   shadows: 2,
   distance: 1400,
   details: 2,
@@ -91,13 +97,19 @@ export const DEFAULTS: Settings = {
   drift: true,
 };
 
-type Preset = Pick<Settings, 'sharpness' | 'shadows' | 'distance' | 'details' | 'mirrors' | 'ao' | 'bloom' | 'edges' | 'reflections' | 'volumes' | 'gpuParticles'>;
+type Preset = Pick<Settings, 'sharpness' | 'textures' | 'shadows' | 'distance' | 'details' | 'mirrors' | 'ao' | 'bloom' | 'edges' | 'reflections' | 'volumes' | 'gpuParticles'>;
 export const PRESETS: Record<'basse' | 'moyenne' | 'haute' | 'ultra', Preset> = {
-  basse: { sharpness: 0.65, shadows: 0, distance: 500, details: 0, mirrors: false, ao: 0, bloom: false, edges: 0, reflections: 0, volumes: 0, gpuParticles: false },
-  moyenne: { sharpness: 0.8, shadows: 1, distance: 900, details: 1, mirrors: true, ao: 1, bloom: true, edges: 1, reflections: 1, volumes: 0, gpuParticles: false },
-  haute: { sharpness: 1, shadows: 2, distance: 1400, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 1, gpuParticles: true },
-  ultra: { sharpness: 1, shadows: 3, distance: 2600, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 2, gpuParticles: true },
+  basse: { sharpness: 0.7, textures: 0, shadows: 0, distance: 500, details: 0, mirrors: false, ao: 0, bloom: false, edges: 1, reflections: 0, volumes: 0, gpuParticles: false },
+  moyenne: { sharpness: 0.85, textures: 1, shadows: 1, distance: 900, details: 1, mirrors: true, ao: 1, bloom: true, edges: 1, reflections: 1, volumes: 0, gpuParticles: false },
+  haute: { sharpness: 1, textures: 2, shadows: 2, distance: 1400, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 1, gpuParticles: true },
+  ultra: { sharpness: 1, textures: 3, shadows: 3, distance: 2600, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 2, gpuParticles: true },
 };
+
+/**
+ * Nombre de pixels calculés, au plus (en millions). Un écran 4K ou Retina en compte huit : les calculer tous coûte quatre fois plus cher pour une
+ * différence qu'on ne voit pas en roulant. Au-delà de ce budget, l'image est calculée un peu plus petite puis agrandie.
+ */
+export const PIXELS: Record<Settings['quality'], number> = { auto: 2.3, basse: 0.95, moyenne: 1.5, haute: 2.4, ultra: 3.8, perso: 3.2 };
 
 /** Chaque genre d'appareil garde ses réglages : essayer la version mobile sur un ordinateur ne change pas ceux du PC. */
 const key = (): string => (PLAY.touch ? `driftlab-reglages-${PLAY.edition}` : 'driftlab-reglages');
@@ -105,7 +117,7 @@ const key = (): string => (PLAY.touch ? `driftlab-reglages-${PLAY.edition}` : 'd
 const defaults = (): Settings => {
   const s = { ...DEFAULTS };
   if (!PLAY.lab) Object.assign(s, { engineWindow: false, arrows: false });
-  if (PLAY.edition === 'telephone') Object.assign(s, PRESETS.basse, { quality: 'auto', sharpness: 0.75, shadows: 1, distance: 600, reflections: 0, traffic: 1, mirrors: false, touchSteer: 'fleches' });
+  if (PLAY.edition === 'telephone') Object.assign(s, PRESETS.basse, { quality: 'auto', sharpness: 0.75, textures: 1, shadows: 1, distance: 600, reflections: 0, traffic: 1, mirrors: false, touchSteer: 'fleches' });
   if (PLAY.edition === 'tablette') Object.assign(s, PRESETS.moyenne, { quality: 'auto', sharpness: 0.85, traffic: 1, touchSteer: 'volant' });
   return s;
 };
@@ -116,6 +128,8 @@ export function loadSettings(): Settings {
     const s = defaults();
     // on ne garde que ce qui a encore le bon type : un vieux réglage ne peut pas casser le jeu
     for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) if (typeof raw[k] === typeof DEFAULTS[k]) (s[k] as unknown) = raw[k];
+    // un préréglage enregistré avant l'arrivée d'une nouvelle ligne la reçoit
+    if (raw.textures === undefined && s.quality in PRESETS) s.textures = PRESETS[s.quality as keyof typeof PRESETS].textures;
     return s;
   } catch {
     return defaults();
@@ -165,6 +179,7 @@ export class SettingsMenu {
     this.auto.className = 'hint';
     this.el.append(this.auto);
     const custom = (): void => void (this.s.quality = 'perso');
+    this.choice('Textures', 'textures', [[0, 'Simples'], [1, 'Moyennes'], [2, 'Fines'], [3, 'Très fines']], custom);
     this.choice('Ombres du soleil', 'shadows', [[0, 'Sans'], [1, 'Simples'], [2, 'Douces'], [3, 'Très douces']], custom);
     this.range('Netteté', 'sharpness', 0.5, 1, 0.05, (v) => `${Math.round(v * 100)} %`, custom);
     this.range('Distance d’affichage', 'distance', 400, 3000, 100, (v) => `${v} m`, custom);
@@ -176,6 +191,9 @@ export class SettingsMenu {
     this.choice('Lissage des bords', 'edges', [[0, 'Sans'], [1, 'Rapide'], [2, 'Précis']], custom);
     this.toggleRow('Éclat autour des lumières vives', 'bloom', custom);
     this.toggleRow('Particules par la carte graphique', 'gpuParticles', custom);
+
+    this.toggleRow('Priorité à la fluidité', 'steady');
+    this.hint('Si l’image ralentit, la définition baisse un peu toute seule, sans toucher aux textures ni aux effets que tu as choisis.');
 
     this.section('Ciel et météo');
     this.choice('Temps', 'weather', [['clair', 'Clair'], ['nuageux', 'Nuageux'], ['brume', 'Brume'], ['pluie', 'Pluie'], ['orage', 'Orage'], ['variable', 'Changeant']]);

@@ -134,6 +134,48 @@ export class Deformer {
     return out;
   }
 
+  /**
+   * Relevé de la peinture d'un flanc, au repos, à moins de `r` mètres du point (x, y) : écart à l'axe et normale de la tôle la plus à l'extérieur.
+   * Sert à poser une pièce exactement sur la carrosserie.
+   */
+  flank(x: number, y: number, side: number, r: number): { geo: THREE.BufferGeometry | null; at: (x: number, y: number) => { z: number; n: [number, number, number] } | null } {
+    const tris: { it: Item; a: number; b: number; c: number }[] = [];
+    for (const it of this.items) {
+      if (!it.scratch) continue;
+      const p = it.rest;
+      const ix = it.geo.index!.array;
+      for (let k = 0; k < ix.length; k += 3) {
+        const [a, b, c] = [3 * ix[k], 3 * ix[k + 1], 3 * ix[k + 2]];
+        if (p[a + 2] * side < 0.3) continue;
+        if (Math.min(p[a], p[b], p[c]) > x + r || Math.max(p[a], p[b], p[c]) < x - r || Math.min(p[a + 1], p[b + 1], p[c + 1]) > y + r || Math.max(p[a + 1], p[b + 1], p[c + 1]) < y - r) continue;
+        tris.push({ it, a, b, c });
+      }
+    }
+    let geo: THREE.BufferGeometry | null = null;
+    const at = (px: number, py: number): { z: number; n: [number, number, number] } | null => {
+      let best: { z: number; n: [number, number, number] } | null = null;
+      for (const { it, a, b, c } of tris) {
+        const p = it.rest;
+        const d = (p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[c] - p[a]) * (p[b + 1] - p[a + 1]);
+        if (Math.abs(d) < 1e-9) continue;
+        const v = ((px - p[a]) * (p[c + 1] - p[a + 1]) - (p[c] - p[a]) * (py - p[a + 1])) / d;
+        const w = ((p[b] - p[a]) * (py - p[a + 1]) - (px - p[a]) * (p[b + 1] - p[a + 1])) / d;
+        if (v < -0.002 || w < -0.002 || v + w > 1.002) continue;
+        const u = 1 - v - w;
+        const z = u * p[a + 2] + v * p[b + 2] + w * p[c + 2];
+        if (best && z * side <= best.z * side) continue;
+        const m = it.normal;
+        const n: [number, number, number] = [u * m[a] + v * m[b] + w * m[c], u * m[a + 1] + v * m[b + 1] + w * m[c + 1], u * m[a + 2] + v * m[b + 2] + w * m[c + 2]];
+        const l = (Math.hypot(...n) || 1) * (n[2] * side < 0 ? -1 : 1);
+        best = { z, n: [n[0] / l, n[1] / l, n[2] / l] };
+        geo = it.geo;
+      }
+      return best;
+    };
+    at(x, y);
+    return { geo, at };
+  }
+
   /** @returns vrai si la tôle vient d'être recalculée. */
   update(): boolean {
     const c = this.crash;

@@ -34,11 +34,83 @@ const WALLS: Layer[] = [L(9, 0.32, 0.5), L(9, 0.35, 0.5), L(10, 0.8, 0.95), L(12
 /** Sols : asphalte, trottoir, herbe, sable, terre, pavés, béton, bois. */
 const SOILS: Layer[] = [L(2.1, 0.8, 0.96), L(2.6, 0.82, 0.95), L(7, 0.86, 1), L(4, 0.93, 1), L(6, 0.92, 1), L(9, 0.74, 0.96), L(3.4, 0.8, 0.94), L(7, 0.66, 0.92)];
 
-export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRenderer): THREE.MeshStandardMaterial {
-  const drawn = facadeTextures(aniso);
-  const tex = { value: drawn };
-  const nor = { value: reliefMaps(r, drawn, WALLS, true, aniso).texture };
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
+/**
+ * Qualité des textures. 0 simples : petites images, sans relief. 1 moyennes : images réduites, relief simple. 2 fines : tout. 3 très fines : relief
+ * gardé plus loin, grain du revêtement sous les roues.
+ */
+export type Fineness = 0 | 1 | 2 | 3;
+
+/** Une famille de textures (dessins et reliefs) dont la définition change en cours de jeu, sans rien redessiner. */
+export class Skin {
+  readonly tex: { value: THREE.Texture };
+  readonly nor: { value: THREE.Texture };
+  private relief: THREE.WebGLArrayRenderTarget;
+  private small: THREE.DataArrayTexture | null = null;
+  private level: Fineness = 2;
+  private size: number;
+  material: THREE.MeshStandardMaterial | null = null;
+
+  /** @param cut de combien de fois la définition est divisée par deux, pour chaque qualité. */
+  constructor(private readonly r: THREE.WebGLRenderer, private readonly full: THREE.DataArrayTexture, private readonly layers: Layer[], private readonly tone: boolean, private readonly aniso: number, private readonly cut: readonly [number, number, number, number]) {
+    this.size = full.image.width;
+    this.relief = reliefMaps(r, full, layers, tone, aniso);
+    this.tex = { value: full };
+    this.nor = { value: this.relief.texture };
+  }
+
+  set(q: Fineness): void {
+    if (q === this.level) return;
+    this.level = q;
+    const a = Math.min(this.aniso, [1, 2, 8, 16][q]);
+    const size = this.full.image.width >> this.cut[q];
+    if (size !== this.size) {
+      this.size = size;
+      this.small?.dispose();
+      this.relief.dispose();
+      this.small = size < this.full.image.width ? shrink(this.full, size) : null;
+      if (this.small) this.full.dispose(); // la carte graphique rend la place ; l'original reste en mémoire vive
+      const src = this.small ?? this.full;
+      if (!this.small) this.full.needsUpdate = true;
+      this.relief = reliefMaps(this.r, src, this.layers, this.tone, a);
+      this.tex.value = src;
+      this.nor.value = this.relief.texture;
+    }
+    for (const t of [this.tex.value, this.nor.value]) {
+      if (t.anisotropy === a) continue;
+      t.anisotropy = a;
+      if (t !== this.nor.value) t.needsUpdate = true;
+    }
+    const m = this.material;
+    if (!m) return;
+    m.defines = { ...m.defines, SKIN: q };
+    m.needsUpdate = true;
+  }
+}
+
+/** Même pile d'images, en plus petit (moyenne des pixels). */
+function shrink(t: THREE.DataArrayTexture, size: number): THREE.DataArrayTexture {
+  const { data, width: S, depth } = t.image as { data: Uint8Array; width: number; depth: number };
+  const k = S / size;
+  const out = new Uint8Array(size * size * 4 * depth);
+  for (let l = 0, o = 0; l < depth; l++)
+    for (let y = 0; y < size; y++)
+      for (let x = 0; x < size; x++)
+        for (let c = 0; c < 4; c++, o++) {
+          let sum = 0;
+          for (let j = 0; j < k; j++) for (let i = 0, p = ((l * S + y * k + j) * S + x * k) * 4 + c; i < k; i++, p += 4) sum += data[p];
+          out[o] = sum / (k * k);
+        }
+  const q = new THREE.DataArrayTexture(out, size, size, depth);
+  for (const f of ['format', 'type', 'colorSpace', 'wrapS', 'wrapT', 'minFilter', 'magFilter', 'generateMipmaps', 'anisotropy'] as const) (q[f] as unknown) = t[f];
+  q.needsUpdate = true;
+  return q;
+}
+
+export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRenderer): { material: THREE.MeshStandardMaterial; skin: Skin } {
+  const skin = new Skin(r, facadeTextures(aniso), WALLS, true, aniso, [1, 1, 0, 0]);
+  const { tex, nor } = skin;
+  const m = (skin.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 }));
+  m.defines = { ...m.defines, SKIN: 2 };
   m.customProgramCacheKey = () => 'facade';
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u, { uFacade: tex, uFacadeN: nor });
@@ -107,13 +179,19 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
         float up = step(0.35, abs(N0.y));
         // la vitre est vingt centimètres derrière le mur : le regard entre de biais dans l'embrasure et peut buter sur son côté
         gCell = vCell; gSill = 0.0; vec4 fac = texture(uFacade, vec3(vCell * 0.5, vFac.x)); vec2 fx = dFdx(vCell) * 0.5, fy = dFdy(vCell) * 0.5; float fpx = max(length(fx), length(fy)) * 512.0;
+        #if SKIN > 1
         if (fac.a < 0.5 && up < 0.5 && fpx < 5.0) {
           vec3 Vw = normalize(vWp - cameraPosition), Tw = vec3(N0.z, 0.0, -N0.x); float vn_ = max(-dot(Vw, N0), 0.12);
           vec2 st = vec2(dot(Vw, Tw), Vw.y) / vn_ * (vFac.x < 1.5 || abs(vFac.x - 15.0) < 0.5 ? 0.05 : 0.2) / vec2(vFac.z, vFac.w); st = clamp(st, vec2(-0.22), vec2(0.22)) * (1.0 - smoothstep(2.0, 5.0, fpx));
           for (int i = 1; i <= 4; i++) { vec4 c = textureGrad(uFacade, vec3((vCell + st * float(i) * 0.25) * 0.5, vFac.x), fx, fy); if (c.a > 0.5) { fac = c; gSill = 1.0 - 0.13 * float(i); break; } }
           if (gSill == 0.0) { gCell = vCell + st; fac = textureGrad(uFacade, vec3(gCell * 0.5, vFac.x), fx, fy); }
         }
+        #endif
+        #if SKIN > 0
         gNor = textureGrad(uFacadeN, vec3(gCell * 0.5, vFac.x), fx, fy);
+        #else
+        gNor = vec4(0.5, 0.5, 0.86, 1.0);
+        #endif
         gWall = fac.a; gGloss = 0.0; gRoom = vec3(0.0);
         vec3 mur = fac.rgb / max(fac.a, 0.05);
         // taches larges : deux murs voisins ne sont jamais exactement pareils
@@ -134,7 +212,9 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
       .replace('#include <color_fragment>', 'diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vColor.rgb, gWall) * (1.0 - 0.62 * uDim);')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.05, gNor.b, gWall);')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        { float near = 1.0 - smoothstep(60.0, 190.0, length(vViewPosition)); vec2 b = (gNor.xy * 2.0 - 1.0) * near * step(0.5, gWall) * (1.0 - 0.8 * step(0.01, gSill)); if (near > 0.0) normal = bumped(normal, -vViewPosition, vCell, b); }`)
+        #if SKIN > 0
+        { float near = 1.0 - smoothstep(60.0, SKIN > 2 ? 320.0 : 190.0, length(vViewPosition)); vec2 b = (gNor.xy * 2.0 - 1.0) * near * step(0.5, gWall) * (1.0 - 0.8 * step(0.01, gSill)); if (near > 0.0) normal = bumped(normal, -vViewPosition, vCell, b); }
+        #endif`)
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gGloss * (1.0 - gWall);')
       .replace(
         '#include <emissivemap_fragment>',
@@ -145,18 +225,18 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
     // au fond des rues, on voit moins de ciel qu'en haut des tours
     daylight(sh, 'mix(0.56, 0.8, smoothstep(0.0, 45.0, vUp))');
   };
-  return m;
+  return { material: m, skin };
 }
 
 /**
  * Sols : une seule matière pour les rues, trottoirs, pelouses, plages et ponts. Le marquage est calculé, pas dessiné dans une image : il reste net
  * sous les roues comme à cent mètres.
  */
-export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: THREE.WebGLRenderer): THREE.MeshStandardMaterial {
-  const drawn = groundTextures(aniso, size);
-  const tex = { value: drawn };
-  const nor = { value: reliefMaps(r, drawn, SOILS, false, aniso).texture };
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: THREE.WebGLRenderer): { material: THREE.MeshStandardMaterial; skin: Skin } {
+  const skin = new Skin(r, groundTextures(aniso, size), SOILS, false, aniso, [2, 1, 0, 0]);
+  const { tex, nor } = skin;
+  const m = (skin.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+  m.defines = { ...m.defines, SKIN: 2 };
   m.customProgramCacheKey = () => 'sol';
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u, WET, { uSol: tex, uSolN: nor });
@@ -256,23 +336,46 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
         `float ly = vSol.x;
         float tile = ly < 0.5 ? 0.21 : ly < 1.5 ? 0.1667 : ly < 4.5 ? 0.16 : ly < 5.5 ? 0.42 : ly < 6.5 ? 0.125 : 0.42;
         vec2 uvw = (vRoad.w > 3.5 && vRoad.w < 6.5 ? vRoad.xy : ly > 6.5 ? vWp.zx : vWp.xz) * tile; // planches en travers de la jetée
-        vec4 t1 = texture(uSol, vec3(uvw, ly)); gUv = uvw; gNor = texture(uSolN, vec3(uvw, ly)); gBump = 1.0;
+        vec4 t1 = texture(uSol, vec3(uvw, ly)); gUv = uvw;
+        #if SKIN > 0
+        gNor = texture(uSolN, vec3(uvw, ly)); gBump = 1.0;
+        #else
+        gNor = vec4(0.5, 0.5, 0.9, 1.0); gBump = 0.0;
+        #endif
         float macro = vn(vWp.xz * 0.043) * 0.6 + vn(vWp.xz * 0.31) * 0.4;
+        #if SKIN > 1
         if (ly < 4.5 && ly != 1.0) {
           vec4 t2 = texture(uSol, vec3(uvw.yx * 0.37 + 0.31, ly));
           t1 = mix(t1, t2, 0.42);
           vec4 n2 = texture(uSolN, vec3(uvw.yx * 0.37 + 0.31, ly)); gNor = vec4(0.5 + (gNor.xy - 0.5) * 0.8 + (n2.yx - 0.5) * 0.5, mix(gNor.ba, n2.ba, 0.42));
         }
+        #endif
+        #if SKIN > 2
+        {
+          // tout près, le grain du revêtement : la même image, quatre fois plus serrée, creuse le détail que la grande n'a plus
+          float close = 1.0 - smoothstep(5.0, 16.0, length(vViewPosition));
+          if (close > 0.0 && ly < 6.5) { vec4 g = texture(uSol, vec3(uvw * 4.3 + 0.17, ly)); vec4 gn = texture(uSolN, vec3(uvw * 4.3 + 0.17, ly));
+            float m0 = dot(textureLod(uSol, vec3(uvw, ly), 7.0).rgb, vec3(0.3333)); t1.rgb *= mix(1.0, clamp(dot(g.rgb, vec3(0.3333)) / max(m0, 0.01), 0.55, 1.6), 0.5 * close); gNor.xy = clamp(gNor.xy + (gn.xy - 0.5) * 0.7 * close, 0.0, 1.0); }
+        }
+        #endif
         vec3 sol = t1.rgb * (0.82 + 0.36 * macro);
         if (vRoad.w < -0.5) {
           // campagne : terre nue et herbe se mêlent d'après le sommet (x : herbe, y : maquis, z : sillons)
+          #if SKIN > 0
           float n1 = vn(vWp.xz * 0.33), n2 = vn(vWp.xz * 0.95 + 7.0), n3 = vn(vWp.xz * 2.7);
+          #else
+          float n1 = vn(vWp.xz * 0.33), n2 = macro, n3 = 0.5;
+          #endif
           float herbe = smoothstep(0.34, 0.66, vRoad.x + (n1 - 0.5) * 0.55 + (n2 - 0.5) * 0.4 + (n3 - 0.5) * 0.22);
           if (herbe > 0.0 && ly > 3.5) {
             vec4 h1 = texture(uSol, vec3(uvw, 2.0));
+            #if SKIN > 1
             vec4 hn = texture(uSolN, vec3(uvw, 2.0));
             sol = mix(sol, mix(h1.rgb, texture(uSol, vec3(uvw.yx * 0.37 + 0.31, 2.0)).rgb, 0.42) * (0.82 + 0.36 * macro), herbe);
             gNor = mix(gNor, hn, herbe);
+            #else
+            sol = mix(sol, h1.rgb * (0.82 + 0.36 * macro), herbe);
+            #endif
           }
           // maquis vu de loin : touffes sombres, d'autant plus serrées que la pente est verte
           float t = n1 * 0.3 + n2 * 0.3 + n3 * 0.22 + vn(vWp.xz * 0.08) * 0.28;
@@ -316,7 +419,7 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
         `#include <normal_fragment_maps>
         {
           // relief du revêtement ; dans une flaque, l'eau le recouvre
-          float near = gBump * (1.0 - smoothstep(35.0, 130.0, length(vViewPosition)));
+          float near = gBump * (1.0 - smoothstep(35.0, SKIN > 2 ? 190.0 : SKIN > 1 ? 130.0 : 60.0, length(vViewPosition)));
           if (near > 0.0) normal = bumped(normal, -vViewPosition, gUv, (gNor.xy * 2.0 - 1.0) * near * (1.0 - 0.6 * gPaint) * (1.0 - gPud) * (1.0 - 0.45 * gWet));
           vec2 r = wetSlope(vWp, length(vViewPosition));
           if (gWet > 0.0) normal = normalize(normal + (viewMatrix * vec4(-r.x, 0.0, -r.y, 0.0)).xyz);
@@ -344,7 +447,7 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
       );
     daylight(sh, '0.78');
   };
-  return m;
+  return { material: m, skin };
 }
 
 export function signMaterial(aniso: number): THREE.MeshStandardMaterial {

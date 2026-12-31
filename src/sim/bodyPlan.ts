@@ -49,6 +49,8 @@ export interface Cab {
 export interface BodyPlan {
   id: string;
   at(x: number, y: number, z: number): V3;
+  /** Écart à l'axe de la tôle du flanc au point (x, y) du repère châssis. */
+  flank?(x: number, y: number): number;
   skin(): SkinPoint[];
   panels: PanelSpec[];
   bumper: { avant: V3; 'arrière': V3 };

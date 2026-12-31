@@ -38,14 +38,18 @@ export function plain(msg: string): string {
     .replace(/^Démarreur….*$/, 'Le moteur démarre…')
     .replace(/^Clic-clic….*$/, 'La batterie est vide : répare la voiture pour la recharger')
     .replace(/^Limiteur de régime$/, '')
+    .replace(/ \(à l’arrêt, contact coupé\)$/, '')
     .replace(/^Pompe à sec.*$/, '')
+    .replace(/^Panne sèche — .*$/, 'Panne sèche : arrête-toi, un bidon arrive')
+    .replace(/ — P pour recharger.*$/, ' : la station électrique est sur la carte')
     .replace(/ : fading \(.*\)/, ' : ils freinent moins')
     .replace(/Enfoncez l’embrayage \(Maj\) avant/, 'Enfonce l’embrayage avant');
   if (PLAY.touch)
     s = s
       .replace(/ — R pour [^—]*$/, ' : touche « Réparer »')
       .replace(/R pour revenir sur la route\.?/, 'Touche « Réparer » pour revenir sur la route.')
-      .replace(/ — P pour (faire le plein|recharger).*$/, ' : va au garage')
+      .replace(/ — P pour (faire le plein|recharger).*$/, '')
+      .replace(/ \(E\), ou T pour la boîte automatique$/, ' (flèche +), ou remets la boîte automatique')
       .replace(/Marche arrière : S accélère, Z\/W freine/, 'Marche arrière : le frein recule, les gaz arrêtent');
   return s;
 }
@@ -70,11 +74,15 @@ export class Hud {
     battery: $('battery'),
   };
   private notice = { text: '', until: 0 };
+  /** Le pompiste s'occupe de la voiture : son bandeau suffit. */
+  quiet = false;
   private readonly tracker = new AlertTracker();
   private levels: Record<string, Level> = {};
   private acc = 0;
   private fps = 60;
   private lastClicks = 0;
+  /** Temps passé près du limiteur (s). */
+  private redline = 0;
   debugOn = false;
 
   /** Mention de crédit (licence CC BY) affichée en permanence. */
@@ -119,6 +127,7 @@ export class Hud {
     this.acc += dt;
     if (this.acc < 0.05) return;
     this.tracker.update(this.acc, trackedValues(v));
+    this.redline = v.engine.running && v.rpm > 0.93 * v.spec.engine.limiterRpm ? this.redline + this.acc : 0;
     this.acc = 0;
     this.levels = evaluate(v, this.tracker);
 
@@ -178,6 +187,9 @@ export class Hud {
     else if (fu.leakLps > 0.001) msg = `Fuite de ${liquid.toLowerCase()} : ${fr(fu.leakLps, 2)} L/s`;
     else if (!v.thermal) msg = this.electric(v, tyre);
     else if (e.dead) msg = 'Moteur détruit — R pour réinitialiser';
+    else if (pw?.battery.cut) msg = 'Choc violent : haute tension coupée, elle revient dans un instant';
+    else if (pw && pw.limp < 1) msg = 'Mode secours : puissance électrique réduite — R pour réparer';
+    else if (v.damage.engine < 0.3) msg = 'Moteur très abîmé : mode dégradé, peu de puissance — R pour réparer';
     else if (e.starter && clicking) msg = 'Clic-clic… batterie trop faible (Y : batterie neuve, ou démarrage à l’élan)';
     else if (!e.ecuPowered && e.ignition) msg = 'Calculateur sans tension : injection et allumage coupés';
     else if (!v.pumpPlugged) msg = `Pompe à carburant débranchée : ${fr(e.rail.bar)} bar dans la rampe`;
@@ -195,9 +207,10 @@ export class Hud {
     else if (!e.running && !volt) msg = 'Moteur arrêté, contact mis — I deux fois pour relancer, ou démarrage à l’élan (T, rapport, relâcher l’embrayage)';
     else if (Math.max(...bk.discT) > 650) msg = 'Freins en surchauffe : fading (la garniture perd son frottement)';
     else if (fu.volumeL < fu.spec.lowFuelL) msg = `Réserve : ${fr(fu.volumeL)} L`;
+    else if (this.redline > 1.2 && !v.assisted && g.targetGear > 0 && g.targetGear < g.gearCount) msg = `Moteur au maximum en ${g.targetGear === 1 ? '1re' : `${g.targetGear}e`} : passe la vitesse suivante (E), ou T pour la boîte automatique`;
     else if (e.fuelCut) msg = 'Limiteur de régime';
     else if (v.auto.intent === 'R' && v.assisted) msg = 'Marche arrière : S accélère, Z/W freine';
-    msg = plain(msg);
+    msg = this.quiet && !(fu.carFire > 0.05) && !fu.exploded && performance.now() >= this.notice.until ? '' : plain(msg);
     if (this.el.msg.textContent !== msg) this.el.msg.textContent = msg;
     const bad = RULES.filter((r) => this.levels[r.id] === 'bad').map((r) => r.label);
     this.el.status.classList.toggle('bad', bad.length > 0);
@@ -210,8 +223,9 @@ export class Hud {
     if (tyre) return tyre;
     if (v.charging) return `En charge : ${Math.round(b.soc * 100)} %, ${Math.round(v.charging / 1000)} kW`;
     if (!v.engine.ignition) return 'Contact coupé — I : mettre le contact';
-    if (!v.power!.ready) return 'Pas de haute tension : la batterie 12 V est trop faible (Y : batterie neuve)';
-    if (b.soc < 0.01) return 'Batterie vide — P pour recharger (à l’arrêt, contact coupé)';
+    if (b.cut) return 'Choc violent : haute tension coupée, elle revient dans un instant';
+    if (v.power!.limp < 1) return 'Mode secours : puissance réduite — R pour réparer';
+    if (b.soc < 0.005) return 'Batterie vide : la voiture se traîne jusqu’à une borne — P pour recharger (à l’arrêt, contact coupé)';
     if (b.soc < 0.08) return `Batterie presque vide : ${Math.round(b.soc * 100)} % — P pour recharger à l’arrêt`;
     if (Math.max(...v.brakes.discT) > 650) return 'Freins en surchauffe : fading (la garniture perd son frottement)';
     if (v.auto.intent === 'R') return 'Marche arrière : S accélère, Z/W freine';

@@ -61,6 +61,15 @@ const IDENT: Q4 = { x: 0, y: 0, z: 0, w: 1 };
 const SOIL = ((0x0002 << 16) | 0xffff) >>> 0;
 const ALL = 0xffffffff;
 const NO_SOIL = 0xfffffffd;
+/**
+ * Pièces arrachées (boucliers, portes, roues) et petits objets légers : ils touchent le sol, les murs et les autres voitures, mais ni le noyau
+ * rigide ni les rayons des roues du joueur. Un bouclier de 9 kg coincé sous le nez de la voiture l'arrêtait net, comme un mur invisible.
+ */
+const PARTS = ((0x0004 << 16) | 0xffff) >>> 0;
+const LIGHT = ((0x0008 << 16) | 0xffff) >>> 0;
+const OVER_PARTS = ((0xffff << 16) | (0xffff & ~0x000c)) >>> 0;
+/** En dessous de cette masse (kg), un objet n'arrête pas une voiture : seule sa tôle le pousse. */
+const LIGHT_MASS = 150;
 
 /** Enveloppe de Rapier : gravité, sol, obstacles, requêtes de rayon pour les suspensions. */
 export class PhysicsWorld {
@@ -76,6 +85,8 @@ export class PhysicsWorld {
   private readonly moving: Prop[] = [];
   private readonly grid = new Map<number, Prop[]>();
   private readonly surfaces = new Map<number, Surface>();
+  /** Colliders du sol : y toucher n'est pas un choc contre un obstacle. */
+  private readonly soil = new Set<number>();
   private ground: RAPIER.Collider | null;
   private readonly ray: RAPIER.Ray;
   private readonly hit: RayHit = { distance: 0, normal: new Vector3(0, 1, 0), surface: 'asphalte' };
@@ -111,6 +122,7 @@ export class PhysicsWorld {
     this.ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
     // sol : grand parallélépipède dont la face haute est à y = 0
     this.ground = this.world.createCollider(RAPIER.ColliderDesc.cuboid(6000, 1, 6000).setTranslation(0, -1, 0).setFriction(1.0).setCollisionGroups(SOIL));
+    this.soil.add(this.ground.handle);
   }
 
   /** Remplace la dalle plate par un relief ; les surfaces portantes (`addSlab`, `addMesh`) sont à déposer ensuite. */
@@ -123,12 +135,14 @@ export class PhysicsWorld {
   /** Dalle portante (sol, tablier de pont) : une boîte sans déformation de tôle associée. `surface` vide : celle du relief à cet endroit. */
   addSlab(center: V3, half: V3, surface?: Surface, rot: Q4 = IDENT): void {
     const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setTranslation(center.x, center.y, center.z).setRotation(rot).setFriction(1).setCollisionGroups(SOIL));
+    this.soil.add(c.handle);
     if (surface) this.surfaces.set(c.handle, surface);
   }
 
   /** Maillage portant (collines, routes en pente). `surface` vide : celle du relief à cet endroit. */
   addMesh(vertices: Float32Array, indices: Uint32Array, surface?: Surface): void {
     const c = this.world.createCollider(RAPIER.ColliderDesc.trimesh(vertices, indices).setFriction(1).setCollisionGroups(SOIL));
+    this.soil.add(c.handle);
     if (surface) this.surfaces.set(c.handle, surface);
   }
 
@@ -145,7 +159,9 @@ export class PhysicsWorld {
     if (!t.c && d < TILE_IN) {
       const { pos, idx } = t.make();
       t.c = this.world.createCollider(RAPIER.ColliderDesc.trimesh(pos, idx).setFriction(1).setCollisionGroups(SOIL));
+      this.soil.add(t.c.handle);
     } else if (t.c && d > TILE_OUT) {
+      this.soil.delete(t.c.handle);
       this.world.removeCollider(t.c, false);
       t.c = null;
     }
@@ -153,6 +169,7 @@ export class PhysicsWorld {
 
   /** Déclare un collider du châssis : ses contacts forts sont remontés dans `impactForce`. */
   registerChassisCollider(c: RAPIER.Collider): void {
+    c.setCollisionGroups(OVER_PARTS);
     c.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
     c.setContactForceEventThreshold(20000);
     this.chassisColliders.add(c.handle);
@@ -263,7 +280,7 @@ export class PhysicsWorld {
     if (asleep) desc.setSleeping(true);
     const body = this.world.createRigidBody(desc);
     const vol = 8 * half[0] * half[1] * half[2];
-    const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(...half).setDensity(mass / vol).setFriction(0.7).setRestitution(0.1), body);
+    const c = this.world.createCollider(RAPIER.ColliderDesc.cuboid(...half).setDensity(mass / vol).setFriction(0.7).setRestitution(0.1).setCollisionGroups(mass < LIGHT_MASS ? LIGHT : ALL), body);
     return this.insert({ body, half, dynamic: true, pos: { x: center[0], y: center[1], z: center[2] }, rot: rotation, collider: c }) as MovingProp;
   }
 
@@ -311,7 +328,7 @@ export class PhysicsWorld {
     );
     const desc = round ? RAPIER.ColliderDesc.cylinder(half[2], half[0]).setRotation({ x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 }) : RAPIER.ColliderDesc.cuboid(...half);
     const vol = round ? 2 * half[2] * Math.PI * half[0] ** 2 : 8 * half[0] * half[1] * half[2];
-    this.world.createCollider(desc.setTranslation(offset.x, offset.y, offset.z).setDensity(mass / vol).setFriction(round ? 0.9 : 0.5).setRestitution(round ? 0.35 : 0.12), body);
+    this.world.createCollider(desc.setTranslation(offset.x, offset.y, offset.z).setDensity(mass / vol).setFriction(round ? 0.9 : 0.5).setRestitution(round ? 0.35 : 0.12).setCollisionGroups(PARTS), body);
     this.debris.push(body);
     return body;
   }
@@ -335,7 +352,7 @@ export class PhysicsWorld {
     r.dir.x = dir.x;
     r.dir.y = dir.y;
     r.dir.z = dir.z;
-    const h = this.world.castRayAndGetNormal(r, maxLen, true, undefined, undefined, undefined, this.excluded);
+    const h = this.world.castRayAndGetNormal(r, maxLen, true, undefined, OVER_PARTS, undefined, this.excluded);
     if (!h) return null;
     this.hit.distance = h.timeOfImpact;
     this.hit.normal.set(h.normal.x, h.normal.y, h.normal.z);
@@ -364,7 +381,9 @@ export class PhysicsWorld {
     this.world.step(this.queue);
     this.impactForce = 0;
     this.queue.drainContactForceEvents((ev) => {
-      if (this.chassisColliders.has(ev.collider1()) || this.chassisColliders.has(ev.collider2())) this.impactForce += ev.totalForceMagnitude();
+      const [a, b] = [ev.collider1(), ev.collider2()];
+      if (this.soil.has(a) || this.soil.has(b)) return;
+      if (this.chassisColliders.has(a) || this.chassisColliders.has(b)) this.impactForce += ev.totalForceMagnitude();
     });
   }
 }

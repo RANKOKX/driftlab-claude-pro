@@ -7,7 +7,8 @@
 
 import { CURB, EW, FREEWAY, HILLS_Z, NS, PAD, RIVER, SEA_Y, WALK, lerp, noise2, seeded, smooth } from './site';
 import { SUBURB, lift, liftRange, slopeAt } from './relief';
-import { HILL_TOP, LOT, groundHeight, roadAt } from './country';
+import { HILL_TOP, LOT, along as onWay, groundHeight, roadAt, route } from './country';
+import { STATIONS, onStation, planOf, site, worldOf, yawOf } from './stationSites';
 import { LANE, PLOTS } from './roads';
 import { bend, bendYaw, rigid, through, throughYaw, unbend, type Frame } from './warp';
 import { countryside } from './wilds';
@@ -255,6 +256,14 @@ const BRICK = [0xb06a4d, 0x9c5a44, 0xc08460, 0x8f5140, 0xa87a62];
 const GLASS = [0xffffff, 0xe8f2f7, 0xf3efe6, 0xdfeaf0];
 const HOUSE = [0xf4ead7, 0xe6d3b4, 0xd8e2df, 0xf6f1e8, 0xcdb79a, 0xe8c9ae, 0xb9c9b6, 0xdcd6ea];
 const METAL = [0xc9ced2, 0xaebcc4, 0xd8cdb8, 0x9fb3ad, 0xc4a78e];
+
+/** Place d'une voiture sur une route de campagne, à droite, `s` mètres après son début. */
+function onRoute(id: string, s: number): { x: number; z: number; y: number; yaw: number } {
+  const r = route(id);
+  const p = onWay(r, s);
+  const o = r.half / 2;
+  return { x: p.x + p.rx * o, z: p.z + p.rz * o, y: p.y + o * p.bank, yaw: Math.atan2(p.rx, p.rz) };
+}
 
 /** Construit le plan complet. */
 export function planCity(): CityPlan {
@@ -631,10 +640,9 @@ export function planCity(): CityPlan {
           const v = vol({ x: X0 + 14, z: cz + 6, w: 22, d: 14, h: 4.8, style: F.stuc, ground: F.boutique, gh: 4.2, tint: 0xf3f1ec });
           roof(v);
           sign(v.x + 11.12, v.y + 4.16, v.z, 9, 1.2, 1, undefined, 3);
-          // auvent sur poteaux, pompes dessous
-          P.volumes.push({ x: X0 + 48, y: 5.2 + lift(X0 + 48, cz + 6), z: cz + 6, w: 30, h: 0.9, d: 17, style: F.mur, ground: -1, gh: 0, tint: 0xe9e4da, seed: 5, top: 'plat', solid: false });
-          for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) prop('poste', X0 + 48 + sx * 11, cz + 6 + sz * 5, 0, 1, 0);
-          for (const sx of [-1, 0, 1]) for (const sz of [-1, 1]) prop('pompe', X0 + 48 + sx * 9, cz + 6 + sz * 4, 0, 1, 0);
+          // l'auvent, les pompes et les pompistes sont dans `stations.ts` ; ici, les deux passages abaissés dans le trottoir du boulevard
+          const st = site('essence1').frame;
+          for (const u of [-35, 31]) kerbRamp(st, st.x + u, st.z + 17, 5.2);
           sign(X1 - 5, 8.6, Z1 - 5, 5.4, 4, 0, 6.6, 3);
           // diner et motel au fond
           const m = vol({ x: cx + 8, z: Z0 + 9, w: W - 22, d: 13, h: 6.6, style: F.hotel, ground: F.hall, gh: 3.3, tint: 0xf5cfae });
@@ -904,8 +912,14 @@ export function planCity(): CityPlan {
   });
   // friche : terre battue pour jouer, tas et conteneurs autour
   yard(8, -170, 150, (x0, x1) => {
-    patch(x0, x1, -172, 150, 'terre', 0);
-    for (let k = 0; k < 9; k++) prop('conteneur', x0 + 7 + (k % 2) * 66, -160 + k * 34, k % 3 ? 0 : Math.PI / 2, 1, Math.floor(rnd() * 6), 0);
+    // au nord, la grande station électrique (`stations.ts`) sur une esplanade en béton, avec son salon d'attente
+    patch(x0, x1, -172, -56, 'beton', 0);
+    patch(x0, x1, -56, 150, 'terre', 0);
+    P.volumes.push({ x: (x0 + x1) / 2, y: 0, z: -158, w: 34, h: 4.6, d: 11, style: F.verreVert, ground: F.hall, gh: 3.9, tint: 0xe6ece6, seed: 41, top: 'plat', solid: true });
+    for (let k = 0; k < 9; k++) {
+      const v = Math.floor(rnd() * 6);
+      if (k > 3) prop('conteneur', x0 + 7 + (k % 2) * 66, -160 + k * 34, k % 3 ? 0 : Math.PI / 2, 1, v, 0);
+    }
   });
   yard(10, -170, 150, (x0, x1, cx) => {
     patch(x0, x1, -172, 150, 'beton', 0);
@@ -993,18 +1007,33 @@ export function planCity(): CityPlan {
     { id: 'plage', name: 'Plage et jetée', x: -551, z: -640, y: 0, yaw: Math.PI / 2 },
     { id: 'riviere', name: 'Rivière bétonnée', x: RIVER.x + 6, z: 112, y: groundHeight(RIVER.x + 6, 112), yaw: Math.PI / 2 },
     { id: 'autoroute', name: 'Autoroute', x: -520, z: fz + 6.4, y: fy, yaw: 0 },
-    { id: 'collines', name: 'Route des collines', x: -27.5, z: -1208, y: lift(-27.5, -1208), yaw: Math.PI / 2 },
+    { id: 'collines', name: 'Route des collines', ...onRoute('colline', 34) },
     { id: 'observatoire', name: 'Observatoire', x: 447.5, z: -1806, y: ty + 0.02, yaw: -Math.PI / 2 - 0.1 },
     { id: 'parking', name: 'Parking à étages', x: 279, z: -358.75, y: lift(296.75, -358.75) + CURB + 14, yaw: Math.PI },
     { id: 'port', name: 'Port', x: -322, z: -150, y: 0, yaw: Math.PI },
     { id: 'essais', name: 'Aire d’essai', x: 0, z: 0, y: 0, yaw: 0 },
   );
   countryside(P, { rnd, range, pick, vol, prop, propAt, car, F });
+  {
+    // station de campagne : une dalle à ras du champ, et deux accès depuis la route
+    const { frame: f, slab } = site('essence2');
+    const q = slab!;
+    const m = f.z + (q.v0 + q.v1) / 2;
+    const base = { id: 'bateau', kind: 'rampe', thickness: 0.25, left: [], right: [], frame: f } as const;
+    P.ribbons.push({ ...base, left: [], right: [], half: (q.v1 - q.v0) / 2, pts: [[f.x + q.u0 - 2, -0.03, m], [f.x + q.u0, q.y, m], [f.x + q.u1, q.y, m], [f.x + q.u1 + 2, -0.03, m]] });
+    for (const [u, v] of [[-22, -27.6], [22, -30.8]]) P.ribbons.push({ ...base, left: [], right: [], half: 5.5, pts: [[f.x + u, q.y + 0.002, f.z + q.v0 + 0.6], [f.x + u, q.y, f.z + q.v0 - 0.2], [f.x + u, 0.012, f.z + v]] });
+  }
+  // place nette dans les stations-service et devant leurs entrées
+  for (const list of [P.props, P.cars] as { x: number; z: number; w?: boolean }[][]) for (let i = list.length - 1; i >= 0; i--) if (!list[i].w && onStation(list[i].x, list[i].z)) list.splice(i, 1);
   // les lieux sont donnés dans le monde, là où la ville a pris ses courbes
   for (const p of P.places) {
     const yaw = bendYaw(p.x, p.z, p.yaw);
     [p.x, p.z] = bend(p.x, p.z);
     p.yaw = yaw;
+  }
+  for (const s of STATIONS) {
+    const [x, z] = worldOf(s, s.spawn.u, s.spawn.v);
+    P.places.push({ id: s.id, name: s.name, x, z, y: s.slab?.y ?? (s.id === 'essence1' ? lift(...planOf(s, s.spawn.u, s.spawn.v)) + CURB : 0), yaw: yawOf(s) });
   }
   return P;
 }

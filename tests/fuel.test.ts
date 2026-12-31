@@ -395,17 +395,23 @@ describe('dégâts', () => {
 });
 
 describe('événements de choc du monde physique (plomberie Rapier, un seul corps)', () => {
-  it('un corps déclaré châssis qui tombe de 3 m remonte une force de contact', async () => {
-    const w = await PhysicsWorld.create();
-    const body = w.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(5, 3, 5));
-    const col = w.world.createCollider(RAPIER.ColliderDesc.cuboid(1, 0.3, 0.5).setDensity(300), body);
-    w.registerChassisCollider(col);
-    let max = 0;
-    for (let i = 0; i < 240; i++) {
-      w.step();
-      max = Math.max(max, w.impactForce);
-    }
-    expect(max).toBeGreaterThan(20000);
+  it('un corps déclaré châssis qui tombe de 3 m sur un obstacle remonte une force de contact ; au sol, ce n’est pas un choc', async () => {
+    const drop = async (obstacle: boolean): Promise<number> => {
+      const w = await PhysicsWorld.create();
+      if (obstacle) w.addStaticBox([5, 0.25, 5], [2, 0.25, 2]);
+      w.follow(5, 5, true);
+      const body = w.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(5, 3, 5));
+      const col = w.world.createCollider(RAPIER.ColliderDesc.cuboid(1, 0.3, 0.5).setDensity(300), body);
+      w.registerChassisCollider(col);
+      let max = 0;
+      for (let i = 0; i < 240; i++) {
+        w.step();
+        max = Math.max(max, w.impactForce);
+      }
+      return max;
+    };
+    expect(await drop(true)).toBeGreaterThan(20000);
+    expect(await drop(false)).toBe(0);
   });
   it('le souffle projette les caisses proches, pas les lointaines', async () => {
     const w = await PhysicsWorld.create();

@@ -570,6 +570,13 @@ export class Mechanics implements MechView {
     }
   }
 
+  /** Mécanique cachée par la caisse : seul le levier, visible du siège, continue de bouger. */
+  idle(dt: number, rate: number): void {
+    const real = dt / Math.max(rate, 1e-3);
+    this.time += real;
+    this.moveShift(real);
+  }
+
   /** @param dt temps simulé (s) depuis l'image précédente ; `rate` = ralenti global ; `slow` = limiter la vitesse visible des arbres. */
   update(dt: number, rate: number, slow: boolean): void {
     const { v, clock: k, t } = this;

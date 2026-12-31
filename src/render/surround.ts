@@ -7,6 +7,9 @@ import { GLOW } from './hdr';
  */
 export class Surround {
   enabled = true;
+  /** Une face toutes les `every` images : la rue qui se reflète n'a pas besoin de soixante photos par seconde. */
+  every = 1;
+  private turn = 0;
   private readonly cube: THREE.WebGLCubeRenderTarget;
   private readonly cams: THREE.PerspectiveCamera[] = [];
   private readonly pmrem: THREE.PMREMGenerator;
@@ -22,7 +25,7 @@ export class Surround {
     this.cube = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, depthBuffer: true });
     this.pmrem = new THREE.PMREMGenerator(r);
     // six caméras à angle droit, orientées comme les faces d'un cube de réflexion
-    const rig = new THREE.CubeCamera(0.12, 700, this.cube);
+    const rig = new THREE.CubeCamera(0.12, 480, this.cube);
     rig.coordinateSystem = r.coordinateSystem;
     rig.updateCoordinateSystem();
     for (const c of rig.children) {
@@ -72,6 +75,7 @@ export class Surround {
       this.age = 0;
     }
     const { r, root } = this;
+    if (this.out && ++this.turn % this.every) return;
     // première photo : tout d'un coup, pour ne pas attendre
     const n = this.out ? 1 : 6;
     const was = root.visible;

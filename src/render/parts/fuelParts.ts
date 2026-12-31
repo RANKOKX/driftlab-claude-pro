@@ -12,21 +12,25 @@ export interface FuelParts {
   gridZ: number;
 }
 
-/** Réservoir en selle derrière l'essieu arrière, goulot de remplissage vers le flanc droit, pompe, ligne vers le moteur. Repère châssis. */
-export function buildFuelParts(spec: FuelSpec): FuelParts {
+/** Réservoir en selle derrière l'essieu arrière, goulot de remplissage vers la trappe, pompe, ligne vers le moteur. Repère châssis. */
+export function buildFuelParts(spec: FuelSpec, port: readonly [number, number, number] = [spec.tank.cx - 0.12, spec.tank.cy + 0.34, 0.9]): FuelParts {
   const t = spec.tank;
   const shell = roundedBox(t.lx, t.ly, t.lz, 0.02, 3);
+  // le goulot monte du bord du réservoir jusqu'à la trappe de la carrosserie
+  const [px, py, pz] = port;
+  const sd = Math.sign(pz) || 1;
+  const foot = Math.min(t.cx + t.lx * 0.36, Math.max(t.cx - t.lx * 0.36, px));
   // nervures de renfort sur le dessus
   const ribs: THREE.BufferGeometry[] = [];
   for (let i = -2; i <= 2; i++) ribs.push(roundedBox(0.012, 0.012, t.lz * 0.9, 0.004).translate(t.cx + (i * t.lx) / 6, t.cy + t.ly / 2 + 0.003, t.cz));
   const neck = new THREE.TubeGeometry(
-    new THREE.CatmullRomCurve3([v3(t.cx - 0.2, t.cy + t.ly / 2 - 0.02, t.cz + t.lz / 2 - 0.05), v3(t.cx - 0.28, t.cy + 0.1, t.cz + 0.58), v3(t.cx - 0.2, t.cy + 0.26, 0.86), v3(t.cx - 0.12, t.cy + 0.34, 0.89)]),
-    24,
+    new THREE.CatmullRomCurve3([v3(foot, t.cy + t.ly / 2 - 0.02, t.cz + sd * (t.lz / 2 - 0.05)), v3(foot + (px - foot) * 0.3, t.cy + t.ly / 2 + 0.06, t.cz + sd * (t.lz / 2 + 0.06)), v3(px, py - 0.09, pz - sd * 0.1), v3(px, py, pz - sd * 0.02)]),
+    30,
     0.026,
     12,
     false,
   );
-  const cap = merge([cyl(0.045, 0.018, 'z', 20).translate(t.cx - 0.12, t.cy + 0.34, 0.9), cyl(0.032, 0.012, 'z', 16).translate(t.cx - 0.12, t.cy + 0.34, 0.915)]);
+  const cap = merge([cyl(0.045, 0.018, 'z', 20).translate(px, py, pz - sd * 0.02), cyl(0.032, 0.012, 'z', 16).translate(px, py, pz - sd * 0.008)]);
   const pump = merge([cyl(0.055, 0.03, 'y', 20).translate(t.cx + spec.pickup.x, t.cy + t.ly / 2 + 0.012, t.cz + spec.pickup.z), sphere(0.02, t.cx + spec.pickup.x, t.cy + t.ly / 2 + 0.035, t.cz + spec.pickup.z, 10)]);
   const fittings = merge([neck, cap, pump, ...ribs]);
   const line = new THREE.TubeGeometry(

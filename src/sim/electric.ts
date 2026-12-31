@@ -2,6 +2,8 @@ import type { Chemistry, HvBatterySpec, MotorSpec } from '../vehicles/types';
 import { RAD_TO_RPM, TAU, clamp, interp, type Table } from './math';
 
 const AMBIENT = 20;
+/** Puissance laissée quand la batterie est vide (W) : environ 40 km/h sur le plat. */
+export const TURTLE = 11e3;
 /** Tension à vide d'un élément selon sa charge, tension nominale, résistance relative à froid. */
 const CELLS: Record<Chemistry, { ocv: Table; nominal: number; cold: number }> = {
   NMC: { ocv: [[0, 3.0], [0.05, 3.35], [0.1, 3.45], [0.2, 3.55], [0.4, 3.65], [0.6, 3.8], [0.8, 3.98], [0.9, 4.07], [1, 4.18]], nominal: 3.7, cold: 1.5 },
@@ -21,7 +23,7 @@ export class HvBattery {
   volts: number;
   amps = 0;
   temp = 28;
-  /** Relais principaux fermés ; un choc violent les ouvre définitivement (fusible pyrotechnique). */
+  /** Relais principaux fermés ; un choc violent les ouvre, le calculateur les referme quand il a tout vérifié. */
   closed = false;
   cut = false;
   readonly cells: number;
@@ -54,7 +56,9 @@ export class HvBattery {
 
   /** Puissance disponible en décharge (W) : limite du calculateur, baissée à chaud, à froid et presque vide. */
   get maxOut(): number {
-    if (!this.live || this.soc <= 0.001) return 0;
+    if (!this.live) return 0;
+    // vide : une réserve de quelques kilowatts permet de se traîner jusqu'à une borne
+    if (this.soc <= 0.004) return Math.min(TURTLE, 0.12 * this.spec.power);
     const v = this.ocv;
     const byVolts = (v * v) / (4.2 * this.resistance);
     return Math.min(this.spec.power * clamp(this.soc / 0.08, 0.1, 1) * clamp((66 - this.temp) / 12, 0.15, 1), byVolts);

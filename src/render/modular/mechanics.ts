@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { portsOf } from '../../sim/ports';
 import { DEG, TAU, clamp, smoothstep } from '../../sim/math';
 import type { Vehicle } from '../../sim/vehicle';
 import type { TipStyle } from '../../garage/parts';
@@ -356,10 +357,11 @@ export class ModularMechanics implements MechView {
           else cables.link(curve, [all[i]], 0.0078);
         }
       });
-      // prise de charge à l'arrière gauche, sauf pour les petites batteries qui se remplissent en roulant
-      if (spec.electric!.battery.kWh >= 7) {
-        const s = v3(...P.at(-1.42, 0.24, -0.86));
-        const curve = smooth([s, s.clone().add(v3(0.03, -0.06, 0.12)), v3(s.x + 0.12, floor + 0.16, -0.5), pack.terminals[0].clone().add(v3(-0.12, 0.03, -0.1)), pack.terminals[0]]);
+      // prise de charge derrière sa trappe, sauf pour les petites batteries qui se remplissent en roulant
+      const socket = portsOf(v).charge;
+      if (socket) {
+        const s = v3(socket.at[0], socket.at[1], socket.at[2] - socket.side * 0.025);
+        const curve = smooth([s, s.clone().add(v3(0.03, -0.06, -socket.side * 0.12)), v3(s.x + 0.12, floor + 0.16, socket.side * 0.5), pack.terminals[0].clone().add(v3(-0.12, 0.03, socket.side * 0.1)), pack.terminals[0]]);
         cables.tube(curve, 0.0088, 70);
         put(setUV(merge([cyl(0.045, 0.03, 'z', 26).translate(s.x, s.y, s.z), cyl(0.012, 0.036, 'z', 14).translate(s.x, s.y + 0.018, s.z), cyl(0.008, 0.036, 'z', 12).translate(s.x + 0.016, s.y - 0.012, s.z), cyl(0.008, 0.036, 'z', 12).translate(s.x - 0.016, s.y - 0.012, s.z)]), 6), t.plastic, parent, focus, ['traction']);
       }
@@ -731,6 +733,13 @@ export class ModularMechanics implements MechView {
   }
 
   // ------------------------------------------------------------------ image par image
+  /** Mécanique cachée par la caisse : seul le levier, visible du siège, continue de bouger. */
+  idle(dt: number, rate: number): void {
+    const real = dt / Math.max(rate, 1e-3);
+    this.time += real;
+    this.moveShift(real);
+  }
+
   update(dt: number, rate: number, slow: boolean): void {
     const { v, clock: k, t } = this;
     const real = dt / Math.max(rate, 1e-3);

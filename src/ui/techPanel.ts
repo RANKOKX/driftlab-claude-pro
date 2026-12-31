@@ -1,3 +1,4 @@
+import { CHARGE_TIME, fillTime, portsOf } from '../sim/ports';
 import { strokeAt, type MechView, type Stroke } from '../render/mechShared';
 import { BOX_NAME, gearText } from '../render/modular/labels';
 import type { System } from '../render/focus';
@@ -811,6 +812,7 @@ const PAGES: Record<System, Page> = {
       const hot = Math.max(...all.map((q) => q.winding));
       return [
         ['Tension et courant', `${fr(b.volts)} V · ${fr(b.amps)} A`],
+        ...(portsOf(v).charge ? ([['Prise de charge', v.charging > 0 ? `branchée, ${fr(v.charging / 1000)} kW` : portsOf(v).charge!.where], ['Hyperchargeur', `${CHARGE_TIME} s pour ${fr(b.spec.kWh)} kWh`]] as Row[]) : []),
         ['Température de la batterie', `${fr(b.temp)} °C`, high(b.temp, 48, 58)],
         ['Puissance mécanique', `${fr(all.reduce((s, q) => s + q.torque * q.omega, 0) / 1000, 1)} kW`],
         ['Bobinage le plus chaud', `${fr(hot)} °C`, high(hot, 140, 165)],
@@ -852,6 +854,8 @@ const PAGES: Record<System, Page> = {
       return [
         ['Volume', `${fr(f.volumeL, 1)} L`, f.leakLps > 0.001 ? 'bad' : low(f.volumeL, 7, 3)],
         ['Consommé', `${fr(f.burnedL, 2)} L`],
+        ['Trappe et goulot', f.refueling ? `${fr(v.service.lps || f.spec.refuelRateLps, 1)} L/s entrent` : (portsOf(v).carburant?.where ?? '—')],
+        ['Plein complet en station', `${fr(fillTime(f.spec.capacityL))} s pour ${fr(f.spec.capacityL)} L`],
         [v.spec.engine.diesel ? 'Gazole au-dessus de la pompe' : 'Essence au-dessus de la pompe', `${fr(f.pickupDepth * 1000)} mm`, f.dry ? 'bad' : 'ok'],
         ['Pression dans la rampe', `${fr(v.engine.rail.bar, 1)} bar`, v.engine.ignition && !v.spec.engine.diesel && !v.spec.engine.thermo.injection.direct ? low(v.engine.rail.bar, 2.6, 2) : 'ok'],
         ['Fuite', f.leakLps > 0.001 ? `${fr(f.leakLps, 2)} L/s` : 'aucune', f.leakLps > 0.001 ? 'bad' : 'ok'],

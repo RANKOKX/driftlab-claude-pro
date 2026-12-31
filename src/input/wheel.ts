@@ -196,6 +196,8 @@ export class Wheel {
   present = false;
   private gear: number | null = null;
   private was = new Set<string>();
+  /** Pédales qui ont déjà donné une vraie valeur. */
+  private readonly awake = new Set<string>();
 
   /** Le profil est-il utilisable (au moins le volant) ? */
   get ready(): boolean {
@@ -211,7 +213,10 @@ export class Wheel {
     }
     const at = match(p.devices, now);
     this.present = !!at[p.steer!.dev];
-    if (!this.present) return null;
+    if (!this.present) {
+      this.awake.clear();
+      return null;
+    }
     const turn = readSteer(p.steer, at);
     const a = Math.max(0, Math.abs(turn) - p.dead) / (1 - p.dead);
     const half = (p.range * Math.PI) / 360;
@@ -220,6 +225,19 @@ export class Wheel {
     const lin = a * half;
     const angle = Math.sign(turn) * Math.min(lock, ratio > 1 ? half * ratio * Math.pow(a, p.curve) : lin);
     const down = new Set<string>();
+    /**
+     * Pédale à axe : tant que personne ne l'a touchée, le navigateur annonce 0, qui se lirait comme une pédale à moitié enfoncée (frein qui
+     * traîne, embrayage qui patine : la voiture ne dépasse plus 20 km/h). Elle compte pour relâchée jusqu'à sa première vraie valeur.
+     */
+    const pedal = (s: Source | null): number => {
+      if (s?.kind === 'axe' && Math.abs(s.from) > 0.2) {
+        const key = `${s.dev}/${s.n}`;
+        const x = at[s.dev]?.axes[s.n];
+        if (x !== undefined && x !== 0) this.awake.add(key);
+        if (!this.awake.has(key)) return 0;
+      }
+      return read(s, at);
+    };
     const state = (k: string, s: Source | null | undefined): boolean => {
       const on = read(s, at) > (this.was.has(k) ? 0.35 : 0.55);
       if (on) down.add(k);
@@ -240,9 +258,9 @@ export class Wheel {
     return {
       angle,
       turn,
-      throttle: read(p.throttle, at),
-      brake: read(p.brake, at),
-      clutch: read(p.clutch, at),
+      throttle: pedal(p.throttle),
+      brake: pedal(p.brake),
+      clutch: pedal(p.clutch),
       gear,
       moved,
       up: down.has('+') && !was.has('+'),

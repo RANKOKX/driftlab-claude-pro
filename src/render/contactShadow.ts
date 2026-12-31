@@ -52,6 +52,8 @@ export class ContactShadow {
     for (let i = 0; i < 4; i++) this.tires.push(mk(tireTex, 0.5, 1.05, 0.55));
   }
 
+  /** Renfort quand les ombres portées sont coupées : la voiture reste posée au sol. */
+  gain = 1;
   private readonly n = new THREE.Vector3();
   private readonly x = new THREE.Vector3();
   private readonly y = new THREE.Vector3();
@@ -76,7 +78,7 @@ export class ContactShadow {
     const k = 1 - smoothstep(0.1, 1.2, clearance);
     this.body.position.set(pos.x, groundY, pos.z).addScaledVector(this.n, 0.012);
     this.lay(this.body, this.fwd);
-    this.mat[0].opacity = 0.5 * k;
+    this.mat[0].opacity = 0.5 * k * this.gain;
     v.corners.forEach((c, i) => {
       const m = this.tires[i];
       const on = c.inContact;
