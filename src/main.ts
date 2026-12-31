@@ -123,9 +123,9 @@ async function boot(): Promise<void> {
     const contact = new ContactShadow();
     gs.scene.add(contact.group);
     const host = { renderer: gs.renderer, shade: city.shadow.uniforms, wind: skies.wind, heightAt: (x: number, z: number) => physics.terrain.height(x, z) };
-    const fx = new FuelFx(() => gs.renderer.domElement.height, host);
+    const fx = new FuelFx(() => gs.renderer.domElement.height * pipe.scale, host);
     gs.scene.add(fx.group);
-    const driveFx = new DriveFx(() => gs.renderer.domElement.height, host);
+    const driveFx = new DriveFx(() => gs.renderer.domElement.height * pipe.scale, host);
     gs.scene.add(driveFx.group);
     const shards = new Shards();
     gs.scene.add(shards.mesh);
@@ -330,8 +330,13 @@ async function boot(): Promise<void> {
       chosen = own;
       // allègements du moment : aucun ne touche à la définition de l'image, ni à une matière ou une texture (ce serait un à-coup)
       const d = s.quality === 'auto' || s.steady ? auto.drop : 0;
-      gs.setSharpness(s.sharpness, PIXELS[s.quality]);
-      city.textures = s.textures;
+      // image calculée plus petite : c'est la chaîne d'image qui l'agrandit, mieux que ne le ferait le navigateur
+      const slim = PLAY.touch || s.quality === 'mini';
+      auto.max = slim || gpu.tier === 0 ? 7 : 5;
+      gs.setSharpness(1, PIXELS[s.quality]);
+      pipe.scale = clamp(s.sharpness * (d > 6 ? 0.72 : d > 5 ? 0.86 : 1), 0.45, 1);
+      city.textures(s.textures, slim);
+      light = s.details === 0 || PLAY.touch;
       gs.setShadows(s.shadows);
       city.shadow.quality(s.shadows);
       contact.gain = s.shadows ? 1 : 1.55;
@@ -339,7 +344,7 @@ async function boot(): Promise<void> {
       const near = d > 2 ? 0.7 : 1;
       city.scale = clamp(s.distance / 1400, 0.35, 2) * [0.45, 0.75, 1][lod] * near * (d > 3 ? 0.75 : 1);
       // rayon où la ville garde tous ses détails, et finesse des autres voitures
-      city.fine = [130, 200, 420][lod] * (s.distance > 2000 ? 1.5 : 1) * near;
+      city.fine = (slim ? 90 : [130, 200, 420][lod]) * (s.distance > 2000 ? 1.5 : 1) * near;
       city.life.detail = [0.35, 0.55, s.distance > 2000 ? 1.4 : 1][lod] * near;
       city.interiors = lod > 0 && d < 3;
       city.life.wanted = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : 1));
@@ -347,7 +352,7 @@ async function boot(): Promise<void> {
       const mega = (gs.renderer.getPixelRatio() ** 2 * window.innerWidth * window.innerHeight) / 1e6;
       pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2 };
       skies.air.steps = d > 1 || visit.inside ? 0 : [0, 16, 28][s.volumes];
-      skies.clouds.quality([512, 768, 1024][s.volumes], [32, 52, 76][s.volumes], [100, 64, 100][s.volumes]);
+      skies.clouds.quality(slim ? 384 : [512, 768, 1024][s.volumes], slim ? 24 : [32, 52, 76][s.volumes], [100, 64, 100][s.volumes]);
       skies.haze(s.distance * (d > 3 ? 0.8 : 1));
       surround.enabled = s.reflections > 0 && d < 5;
       surround.every = (s.reflections > 1 ? (s.quality === 'ultra' ? 1 : 2) : 3) * (d ? 2 : 1);
@@ -357,7 +362,7 @@ async function boot(): Promise<void> {
       planar.scale = s.volumes > 1 && !d ? 0.75 : 0.5;
       sea.fine = s.reflections > 0 && d < 4;
       sea.every = lod > 1 ? 1 : 3;
-      rain.amount = [0.3, 0.6, 1][lod];
+      rain.amount = slim ? 0.18 : [0.3, 0.6, 1][lod];
       Field.gpu = s.gpuParticles;
       weather(s);
       mood();
@@ -377,11 +382,13 @@ async function boot(): Promise<void> {
       report(s);
     };
     let chosen = '';
+    /** Décor simplifié : la mécanique n'est alors dessinée que si le joueur ouvre la vue mécanique. */
+    let light = false;
     /** Sous le choix de qualité : la carte utilisée, ce qu'Auto en a déduit, et la fluidité mesurée. */
     const report = (s: Settings): void => {
       const card = gpu.soft ? '⚠ Le navigateur dessine avec le processeur : active l’accélération matérielle dans ses paramètres, puis relance-le.' : `Carte graphique : ${gpu.name}.`;
       const pick = s.quality === 'auto' ? ` Auto part de la qualité ${start}.` : '';
-      menu.setAuto(`${card}${pick} ${Math.round(auto.fps)} images par seconde${auto.drop ? `, décor allégé (${auto.drop} sur 5)` : ''}.`);
+      menu.setAuto(`${card}${pick} ${Math.round(auto.fps)} images par seconde${auto.drop ? `, décor allégé (${auto.drop} sur ${auto.max})` : ''}.`);
     };
     let planarOn = true;
     let touchSteer = '';
@@ -477,8 +484,13 @@ async function boot(): Promise<void> {
         setDrive: (m) => ((driveMode = m), setModes()),
         hybrid: () => energyMode,
         setHybrid: (m) => ((energyMode = m), setModes()),
-        all: () => allDrive,
-        setAll: (m) => ((allDrive = m), setModes()),
+        all: () => (fourWheel() ? allDrive : 'auto'),
+        setAll: (m) => {
+          // le choix ne se fait qu'entre roues motrices que la voiture possède : une traction reste une traction
+          if (!fourWheel()) return hud.notify(`Cette voiture est une ${vehicle.corners[0].axle.driven ? 'traction' : 'propulsion'} : la transmission se change au garage.`, 3000);
+          allDrive = m;
+          setModes();
+        },
         glow: () => ({ on: ride.config.glow !== 'aucune', color: (view.glow.config ?? ride.config).glowColor, fx: (view.glow.config ?? ride.config).glowFx }),
         setGlow: (p) => {
           // la couleur choisie sur l'écran reste dans la fiche de la voiture
@@ -514,9 +526,11 @@ async function boot(): Promise<void> {
     let energyMode: HybridMode = 'auto';
     let allDrive: AllDrive = 'auto';
     let page: ScreenPage = 'conduite';
+    /** Les quatre roues sont-elles motrices sur cette voiture ? */
+    const fourWheel = (): boolean => vehicle.corners.every((c) => c.axle.driven);
     const setModes = (): void => {
       vehicle.driveMode = driveMode;
-      vehicle.allDrive = allDrive;
+      vehicle.allDrive = fourWheel() ? allDrive : 'auto';
       // en sport, une hybride garde ses deux moteurs éveillés
       if (vehicle.power) vehicle.power.mode = energyMode === 'auto' && driveMode === 'sport' ? 'sport' : energyMode;
     };
@@ -786,7 +800,8 @@ async function boot(): Promise<void> {
     keepScreenColors(gs.scene);
     applySettings(settings);
     // version de développement : on arrive sur la mécanique, « Conduire » (Entrée) pour prendre le volant ; sinon, au volant tout de suite
-    setTech(PLAY.lab ? 'ensemble' : null);
+    // en qualité minimale ou basse, on arrive au volant partout : la vue mécanique ne s'ouvre que si on la demande
+    setTech(PLAY.lab && !light ? 'ensemble' : null);
     /** General et mobile : accélérer suffit à lancer le moteur, au départ comme après un calage. */
     let wakeAt = PLAY.lab ? Infinity : performance.now() + 600;
     const wake = (now: number, gas: number): boolean => {
@@ -834,6 +849,11 @@ async function boot(): Promise<void> {
     let told = false;
     /** Ce que les mains sentent : couple de la colonne, chocs des roues avant, ABS, limiteur, perte d'adhérence. */
     const loads = [0, 0];
+    /** Angle entre l'avant de la voiture et sa vraie trajectoire (rad). */
+    const drift = (): number => {
+      const { fwd: f, vel: q } = vehicle.ch;
+      return Math.hypot(q.x, q.z) < 2 ? 0 : Math.atan2(f.x * q.z - f.z * q.x, f.x * q.x + f.z * q.z);
+    };
     const feel = (): Feel => {
       let jolt = 0;
       let slide = 0;
@@ -848,6 +868,7 @@ async function boot(): Promise<void> {
         torque: -vehicle.steering.columnTorque,
         speed: vehicle.speed,
         lock: vehicle.steering.lock,
+        slide: drift(),
         heavy: clamp((jolt - 700) / 5200, 0, 1) + clamp((slide - 0.16) / 0.25, 0, 0.35) + (vehicle.crash.total > 2000 ? 1 : 0),
         fine: (vehicle.brakes.absActive.some(Boolean) ? 0.6 : 0) + (vehicle.engine.fuelCut ? 0.4 : 0) + 0.3 * spin,
       };
@@ -984,9 +1005,11 @@ async function boot(): Promise<void> {
       quat.slerpQuaternions(prevQ, curQ, alpha);
       visit.update(dt);
       const hall = visit.inside;
-      pip.visible = PLAY.lab && settings.engineWindow && tech === null && rig.mode === 0 && !hud.debugOn && !menu.open && !visit.active;
+      pip.visible = PLAY.lab && !light && settings.engineWindow && tech === null && rig.mode === 0 && !hud.debugOn && !menu.open && !visit.active;
       view.night = gs.night;
       view.live = pip.visible;
+      view.plain = visit.active ? 0 : light ? 2 : PLAY.lab ? 0 : 1;
+      city.ahead = rig.mode === 1 ? 2 : light ? 1 : 0;
       view.setDetail(gs.camera.position.distanceTo(pos), rig.mode === 1);
       view.update(pos, quat, simDt, rate, PHYSICS_DT - acc);
       if (hall) {
@@ -1187,7 +1210,7 @@ async function boot(): Promise<void> {
       if (loadBar) loadBar.style.width = `${Math.round(from + ((to - from) * n) / Math.max(of, 1))}%`;
     };
     await pipe.warm(gs.scene, gs.camera, tell(70, 90));
-    if (!PLAY.touch) {
+    if (!light) {
       // l'autre point de vue (mécanique ou route) et les rétroviseurs sont préparés maintenant : y passer en jeu ne fige pas l'image
       const ready = async (on: boolean, see: number): Promise<void> => {
         view.see.value = see;

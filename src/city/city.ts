@@ -42,11 +42,38 @@ export class City {
   private readonly quarters: Quarters[];
   private readonly skins: Skin[];
   /** Définition et richesse des textures de la ville (0 simples à 3 très fines). */
-  set textures(q: Fineness) {
-    for (const k of this.skins) k.set(q);
+  textures(q: Fineness, slim = false): void {
+    for (const k of this.skins) k.set(q, slim);
   }
   /** Rayon (m) où la ville garde tout son dessin ; au-delà, elle est simplifiée. */
   fine = 520;
+  /** Le décor détaillé est préparé devant la voiture plutôt que tout autour d'elle : 0 jamais, 1 dès que l'on roule, 2 toujours (vue du siège). */
+  ahead: 0 | 1 | 2 = 0;
+  private lead = 0;
+  private bearing = 0;
+  private bend = 0;
+  private readonly spot = new THREE.Vector2();
+  /**
+   * Centre du cercle détaillé. La voiture dit où elle va : son cap, et la vitesse à laquelle le coup de volant la fait tourner. Le cercle glisse donc
+   * vers la route des prochaines secondes ; derrière elle, la ville passe en version simple.
+   * @returns le rayon à utiliser.
+   */
+  private foresee(dt: number, v: Vehicle, ex: number, ez: number): number {
+    const f = v.ch.fwd;
+    const a = Math.atan2(f.z, f.x);
+    if (dt > 0) {
+      const d = Math.atan2(Math.sin(a - this.bearing), Math.cos(a - this.bearing)) / dt;
+      this.bend += (Math.min(1.2, Math.max(-1.2, d)) - this.bend) * (1 - Math.exp(-dt / 0.25));
+      this.bearing = a;
+      const go = v.speed < -1 ? 0 : this.ahead === 2 ? 1 : this.ahead ? Math.min(1, Math.max(0, (v.speed - 3) / 12)) : 0;
+      this.lead += (go - this.lead) * (1 - Math.exp(-dt / 1.2));
+    }
+    const to = a + this.bend * 0.9;
+    const r = this.fine * (1 - 0.3 * this.lead);
+    const s = this.fine * 0.42 * this.lead;
+    this.spot.set(ex + Math.cos(to) * s, ez + Math.sin(to) * s);
+    return r;
+  }
   /** Assises des sols, inutiles au loin. */
   private readonly seats: { m: THREE.Mesh; x: number; z: number; r: number }[] = [];
   private readonly look = new THREE.Vector3();
@@ -152,7 +179,8 @@ export class City {
     this.uniforms.uTime.value += dt;
     camera.getWorldDirection(this.look);
     const { x: ex, z: ez } = camera.position;
-    for (const q of this.quarters) q.update(ex, ez, this.fine);
+    const r = this.foresee(dt, v, ex, ez);
+    for (const q of this.quarters) q.update(this.spot.x, this.spot.y, r);
     for (const q of this.seats) q.m.visible = Math.hypot(q.x - ex, q.z - ez) - q.r < 1300;
     // vue technique : le fond sombre cache tout au-delà de cent mètres
     this.life.traffic.nose.copy(v.ch.fwd).multiplyScalar(v.spec.length / 2 - 0.9);

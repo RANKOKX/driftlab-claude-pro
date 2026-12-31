@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shape } from '../src/input/force';
+import { homing, shape } from '../src/input/force';
 import { motorOf, pack, type HidDevice, type HidReport } from '../src/input/hidForce';
 import { Learner, Nod, Sweep, Wheel, blankProfile, isGamepad, match, rangeOf, read, readProfile, readSteer, steerOf, type PadState, type WheelProfile } from '../src/input/wheel';
 
@@ -117,6 +117,13 @@ describe('volant : apprentissage', () => {
 });
 
 describe('retour de force', () => {
+  it('retour au centre : pousse vers le milieu en roulant, libre à l’arrêt, en marche arrière et en dérapage', () => {
+    expect(homing(1, 2.4, 14, 0)).toBeLessThan(-0.5);
+    expect(homing(-1, 2.4, 14, 0)).toBeCloseTo(-homing(1, 2.4, 14, 0), 6);
+    expect(Math.abs(homing(2, 2.4, 14, 0))).toBeGreaterThan(Math.abs(homing(0.3, 2.4, 14, 0)));
+    for (const [turn, speed, slide] of [[0, 14, 0], [1, 0, 0], [1, -5, 0], [1, 14, 0.5]]) expect(Math.abs(homing(turn, 2.4, speed, slide))).toBe(0);
+  });
+
   const device = (o: Partial<HidDevice>): HidDevice & { sent: [number, number[]][] } => {
     const sent: [number, number[]][] = [];
     const save = async (id: number, d: BufferSource): Promise<void> => void sent.push([id, [...new Uint8Array(d as ArrayBuffer)]]);

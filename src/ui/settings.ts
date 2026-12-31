@@ -5,12 +5,12 @@ import { EDITIONS, PLAY } from './edition';
 /** Réglages du jeu : gardés dans le navigateur, appliqués aussitôt. */
 export interface Settings {
   /** Préréglage choisi ; « perso » dès qu'une ligne d'image est changée à la main. */
-  quality: 'auto' | 'basse' | 'moyenne' | 'haute' | 'ultra' | 'perso';
+  quality: 'auto' | 'mini' | 'basse' | 'moyenne' | 'haute' | 'ultra' | 'perso';
   /** Netteté : part de la définition de l'écran (0,5 à 1). */
   sharpness: number;
   /** Textures : 0 simples, 1 moyennes, 2 fines, 3 très fines (définition des images, relief, richesse des sols et des murs). */
   textures: 0 | 1 | 2 | 3;
-  /** Si l'image ralentit, le lointain, les reflets et la circulation s'allègent d'eux-mêmes ; la définition, jamais. */
+  /** Si l'image ralentit, le lointain, les reflets et la circulation s'allègent d'eux-mêmes ; la définition, seulement en qualité minimale, sur mobile et sur les petites cartes. */
   steady: boolean;
   /** 0 sans, 1 simples, 2 douces (bord plus flou loin de l'objet), 3 très douces. */
   shadows: 0 | 1 | 2 | 3;
@@ -98,7 +98,8 @@ export const DEFAULTS: Settings = {
 };
 
 type Preset = Pick<Settings, 'sharpness' | 'textures' | 'shadows' | 'distance' | 'details' | 'mirrors' | 'ao' | 'bloom' | 'edges' | 'reflections' | 'volumes' | 'gpuParticles'>;
-export const PRESETS: Record<'basse' | 'moyenne' | 'haute' | 'ultra', Preset> = {
+export const PRESETS: Record<'mini' | 'basse' | 'moyenne' | 'haute' | 'ultra', Preset> = {
+  mini: { sharpness: 0.75, textures: 0, shadows: 0, distance: 400, details: 0, mirrors: false, ao: 0, bloom: false, edges: 1, reflections: 0, volumes: 0, gpuParticles: false },
   basse: { sharpness: 1, textures: 0, shadows: 0, distance: 500, details: 0, mirrors: false, ao: 0, bloom: false, edges: 1, reflections: 0, volumes: 0, gpuParticles: false },
   moyenne: { sharpness: 1, textures: 1, shadows: 1, distance: 900, details: 1, mirrors: true, ao: 1, bloom: true, edges: 1, reflections: 1, volumes: 0, gpuParticles: false },
   haute: { sharpness: 1, textures: 2, shadows: 2, distance: 1400, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 1, gpuParticles: true },
@@ -116,7 +117,7 @@ export function setBase(tier: 0 | 1 | 2): PresetName {
  * Nombre de pixels calculés, au plus (en millions), pour les écrans très denses. Un écran 1080p en compte 2,1 et un 1440p 3,7 : ils sont toujours calculés
  * en entier. Au-delà (4K, Retina), l'image garde au moins un pixel calculé par pixel de page : elle reste nette.
  */
-export const PIXELS: Record<Settings['quality'], number> = { auto: 2.4, basse: 2.1, moyenne: 2.4, haute: 3.8, ultra: 8.4, perso: 8.4 };
+export const PIXELS: Record<Settings['quality'], number> = { auto: 2.4, mini: 2.1, basse: 2.1, moyenne: 2.4, haute: 3.8, ultra: 8.4, perso: 8.4 };
 
 /** Chaque genre d'appareil garde ses réglages : essayer la version mobile sur un ordinateur ne change pas ceux du PC. */
 const key = (): string => (PLAY.touch ? `driftlab-reglages-${PLAY.edition}` : 'driftlab-reglages');
@@ -124,8 +125,8 @@ const key = (): string => (PLAY.touch ? `driftlab-reglages-${PLAY.edition}` : 'd
 const defaults = (): Settings => {
   const s = { ...DEFAULTS };
   if (!PLAY.lab) Object.assign(s, { engineWindow: false, arrows: false });
-  if (PLAY.edition === 'telephone') Object.assign(s, PRESETS.basse, { quality: 'auto', sharpness: 0.9, textures: 1, shadows: 1, distance: 600, reflections: 0, traffic: 1, mirrors: false, touchSteer: 'fleches' });
-  else if (PLAY.edition === 'tablette') Object.assign(s, PRESETS.moyenne, { quality: 'auto', traffic: 1, touchSteer: 'volant' });
+  if (PLAY.edition === 'telephone') Object.assign(s, PRESETS.mini, { quality: 'auto', sharpness: 0.8, traffic: 0, touchSteer: 'fleches' });
+  else if (PLAY.edition === 'tablette') Object.assign(s, PRESETS.basse, { quality: 'auto', sharpness: 0.85, traffic: 1, touchSteer: 'volant' });
   else Object.assign(s, PRESETS[base]);
   return s;
 };
@@ -141,15 +142,17 @@ export function loadSettings(): Settings {
     else if (s.quality === 'auto') {
       const d = defaults();
       for (const k of Object.keys(PRESETS.basse) as (keyof Preset)[]) (s[k] as unknown) = d[k];
-    } else if ((raw as { rev?: number }).rev !== REV) s.sharpness = 1;
+    } else if (((raw as { rev?: number }).rev ?? 0) < 2) s.sharpness = 1;
+    // téléphone et tablette : départ bien plus léger qu'avant
+    if (PLAY.touch && ((raw as { rev?: number }).rev ?? 0) < REV) s.traffic = defaults().traffic;
     return s;
   } catch {
     return defaults();
   }
 }
 
-/** Version des réglages enregistrés : 2, la netteté ne baisse plus d'elle-même. */
-const REV = 2;
+/** Version des réglages enregistrés : 2, la netteté ne baisse plus d'elle-même ; 3, mobile allégé. */
+const REV = 3;
 function save(s: Settings): void {
   try {
     localStorage.setItem(key(), JSON.stringify({ ...s, rev: REV }));
@@ -185,7 +188,7 @@ export class SettingsMenu {
     this.el.append(head);
 
     this.section('Image');
-    this.choice('Qualité', 'quality', [['auto', 'Auto'], ['basse', 'Basse'], ['moyenne', 'Moyenne'], ['haute', 'Haute'], ['ultra', 'Ultra']], () => {
+    this.choice('Qualité', 'quality', [['auto', 'Auto'], ['mini', 'Minimale'], ['basse', 'Basse'], ['moyenne', 'Moyenne'], ['haute', 'Haute'], ['ultra', 'Ultra']], () => {
       const q = this.s.quality;
       if (q in PRESETS) Object.assign(this.s, PRESETS[q as PresetName]);
       if (q === 'auto') Object.assign(this.s, touch ? { ...defaults(), ...this.keepPlay() } : PRESETS[base]);
@@ -206,8 +209,9 @@ export class SettingsMenu {
     this.toggleRow('Éclat autour des lumières vives', 'bloom', custom);
     this.toggleRow('Particules par la carte graphique', 'gpuParticles', custom);
 
+    this.hint('Minimale et Basse : la voiture garde sa qualité, le décor est simplifié, et la mécanique n’est dessinée qu’en vue mécanique.');
     this.toggleRow('Priorité à la fluidité', 'steady');
-    this.hint('Si l’image ralentit, le jeu allège ce qui est loin, les reflets et la circulation. L’image, elle, reste toujours nette.');
+    this.hint('Si l’image ralentit, le jeu allège ce qui est loin, les reflets et la circulation. En qualité Minimale, sur mobile et sur les petites cartes, l’image est aussi calculée un peu plus petite, puis agrandie.');
 
     this.section('Ciel et météo');
     this.choice('Temps', 'weather', [['clair', 'Clair'], ['nuageux', 'Nuageux'], ['brume', 'Brume'], ['pluie', 'Pluie'], ['orage', 'Orage'], ['variable', 'Changeant']]);

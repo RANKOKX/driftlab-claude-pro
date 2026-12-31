@@ -60,12 +60,15 @@ export interface WheelProfile {
   force: number;
   rumble: boolean;
   invert: boolean;
+  /** Le volant revient tout seul vers le centre en roulant, et avec quelle force (0 à 1). */
+  recenter: boolean;
+  center: number;
   /** Nom du moteur que le joueur a autorisé : le jeu propose de le réactiver quand le navigateur l'a oublié. */
   motor: string;
 }
 export const blankProfile = (): WheelProfile => ({
   v: 2, on: false, devices: [], steer: null, throttle: null, brake: null, clutch: null, shifter: 'aucun', gears: {}, up: null, down: null, buttons: {},
-  range: 270, ratio: 0, curve: 1.3, dead: 0.01, force: 0.4, rumble: false, invert: false, motor: '',
+  range: 270, ratio: 0, curve: 1.3, dead: 0.01, force: 0.4, rumble: false, invert: false, recenter: true, center: 0.5, motor: '',
 });
 
 const KEY = 'driftlab-volant';
@@ -114,6 +117,8 @@ export function readProfile(q: unknown): WheelProfile {
     force: old ? d.force : num(p.force, d.force, 0, 1),
     rumble: !old && p.rumble === true,
     invert: p.invert === true,
+    recenter: p.recenter !== false,
+    center: num(p.center, d.center, 0, 1),
     motor: typeof p.motor === 'string' ? p.motor.slice(0, 80) : '',
   };
 }

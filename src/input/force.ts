@@ -22,6 +22,8 @@ export interface Feel {
   speed: number;
   /** Butée de la direction de la voiture (rad). */
   lock: number;
+  /** Angle (rad) entre l'avant de la voiture et là où elle va vraiment : zéro en virage normal, grand en dérapage. */
+  slide: number;
 }
 
 /** Où en est le retour de force. */
@@ -54,6 +56,22 @@ export const FORCES: readonly (readonly [number, string])[] = [
 export function shape(torque: number, speed: number): number {
   const t = clamp((Math.abs(speed) - 0.6) / 6.4, 0, 1);
   return (torque / (Math.abs(torque) + 4.5)) * (0.1 + 0.9 * t * t * (3 - 2 * t));
+}
+
+/** Part du moteur que le retour au centre peut prendre quand son curseur est à fond. */
+const PULL = 0.6;
+/**
+ * Retour au centre : la chasse des roues avant ramène le volant droit dès que l'on roule. Rien à l'arrêt ni en marche arrière ; plein effet vers 35 km/h.
+ * En dérapage il s'efface : c'est alors le couple calculé des pneus qui emmène le volant en contre-braquage, comme en vrai.
+ * @param turn angle du volant (rad, + = gauche). @param full butée (rad). @returns poussée de −1 à 1, + = vers la gauche.
+ */
+export function homing(turn: number, full: number, speed: number, slide: number): number {
+  const a = Math.abs(turn);
+  const v = clamp((speed - 1) / 9, 0, 1);
+  const s = clamp((Math.abs(slide) - 0.1) / 0.2, 0, 1);
+  // une part arrive dès les premiers degrés, pour vaincre les frottements du volant ; le reste monte avec l'angle
+  const pull = 0.4 * Math.min(1, a / 0.2) + 0.6 * Math.min(1, a / Math.max(0.55 * full, 0.5));
+  return -Math.sign(turn) * pull * v * v * (3 - 2 * v) * (1 - s * s * (3 - 2 * s));
 }
 
 /** Essai du moteur : une petite poussée à gauche, une à droite, pour voir de quel côté le volant part vraiment. */
@@ -289,14 +307,18 @@ export class Force {
       const moving = clamp(Math.abs(feel.speed) / 4, 0, 1);
       target = cap * shape(this.torque, feel.speed);
       // un peu de frein sur la vitesse du volant : il revient au centre sans se mettre à osciller
-      target -= clamp(this.rate * 0.014, -0.14, 0.14) * (0.35 + 0.65 * moving);
+      const pull = p.recenter ? PULL * clamp(p.center, 0, 1) : 0;
+      const full = Math.min((p.range * Math.PI) / 360, feel.lock);
+      target += pull * homing(this.turn, full, feel.speed, feel.slide);
+      target -= clamp(this.rate * (0.014 + 0.07 * pull), -0.14 - 0.4 * pull, 0.14 + 0.4 * pull) * (0.35 + 0.65 * moving);
       // chocs, trottoirs, ABS : un tremblement court par-dessus
       const now = this.beat;
       target += cap * moving * (0.22 * Math.min(1, feel.heavy) * Math.sin(now * 0.12) + 0.09 * Math.min(1, feel.fine) * Math.sin(now * 0.41));
       // volant à longue course : butée douce là où s'arrête la direction de la voiture
       const over = Math.abs(this.turn) - feel.lock;
       if (over > 0 && (p.range * Math.PI) / 360 > feel.lock * 1.03 && (p.ratio === 1 || p.ratio === 0)) target -= Math.sign(this.turn) * Math.min(1, over * 1.6);
-      target = clamp(target, -cap, cap) * this.ready;
+      const most = Math.max(cap, pull);
+      target = clamp(target, -most, most) * this.ready;
     } else this.ready = this.torque = 0;
     // jamais d'à-coup : la consigne met au moins un dixième de seconde à traverser toute sa course
     this.value += clamp(target - this.value, -9 * dt, 9 * dt);

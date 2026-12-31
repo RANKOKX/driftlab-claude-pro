@@ -59,21 +59,24 @@ export class Skin {
   private small: THREE.DataArrayTexture | null = null;
   private level: Fineness | -1 = -1;
   private size: number;
+  private slim = false;
   material: THREE.MeshStandardMaterial | null = null;
 
   /** @param cut de combien de fois la définition est divisée par deux, pour chaque qualité. Rien n'est prêt avant le premier `set`. */
-  constructor(private readonly r: THREE.WebGLRenderer, private readonly full: THREE.DataArrayTexture, private readonly layers: Layer[], private readonly tone: boolean, private readonly aniso: number, private readonly cut: readonly [number, number, number, number]) {
+  constructor(private readonly r: THREE.WebGLRenderer, private readonly full: THREE.DataArrayTexture, private readonly layers: Layer[], private readonly tone: boolean, private readonly aniso: number, private readonly cut: readonly [number, number, number, number], private readonly thin = 0) {
     this.size = full.image.width;
     this.tex = { value: full };
     this.nor = { value: full };
   }
 
-  set(q: Fineness): void {
-    if (q === this.level) return;
+  /** @param slim images encore deux fois plus petites et moins de lectures (qualité minimale, mobile). */
+  set(q: Fineness, slim = false): void {
+    if (q === this.level && slim === this.slim) return;
     this.level = q;
+    this.slim = slim;
     // rue vue de biais : ces lectures supplémentaires sont ce qui la garde nette au loin
-    const [a, b] = [Math.min(this.aniso, [4, 8, 16, 16][q]), Math.min(this.aniso, [1, 4, 8, 16][q])];
-    const size = this.full.image.width >> this.cut[q];
+    const [a, b] = [Math.min(this.aniso, slim ? 2 : [4, 8, 16, 16][q]), Math.min(this.aniso, [1, 4, 8, 16][q])];
+    const size = this.full.image.width >> (this.cut[q] + (slim ? this.thin : 0));
     const resized = size !== this.size;
     if (resized) {
       this.size = size;
@@ -251,7 +254,7 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
  * sous les roues comme à cent mètres.
  */
 export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: THREE.WebGLRenderer): { material: THREE.MeshStandardMaterial; skin: Skin } {
-  const skin = new Skin(r, groundTextures(aniso, size), SOILS, false, aniso, [1, 0, 0, 0]);
+  const skin = new Skin(r, groundTextures(aniso, size), SOILS, false, aniso, [1, 0, 0, 0], 1);
   const { tex, nor } = skin;
   const m = (skin.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
   m.defines = { ...m.defines, SKIN: 2 };
@@ -358,7 +361,11 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
         #else
         gNor = vec4(0.5, 0.5, 0.9, 1.0); gBump = 0.0;
         #endif
+        #if SKIN > 0
         float macro = vn(vWp.xz * 0.043) * 0.6 + vn(vWp.xz * 0.31) * 0.4;
+        #else
+        float macro = vn(vWp.xz * 0.12);
+        #endif
         #if SKIN > 1
         if (ly < 4.5 && ly != 1.0) {
           vec4 t2 = textureGrad(uSol, vec3(uvw.yx * 0.37 + 0.31, ly), gUx.yx * 0.37, gUy.yx * 0.37);
@@ -396,16 +403,22 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
           // maquis vu de loin : touffes sombres, d'autant plus serrées que la pente est verte
           float t = n1 * 0.3 + n2 * 0.3 + n3 * 0.22 + vn(vWp.xz * 0.08) * 0.28;
           float touffe = smoothstep(0.7 - 0.36 * vRoad.y, 0.88 - 0.3 * vRoad.y, t) * smoothstep(0.02, 0.2, vRoad.y);
+          #if SKIN > 0
           sol = mix(sol, vec3(0.075, 0.092, 0.04) * (0.6 + 0.9 * vn(vWp.xz * 5.3)), touffe * 0.78);
+          #else
+          sol = mix(sol, vec3(0.079, 0.097, 0.042), touffe * 0.78);
+          #endif
           // sillons des champs
           if (vRoad.z > 0.02) sol *= 1.0 + vRoad.z * (0.16 - 0.52 * rep(dot(vWp.xz, vec2(0.9578, 0.2873)) + 0.3 * n1, 1.7, 0.0, 0.62, dField));
         }
         gHeight = t1.a; gRough = gNor.b; gPaint = 0.0; sol *= mix(1.0, gNor.a, ly < 0.5 ? 0.25 : 0.55);
         if (ly < 0.5) {
           // reprises d'enrobé, plus sombres, et usure claire
+          #if SKIN > 0
           vec2 c = floor(vWp.xz / vec2(9.0, 5.0));
           float patchy = step(0.86, h21(c)) * step(0.12, fract(vWp.x / 9.0)) * step(0.12, fract(vWp.z / 5.0));
           sol *= 1.0 - 0.32 * patchy;
+          #endif
           if ((vRoad.w > 0.5 && vRoad.w < 6.5) || (vRoad.w > 8.5 && vRoad.w < 10.5) || vRoad.w > 12.5) {
             float a = abs(vRoad.x);
             float lane = vRoad.w < 1.5 ? abs(a - 2.1) : vRoad.w < 2.5 ? min(abs(a - 2.0), abs(a - 5.7)) : vRoad.w < 3.5 ? min(abs(vRoad.x + 4.0), abs(vRoad.x + 0.45)) : vRoad.w < 4.5 ? min(min(abs(a - 2.8), abs(a - 6.4)), abs(a - 10.0)) : vRoad.w < 6.5 ? a : vRoad.w < 9.5 ? abs(a - vSol.y * 0.24) : vRoad.w < 10.5 ? min(abs(a - 2.2), abs(a - 6.0)) : abs(a - 1.75);

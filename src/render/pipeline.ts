@@ -102,6 +102,8 @@ export class Pipeline {
   still: THREE.Object3D | null = null;
   /** Affiche, le temps de dessiner l'ombre, les formes simples qui la font (voir `CarView.shade`). */
   shade: ((on: boolean) => void) | null = null;
+  /** Part de la définition à laquelle la scène est calculée ; la dernière passe l'agrandit à la taille de l'écran et ravive les détails. */
+  scale = 1;
   /** Force de l'éclat (nuit, pluie : plus fort). */
   glow = 1;
   aoPower = 1;
@@ -283,7 +285,7 @@ export class Pipeline {
   async warm(scene: THREE.Scene, cam: THREE.PerspectiveCamera, tell: (done: number, of: number) => void): Promise<void> {
     const r = this.r;
     const v = r.getDrawingBufferSize(new THREE.Vector2());
-    this.size(v.x, v.y);
+    this.size(...this.inner(v));
     const mask = cam.layers.mask;
     cam.layers.disable(LATE);
     r.setRenderTarget(this.hdr);
@@ -299,12 +301,15 @@ export class Pipeline {
     }
   }
 
+  private inner(v: THREE.Vector2): [number, number] {
+    return [Math.max(1, Math.round(v.x * this.scale)), Math.max(1, Math.round(v.y * this.scale))];
+  }
   private readonly whole = new THREE.Vector2();
   /** Une image complète, de la scène à l'écran. */
   render(scene: THREE.Scene, cam: THREE.PerspectiveCamera): void {
     const { r, shared: s } = this;
     const v = r.getDrawingBufferSize(this.whole);
-    const [w, h] = [v.x, v.y];
+    const [w, h] = this.inner(v);
     this.size(w, h);
     const hdr = this.hdr!;
     const mid = this.mid!;

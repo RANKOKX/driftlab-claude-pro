@@ -11,6 +11,8 @@ export class AutoQuality {
    */
   drop = 0;
   fps = 60;
+  /** Nombre de pas permis : 5, ou 7 sur téléphone, petite carte et qualité minimale (6 et 7 : image calculée un peu plus petite, puis agrandie). */
+  max = DROPS;
   private bad = 0;
   private good = 0;
   /** Secondes avant de rendre un effet ; elles s'allongent chaque fois qu'un effet rendu fait de nouveau ramer. */
@@ -30,13 +32,13 @@ export class AutoQuality {
     this.hold = Math.max(0, this.hold - dt);
     this.bad = this.fps < 52 ? this.bad + dt : 0;
     this.good = this.fps > 57.5 ? this.good + dt : 0;
-    if (this.bad > 0.8 && this.drop < DROPS && !this.capped) {
+    if (this.bad > 0.8 && this.drop < this.max && !this.capped) {
       if (this.back) this.wait = Math.min(this.wait * 2.5, 240);
       if (this.drop === 0) this.start = this.fps;
       this.back = false;
       return this.set(this.drop + 1);
     }
-    if (this.bad > 4 && this.drop === DROPS && !this.capped && this.fps < this.start + 3) {
+    if (this.bad > 4 && this.drop === this.max && !this.capped && this.fps < this.start + 3) {
       // tout est allégé et rien n'a changé : ce n'est pas le dessin qui limite (économie d'énergie, écran à 30 images) ; on rend les effets
       this.capped = true;
       return this.set(1);

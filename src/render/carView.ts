@@ -853,6 +853,11 @@ export class CarView {
 
   /** Fenêtre « moteur en direct » ouverte : la mécanique travaille même si la caisse la cache. */
   live = false;
+  /**
+   * Hors de la vue mécanique, ce qui reste dessiné sous la tôle : 0 tout ce qu'un choc ou un capot découvre ; 1 seulement capot ou coffre ouvert ;
+   * 2 rien, et des roues simplifiées même de près (qualités minimale et basse, mobile).
+   */
+  plain: 0 | 1 | 2 = 0;
   /** Recul de la caméra à la dernière image (m), et trou dans la tôle assez grand pour voir dedans (relevé à chaque nouvelle déformation). */
   private away = 0;
   private torn = { version: -1, open: false };
@@ -862,13 +867,15 @@ export class CarView {
    */
   private bared(): boolean {
     if (this.technical || this.see.open || this.mode > 0 || (!this.modelRes && !this.gen)) return true;
-    if (this.away > 32) return false;
+    if (this.away > 32 || this.plain > 1) return false;
     const { v, torn } = this;
+    const lifted = v.panels.some((p) => (p.spec.id === 'capot' || p.spec.id === 'coffre') && (p.detached || p.angle > 0.04));
+    if (this.plain) return lifted;
     if (torn.version !== v.crash.version) {
       torn.version = v.crash.version;
       torn.open = Math.max(v.crash.regionCrush('avant'), v.crash.regionCrush('arrière'), v.crash.regionCrush('capot'), v.crash.regionCrush('coffre')) > 0.24;
     }
-    return torn.open || v.bumpers.avant <= 0 || v.bumpers['arrière'] <= 0 || v.corners.some((c) => c.lost) || v.panels.some((p) => (p.spec.id === 'capot' || p.spec.id === 'coffre') && (p.detached || p.angle > 0.04));
+    return torn.open || v.bumpers.avant <= 0 || v.bumpers['arrière'] <= 0 || v.corners.some((c) => c.lost) || lifted;
   }
   private bare = true;
   private expose(on: boolean): void {
@@ -1133,7 +1140,7 @@ export class CarView {
     const bare = this.technical || this.see.open || this.mode > 0;
     const hurt = this.bare && distance < 14;
     const far = this.lod === 0 || this.lod === 2 ? 3.4 : 3.9; // petite hystérésis
-    const n = bare ? 1 : inside ? 2 : distance > far && !hurt ? 0 : 1;
+    const n = bare ? 1 : inside ? 2 : this.plain > 1 || (distance > far && !hurt) ? 0 : 1;
     // qualité basse : du siège, le poste garde ses compteurs, son écran et son volant ; pédales, leviers et boutons ne sont plus dessinés
     this.cockpit.fine.visible = n > 0 && !(this.trimmed && inside);
     this.cockpit.dash.visible = n > 0;

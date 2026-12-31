@@ -352,6 +352,7 @@ export class WheelSetup {
       button('w-ok', this.force.result ? 'Refaire l’essai' : 'Lancer l’essai', () => this.force.test()),
       el('p', 'w-say', 'Force pendant la conduite :'),
       this.strength(),
+      ...this.homing(),
       button('w-ok alt', 'Terminer', () => this.next()),
     ];
   }
@@ -562,7 +563,7 @@ export class WheelSetup {
     const note = this.force.message ? say(this.force.message) : null;
     const kids: (Node | null)[] = [];
     if (state === 'moteur')
-      kids.push(say(`Le jeu commande le moteur (${this.force.deviceName || 'volant'}). Libre à l’arrêt et dans les menus.`), this.strength(), this.range('Réglage fin', 'force', 0, 1, 0.02, (v) => (v === 0 ? 'coupée' : `${Math.round(v * 100)} %`)), this.force.result ? el('p', 'w-hint', this.force.result) : null, el('div', 'w-line', button('w-btn', 'Essayer', () => this.force.test())));
+      kids.push(say(`Le jeu commande le moteur (${this.force.deviceName || 'volant'}). Libre à l’arrêt et dans les menus.`), this.strength(), this.range('Réglage fin', 'force', 0, 1, 0.02, (v) => (v === 0 ? 'coupée' : `${Math.round(v * 100)} %`)), ...this.homing(), this.force.result ? el('p', 'w-hint', this.force.result) : null, el('div', 'w-line', button('w-btn', 'Essayer', () => this.force.test())));
     else if (state === 'manette')
       kids.push(say('Mode manette : ton volant se durcit tout seul, le jeu ne peut pas l’adoucir. Pour que le jeu commande sa force, passe-le en mode force.'), el('div', 'w-line', button('w-btn go', 'Passer en mode force', () => this.begin())));
     else if (state === 'impossible') kids.push(say('Ce navigateur n’a pas accès au moteur du volant. Ouvre le jeu dans Chrome ou Edge.'));
@@ -572,6 +573,11 @@ export class WheelSetup {
     if (state === 'moteur') kids.push(this.check('Inverser le sens (l’essai s’en occupe tout seul)', 'invert'));
     kids.push(el('div', 'w-line', this.copy()));
     return kids.filter((k): k is Node => !!k);
+  }
+
+  /** Retour au centre : la case, puis sa force. */
+  private homing(): HTMLElement[] {
+    return [this.check('Retour au centre : le volant revient tout seul après un virage', 'recenter'), this.range('Force du retour au centre', 'center', 0.1, 1, 0.05, (v) => `${Math.round(v * 100)} %`)];
   }
 
   private strength(): HTMLElement {
@@ -590,7 +596,7 @@ export class WheelSetup {
     return box;
   }
 
-  private range(label: string, key: 'curve' | 'dead' | 'force', min: number, max: number, step: number, text: (v: number) => string): HTMLElement {
+  private range(label: string, key: 'curve' | 'dead' | 'force' | 'center', min: number, max: number, step: number, text: (v: number) => string): HTMLElement {
     const i = Object.assign(el('input'), { type: 'range', min: String(min), max: String(max), step: String(step) });
     i.value = String(this.draft[key]);
     const o = el('output', '', text(this.draft[key]));
@@ -602,7 +608,7 @@ export class WheelSetup {
     return el('label', 'w-row', el('span', '', label), i, o);
   }
 
-  private check(label: string, key: 'on' | 'rumble' | 'invert'): HTMLElement {
+  private check(label: string, key: 'on' | 'rumble' | 'invert' | 'recenter'): HTMLElement {
     const i = Object.assign(el('input'), { type: 'checkbox', checked: this.draft[key] });
     i.addEventListener('change', () => {
       this.draft[key] = i.checked;
