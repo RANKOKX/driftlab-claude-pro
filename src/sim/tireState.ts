@@ -80,7 +80,8 @@ export class TireState {
   private readonly temps: Table;
   private readonly wear: number;
 
-  constructor(private readonly spec: TireSpec) {
+  /** @param extra pression ajoutée ou retirée à froid (bar). */
+  constructor(private readonly spec: TireSpec, extra = 0) {
     this.area = 2 * Math.PI * spec.radius * spec.width;
     this.cSurf = this.area * 0.001 * RUBBER_RHO * RUBBER_CP;
     this.cCore = this.area * 0.009 * RUBBER_RHO * RUBBER_CP;
@@ -90,7 +91,7 @@ export class TireState {
     this.rimRadius = (spec.rimDiameter * 0.0254) / 2 + 0.008;
     this.sidewall = spec.radius - this.rimRadius;
     this.volume = Math.PI * (spec.radius ** 2 - this.rimRadius ** 2) * spec.width * 0.85;
-    this.gas0 = ((COLD_GAUGE_BAR + ATM) * 1e5 * this.volume) / (R_AIR * 293.15);
+    this.gas0 = ((COLD_GAUGE_BAR + extra + ATM) * 1e5 * this.volume) / (R_AIR * 293.15);
     this.gas = this.gas0;
   }
 

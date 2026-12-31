@@ -1,4 +1,5 @@
 import { CURB, EW, HILLS_Z, NS, RIVER, WALK, clamp01, fbm, lerp, noise2, smooth } from './site';
+import { bent } from './warp';
 
 /**
  * Relief sous la ville. L'altitude est fixée à chaque carrefour ; entre deux carrefours la rue monte ou descend en pente régulière, avec des
@@ -10,26 +11,30 @@ import { CURB, EW, HILLS_Z, NS, RIVER, WALK, clamp01, fbm, lerp, noise2, smooth 
 /** Altitude (m) des carrefours : une ligne par rue est-ouest, du boulevard vers les collines ; colonnes d'ouest en est. */
 const NODES: number[][] = [
   /* Boulevard   */ [0, 2.5, 5, 5, 1.5, 1.5, 4.5, 4.5, 2, 0, 0, 2, 0],
-  /* 2e Rue      */ [0, 3, 5, 5, 1.5, 1.5, 4.5, 4.5, 3, 0, 0, 3, 0],
-  /* Av. Drift   */ [0, 5, 11, 15, 12, 12, 11, 8, 4, 0, 0, 4, 0],
-  /* 4e Rue      */ [0, 5, 11, 18, 22, 22, 16, 10, 4, 0, 0, 4, 0],
-  /* Av. Jetée   */ [0, 5, 8.5, 16, 22, 22, 16, 10, 4, 0, 0, 4, 0],
-  /* 6e Rue      */ [0, 5, 8.5, 12, 15, 15, 13, 9, 4, 0, 0, 5, 0],
-  /* Av. Parc    */ [0, 5, 9, 12, 13, 13, 12, 9, 5, 0, 0, 6, 0],
-  /* 8e Rue      */ [0, 6, 12, 14, 15, 15, 15, 12, 7, 0, 0, 7, 0],
-  /* Ch. Collines */ [0, 8, 15, 19, 20, 20, 19, 15, 9, 0, 0, 8, 0],
+  /* 2e Rue      */ [0, 4, 7.5, 6, 1.5, 1.5, 4.5, 4.5, 3, 0, 0, 4, 0],
+  /* Av. Drift   */ [0, 8, 17, 18, 14, 13, 13, 11, 5, 0, 0, 6.5, 0],
+  /* 4e Rue      */ [0, 7, 16, 24.5, 26.5, 25.5, 19, 14, 5.5, 0, 0, 7, 0],
+  /* Av. Jetée   */ [0, 6.5, 11, 20, 30, 31, 21, 12, 5, 0, 0, 5.5, 0],
+  /* 6e Rue      */ [0, 9, 12, 14, 20, 23, 17, 9, 4.5, 0, 0, 8, 0],
+  /* Av. Parc    */ [0, 7.5, 17, 18, 15, 16, 20, 15, 6.5, 0, 0, 10.5, 0],
+  /* 8e Rue      */ [0, 10, 21, 24, 19, 17, 25, 20, 9, 0, 0, 9, 0],
+  /* Ch. Collines */ [0, 11, 20, 27, 29, 25, 27, 21, 11, 0, 0, 11, 0],
 ];
 
-/** Banlieues : rues droites au pas régulier (premier axe, dernier axe, pas). */
+/**
+ * Banlieues : rues au pas régulier (premier axe, dernier axe, pas). À l'est, elles prolongent les rues de la ville ; toutes suivent ensuite la
+ * courbure du plan (`warp.ts`).
+ */
 export const SUBURB = {
-  est: { x0: 1010, x1: 2290, z0: -1190, z1: -270 },
-  sud: { x0: -250, x1: 1158, z0: 236, z1: 880 },
-  dx: 128,
-  dz: 92,
+  est: { x0: 1010, x1: 2290, z0: -1180, z1: -300, dx: 128, dz: 110 },
+  sud: { x0: -250, x1: 1158, z0: 236, z1: 880, dx: 128, dz: 92 },
 };
 
-/** Limites des quatre nappes de relief. Entre −236 et 232 (port, autoroute, aire d'essai, friches), la plaine est plate. */
-export const LAND = { x0: -575, xq: -600, xc: 980, xe: 2420, xf: 5200, zn: HILLS_Z, z0: -236, z1: 232, zs: 1000, zf: 5200 };
+/**
+ * Limites des nappes de relief quadrillées. Entre −236 et 232 (port, autoroute, aire d'essai, friches), la plaine est plate. Au-delà commence la
+ * campagne (`country.ts`), dessinée par tuiles : à l'est de `ce`, au sud de `cs`, à l'ouest de `cw`.
+ */
+export const LAND = { x0: -575, xq: -600, xc: 980, xe: 2420, zn: HILLS_Z, z0: -236, z1: 232, zs: 1000, ce: 2330, cp: 1250, cx: 1200, cs: 960, cw: -300, czw: 345 };
 /** Les collines absorbent l'altitude du bord nord de la ville sur cette distance (m). */
 export const RISE_END = 480;
 
@@ -90,14 +95,10 @@ function between(ax: Axis, az: Axis, h: (i: number, j: number) => number, x: num
 
 const edge = (at: number): Step => ({ at, half: 0 });
 const band = (w: number): number => w / 2 + WALK + 1.5;
-const evenly = (a: number, b: number, step: number): number[] => {
-  const n = Math.round((b - a) / step);
-  return Array.from({ length: n }, (_, i) => a + ((b - a) * (i + 1)) / n);
-};
 
 // ---------------------------------------------------------------------------------------------------- ville
-const cityX = new Axis([edge(LAND.x0), ...NS.map((s) => ({ at: s.at, half: band(s.w) })), edge(LAND.xc)], 4, 15, [RIVER.x - RIVER.top, RIVER.x + RIVER.top]);
-const cityZ = new Axis([edge(LAND.zn), ...[...EW].reverse().map((s) => ({ at: s.at, half: band(s.w) })), edge(LAND.z0)], 4, 15);
+const cityX = new Axis([edge(LAND.x0), ...NS.map((s) => ({ at: s.at, half: band(s.w) })), edge(LAND.xc)], 4, 12, [RIVER.x - RIVER.top, RIVER.x + RIVER.top]);
+const cityZ = new Axis([edge(LAND.zn), ...[...EW].reverse().map((s) => ({ at: s.at, half: band(s.w) })), edge(LAND.z0)], 4, 12);
 const cityNode = (i: number, j: number): number => {
   if (i === 0 || i === NS.length + 1 || j === EW.length + 1) return 0;
   return NODES[Math.min(EW.length - 1, EW.length - j)][i - 1]; // j = 0 : bord nord, à la hauteur de la dernière rue
@@ -106,21 +107,19 @@ const cityNode = (i: number, j: number): number => {
 // ---------------------------------------------------------------------------------------------------- banlieues
 const rows = (a: number, b: number, step: number, half: number): Step[] => Array.from({ length: Math.round((b - a) / step) + 1 }, (_, i) => ({ at: a + i * step, half }));
 const { est, sud } = SUBURB;
-const farX = evenly(LAND.xe, LAND.xf, 93);
-const farZ = evenly(LAND.zs, LAND.zf, 93);
-const eastX = new Axis([edge(LAND.xc), ...rows(est.x0, est.x1, SUBURB.dx, 6), edge(LAND.xe)], 3, 42, farX);
-const eastZ = new Axis([edge(LAND.zn), ...rows(est.z0, est.z1, SUBURB.dz, 6), edge(LAND.z0)], 3, 42);
-const southX = new Axis([edge(LAND.xq), ...rows(sud.x0, sud.x1, SUBURB.dx, 6), edge(1420), edge(1720), edge(2050), edge(LAND.xe)], 3, 42);
-const southZ = new Axis([edge(LAND.z1 - 6), ...rows(sud.z0, sud.z1, SUBURB.dz, 6), edge(LAND.zs)], 3, 42, [LAND.z1, ...farZ]);
+const eastX = new Axis([edge(LAND.xc), ...rows(est.x0, est.x1, est.dx, 6), edge(LAND.xe)], 3, 14, [LAND.ce]);
+const eastZ = new Axis([edge(LAND.zn), ...rows(est.z0, est.z1, est.dz, 6), edge(LAND.z0)], 3, 14);
+const southX = new Axis([edge(LAND.xq), ...rows(sud.x0, sud.x1, sud.dx, 6), edge(1420), edge(1720), edge(2050), edge(LAND.xe)], 3, 14, [LAND.cw, LAND.cx]);
+const southZ = new Axis([edge(LAND.z1 - 6), ...rows(sud.z0, sud.z1, sud.dz, 6), edge(LAND.zs)], 3, 14, [LAND.z1, LAND.czw, LAND.cs]);
 const eastNode = (i: number, j: number): number => {
   const x = eastX.steps[i].at;
   const z = eastZ.steps[Math.max(1, j)].at;
-  return 24 * noise2(x / 340 + 3.3, z / 340 + 8.1) * smooth(985, 1330, x) * smooth(LAND.xe, 2100, x) * smooth(-262, -470, z);
+  return 36 * noise2(x / 340 + 3.3, z / 340 + 8.1) * smooth(985, 1330, x) * smooth(LAND.xe, 2100, x) * smooth(-262, -470, z);
 };
 const southNode = (i: number, j: number): number => {
   const x = southX.steps[i].at;
   const z = southZ.steps[j].at;
-  return 27 * noise2(x / 360 + 11.7, z / 360 + 2.4) * smooth(240, 560, z) * smooth(LAND.xq, -230, x) * smooth(LAND.xe, 1700, x);
+  return 38 * noise2(x / 360 + 11.7, z / 360 + 2.4) * smooth(240, 560, z) * smooth(LAND.xq, -230, x) * smooth(LAND.xe, 1700, x);
 };
 
 /** Montagnes à l'est et au sud, qui ferment l'horizon. */
@@ -129,11 +128,11 @@ function mount(x: number, z: number): number {
   if (d <= 0) return 0;
   const ridge = 1 - Math.abs(2 * fbm(x / 1150 + 5.2, z / 1150 + 1.7) - 1);
   const h = 24 + 330 * ridge * ridge * smooth(200, 2300, d) + 95 * fbm(x / 420, z / 420 + 17);
-  return h * smooth(0, 1250, d) * (x < 400 ? smooth(LAND.xq, 400, x) : 1);
+  return h * smooth(0, 800, d) * (x < 400 ? smooth(LAND.xq, 400, x) : 1);
 }
 
 /** Altitude exacte, avant mise sur le quadrillage. */
-function exact(x: number, z: number): number {
+export function exact(x: number, z: number): number {
   const out = 1 - smooth(0, 520, x - LAND.xe);
   const down = 1 - smooth(0, 520, z - LAND.zs);
   if (z <= LAND.z0) {
@@ -185,18 +184,17 @@ export class Land {
 export const CITY = new Land(cityX.lines, cityZ.lines);
 export const EAST = new Land(eastX.lines, eastZ.lines);
 export const SOUTH_LAND = new Land(southX.lines.filter((x) => x >= LAND.xq), southZ.lines.filter((z) => z >= LAND.z1));
-export const CORNER = new Land([LAND.xe, ...farX], [...new Set([LAND.z0, -120, 0, 120, ...southZ.lines.filter((z) => z >= LAND.z1)])]);
-export const LANDS = [CITY, EAST, SOUTH_LAND, CORNER];
 
 function landAt(x: number, z: number): Land | null {
-  if (z <= LAND.z0) return z < LAND.zn || x < LAND.x0 ? null : x <= LAND.xc ? CITY : EAST;
-  if (x > LAND.xe) return CORNER;
-  return z < LAND.z1 || x < LAND.xq ? null : SOUTH_LAND;
+  if (z <= LAND.z0) return z < LAND.zn || x < LAND.x0 || x > LAND.xe ? null : x <= LAND.xc ? CITY : EAST;
+  return z < LAND.z1 || x < LAND.xq || x > LAND.xe || z > LAND.zs ? null : SOUTH_LAND;
 }
 
 /** Altitude du terrain sous la ville et ses banlieues (0 dans la plaine du port ; les collines du nord ont leur propre relief). */
 export function lift(x: number, z: number): number {
-  return landAt(x, z)?.at(x, z) ?? 0;
+  const L = landAt(x, z);
+  if (L) return L.at(x, z);
+  return x > LAND.xe || z > LAND.zs ? exact(x, Math.max(z, LAND.zn)) : 0;
 }
 
 /** Ce que le bord nord de la ville ajoute aux premières pentes des collines. */
@@ -226,10 +224,18 @@ export function liftRange(x0: number, x1: number, z0: number, z1: number): [numb
 }
 
 const inside = (L: readonly number[], a: number, b: number): number[] => [a, ...L.filter((v) => v > a + 1e-3 && v < b - 1e-3), b];
+/** Lignes de la plaine plate, tous les `STEP` mètres : elles ne servent qu'à suivre les courbes des rues. */
+const STEP = 12;
+export const even = (a: number, b: number, step = STEP): number[] => {
+  const out = [a];
+  for (let v = (Math.floor(a / step) + 1) * step; v < b - 1e-3; v += step) if (v > a + 1e-3) out.push(v);
+  out.push(b);
+  return out;
+};
 
 /**
- * Découpe un rectangle là où le sol change de pente. Chaque morceau est donné par ses lignes en x et en z : entre deux lignes, le sol est réglé.
- * Un rectangle de niveau reste entier.
+ * Découpe un rectangle là où le sol change de pente ou de direction. Chaque morceau est donné par ses lignes en x et en z : entre deux lignes, le
+ * sol est réglé. Un rectangle de niveau reste entier là où la ville ne courbe pas.
  */
 export function drape(x0: number, x1: number, z0: number, z1: number, out: (xs: number[], zs: number[]) => void): void {
   const zc = inside([LAND.zn, LAND.z0, LAND.z1], z0, z1);
@@ -240,6 +246,9 @@ export function drape(x0: number, x1: number, z0: number, z1: number, out: (xs: 
       const L = landAt((xc[i] + xc[i + 1]) / 2, zm);
       let xs = [xc[i], xc[i + 1]];
       let zs = [zc[j], zc[j + 1]];
+      const xm = (xs[0] + xs[1]) / 2;
+      const curved = bent(xs[0], zs[0]) || bent(xs[1], zs[0]) || bent(xs[0], zs[1]) || bent(xs[1], zs[1]) || bent(xm, zm);
+      if (!L && curved) [xs, zs] = [even(xs[0], xs[1]), even(zs[0], zs[1])];
       if (L) {
         const X = inside(L.X, xs[0], xs[1]);
         const Z = inside(L.Z, zs[0], zs[1]);
@@ -250,7 +259,7 @@ export function drape(x0: number, x1: number, z0: number, z1: number, out: (xs: 
           lo = Math.min(lo, y);
           hi = Math.max(hi, y);
         }
-        if (hi - lo > 5e-4) [xs, zs] = [X, Z];
+        if (curved || hi - lo > 5e-4) [xs, zs] = [X, Z];
       }
       out(xs, zs);
     }

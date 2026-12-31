@@ -23,6 +23,10 @@ export interface UiEvents {
   toggleNight: boolean;
   /** Carte de la ville. */
   map: boolean;
+  /** Écran de la voiture, en grand. */
+  screen: boolean;
+  /** Mode de conduite suivant. */
+  driveMode: boolean;
   techStep: number;
   cycleRate: boolean;
   /** Variation de la répartition de freinage avant (palonnier) : + vers l'avant, - vers l'arrière. */
@@ -37,6 +41,7 @@ interface Pad {
   handbrake: boolean;
   clutch: boolean;
   horn: boolean;
+  nitro: boolean;
   hit: (button: number) => boolean;
 }
 
@@ -74,6 +79,7 @@ export class Controls {
       this.down.delete(e.key.toLowerCase());
       this.down.delete(e.code);
       if (e.key === 'Shift') this.down.delete('shift');
+      if (e.code === 'ShiftRight') this.down.delete('ShiftRight');
     });
     target.addEventListener('blur', () => this.down.clear());
   }
@@ -101,6 +107,7 @@ export class Controls {
       handbrake: !!now[0],
       clutch: !!now[1],
       horn: !!now[10],
+      nitro: !!now[11],
       hit: (i) => !!now[i] && !was[i],
     };
   }
@@ -125,7 +132,7 @@ export class Controls {
     this.throttle = slew(this.throttle, fw ? 1 : drive && pad ? pad.throttle : 0, pad && !fw ? 12 : 3.2, pad ? 14 : 7);
     this.brake = slew(this.brake, bk ? 1 : drive && pad ? pad.brake : 0, pad && !bk ? 12 : 5, pad ? 14 : 9);
     this.handbrake = slew(this.handbrake, drive && (this.any(' ') || pad?.handbrake) ? 1 : 0, 14, 10);
-    this.clutch = slew(this.clutch, drive && (this.any('shift') || pad?.clutch) ? 1 : 0, 7, 2.4);
+    this.clutch = slew(this.clutch, drive && (this.any('ShiftLeft') || pad?.clutch) ? 1 : 0, 7, 2.4);
     const stick = drive && pad && !lf && !rt ? pad.steer : 0;
     const sTarget = (lf ? 1 : 0) - (rt ? 1 : 0) || stick;
     const rate = stick !== 0 ? 9 : sTarget === 0 || Math.sign(sTarget) !== Math.sign(this.steer) ? 5.5 : (2.7 * this.steerSpeed) / (1 + speed / 22);
@@ -136,7 +143,7 @@ export class Controls {
     if (w && drive) {
       if (!fw) this.throttle = w.throttle;
       if (!bk) this.brake = w.brake;
-      if (!this.any('shift')) this.clutch = w.clutch;
+      if (!this.any('ShiftLeft')) this.clutch = w.clutch;
       if (w.held('frein_main')) this.handbrake = 1;
       if (!keys) this.steer = w.turn;
     } else if (t && drive) {
@@ -181,7 +188,7 @@ export class Controls {
         shiftDown: this.edge('f', 'pagedown') || !!pad?.hit(4) || !!w?.down,
         gearTarget,
         toggleIgnition: this.edge('i') || !!pad?.hit(12) || !!w?.hit('demarrer'),
-        ignitionOnly: this.any('shift'),
+        ignitionOnly: this.any('ShiftLeft'),
         push: drive && this.edge('tab'),
         batteryDrain: drive && this.edge('u'),
         batteryCharge: drive && this.edge('y'),
@@ -191,6 +198,7 @@ export class Controls {
         hazard: this.edge(':', '.'),
         doors: this.edge('Minus') || !!w?.hit('portieres'),
         horn: this.any('Slash') || !!pad?.horn || !!t?.horn || !!w?.held('klaxon'),
+        nitro: drive && (this.any('ShiftRight') || !!pad?.nitro || !!t?.nitro || !!w?.held('nitro')),
         wheel: w && drive && !keys ? w.angle : undefined,
         refuel: drive && this.any('p'),
         puncture: drive && this.edge('l'),
@@ -212,6 +220,8 @@ export class Controls {
         menu: this.edge('escape') || !!pad?.hit(9) || !!w?.hit('menu'),
         toggleNight: this.edge('Digit0', 'Numpad0'),
         map: this.edge('Equal') || !!pad?.hit(8) || !!w?.hit('carte'),
+        screen: this.edge('Quote', 'Backquote') || !!w?.hit('ecran'),
+        driveMode: this.edge('Backslash', 'IntlBackslash') || !!w?.hit('conduite'),
         techStep: (this.edge('Digit8', 'Numpad8') ? 1 : 0) - (this.edge('Digit7', 'Numpad7') ? 1 : 0),
         cycleRate: this.edge('Digit9', 'Numpad9'),
         biasDelta: (this.edge('BracketRight', 'NumpadAdd') ? 0.01 : 0) - (this.edge('BracketLeft', 'NumpadSubtract') ? 0.01 : 0),

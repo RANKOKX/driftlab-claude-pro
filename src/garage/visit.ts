@@ -5,7 +5,7 @@ import type { Vehicle } from '../sim/vehicle';
 import type { DriveInputs } from '../sim/vehicle';
 import type { CarConfig } from './config';
 import { ROOM, type GarageRoom } from './room';
-import { IN, OUT, RING, type GarageSite } from './site';
+import { GATES, RING, gateAt, gateDepth, gateYaw, type Gate, type GarageSite } from './site';
 
 export type Phase = 'dehors' | 'entree' | 'arrivee' | 'dedans' | 'depart' | 'sortie';
 
@@ -34,6 +34,8 @@ export interface VisitHost {
   sound: (what: 'porte' | 'neon' | 'pose') => void;
 }
 
+/** Distance (m) de la porte de l'atelier au plateau. */
+const ARRIVE = 24;
 const PARK: DriveInputs = { throttle: 0, brake: 0, handbrake: 1, steer: 0, clutch: 0, shiftUp: false, shiftDown: false, gearTarget: null, toggleIgnition: false };
 const smooth = (t: number): number => {
   const x = Math.min(1, Math.max(0, t));
@@ -48,8 +50,12 @@ const smooth = (t: number): number => {
 export class GarageVisit {
   phase: Phase = 'dehors';
   private t = 0;
-  /** Vitesse voulue du treuil (m/s) et cap ; null : la voiture est libre. */
-  private tow: { v: number; yaw: number; line: number } | null = null;
+  /** Vitesse voulue du treuil (m/s), cap, et point par où passe sa ligne ; null : la voiture est libre. */
+  private tow: { v: number; yaw: number; x: number; z: number } | null = null;
+  /** Entrée empruntée. */
+  private get gate(): Gate {
+    return GATES[this.h.site.gate];
+  }
   private readonly veil = document.createElement('div');
   private dark = 0;
   private darkWant = 0;
@@ -94,7 +100,7 @@ export class GarageVisit {
     this.phase = 'entree';
     this.t = here ? 2.9 : -0.28;
     h.site.driven = true;
-    h.site.door.target = 1;
+    h.site.doors[h.site.gate].target = 1;
     this.blind(here ? 0 : 1, 5);
     if (here) this.tow = null;
   }
@@ -141,12 +147,12 @@ export class GarageVisit {
     this.bright = false;
     h.room.shade = 1;
     h.site.driven = false;
-    h.site.door.target = 0;
+    h.site.doors[h.site.gate].target = 0;
     const v = h.car();
-    h.place(ROOM.x - 8.2, ROOM.z, 0, ROOM.y);
+    h.place(ROOM.x - ARRIVE, ROOM.z, 0, ROOM.y);
     v.parked = true;
     v.electrical.headlights = v.electrical.soc > 0.1;
-    this.tow = { v: 3.0, yaw: 0, line: ROOM.z };
+    this.tow = { v: 4.4, yaw: 0, x: ROOM.x, z: ROOM.z };
     this.blind(0, 2.6);
     h.rig.technical(HOME(v), true);
     this.cam.k = 1;
@@ -165,12 +171,15 @@ export class GarageVisit {
     h.indoors(false);
     h.room.exit.target = h.room.exit.open = 0;
     h.site.driven = true;
-    h.site.door.open = 0.4;
-    h.site.door.target = 1;
+    const door = h.site.doors[h.site.gate];
+    door.open = 0.4;
+    door.target = 1;
     const v = h.car();
-    h.place(RING.x, -271.2, OUT, RING.y);
+    const p = gateAt(this.gate, 5.4);
+    const yaw = gateYaw(this.gate) + Math.PI;
+    h.place(p.x, p.z, yaw, RING.y);
     v.parked = true;
-    this.tow = { v: 0.4, yaw: OUT, line: RING.x };
+    this.tow = { v: 0.4, yaw, ...p };
     this.blind(0, 3);
     this.cam.k = 1;
   }
@@ -240,9 +249,8 @@ export class GarageVisit {
     const p = b.translation();
     const [c, n] = [Math.cos(w.yaw), Math.sin(w.yaw)];
     // écart latéral à la ligne, rattrapé doucement
-    const off = Math.abs(c) > 0.5 ? w.line - p.z : 0;
-    const offX = Math.abs(n) > 0.5 ? w.line - p.x : 0;
-    b.setLinvel({ x: c * w.v + offX * 1.5, y: s.y, z: -n * w.v + off * 1.5 }, true);
+    const off = 1.5 * ((w.x - p.x) * n + (w.z - p.z) * c); // vers la droite : (n, c)
+    b.setLinvel({ x: c * w.v + n * off, y: s.y, z: -n * w.v + c * off }, true);
     const yaw = Math.atan2(-v.ch.fwd.z, v.ch.fwd.x);
     let d = w.yaw - yaw;
     d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -265,22 +273,26 @@ export class GarageVisit {
     const p = v.ch.pos;
     const half = v.spec.length / 2;
     if (this.phase === 'entree') {
+      const g = this.gate;
+      const yaw = gateYaw(g);
       if (t >= 0 && !this.tow && t < 2.8) {
         // noir : la voiture est mise dans l'axe de la porte
-        h.place(RING.x, -276 - half - 3.4, IN, RING.y);
+        const q = gateAt(g, -half - 5.4);
+        h.place(q.x, q.z, yaw, RING.y);
         v.parked = true;
-        this.tow = { v: 0, yaw: IN, line: RING.x };
+        this.tow = { v: 0, yaw, ...q };
         this.blind(0, 3.4);
         h.sound('porte');
       }
+      const d = gateDepth(g, p);
       if (this.tow) {
-        this.tow.v = t < 1.0 ? 0 : Math.min(3.6, (t - 1.0) * 2.6);
-        if (p.z > -276 + half + 0.3) h.site.door.target = 0;
-        if (p.z > -271.4) {
+        this.tow.v = t < 1.1 ? 0 : Math.min(5.2, (t - 1.1) * 2.8);
+        if (d > half + 0.6) h.site.doors[h.site.gate].target = 0;
+        if (d > 10.5) {
           this.tow.v = 0;
           this.blind(1, 3);
           if (this.dark >= 1) this.toRoom();
-        } else if (p.z > -273.6) this.blind(1, 1.9);
+        } else if (d > 6.4) this.blind(1, 1.9);
       } else if (t >= 2.8) {
         // déjà à l'intérieur
         this.blind(1, 3);
@@ -288,25 +300,26 @@ export class GarageVisit {
       }
       const k = smooth(t / 4.6);
       this.cam.k = 1;
-      this.cam.fov = 44;
-      this.cam.p.set(RING.x - 5.2 + 1.3 * k, RING.y + 2.3 - 0.8 * k, -287.6 + 3.4 * k);
-      this.cam.look.set(RING.x + 0.4, RING.y + 1.25, Math.min(p.z + 1.5, -274.5));
+      this.cam.fov = 46;
+      const [e, f] = [gateAt(g, -14.5 + 6 * k, 7.4 - 1.6 * k), gateAt(g, Math.min(d + 2, 3), -0.6)];
+      this.cam.p.set(e.x, RING.y + 3.2 - 1.4 * k, e.z);
+      this.cam.look.set(f.x, RING.y + 1.7, f.z);
     } else if (this.phase === 'arrivee') {
       if (this.tow) {
         const left = ROOM.x - p.x;
-        this.tow.v = left > 0.02 ? Math.min(3.0, Math.sqrt(2 * 1.5 * left)) : 0;
-        if (left < 0.03 || t > 6) {
+        this.tow.v = left > 0.02 ? Math.min(4.4, Math.sqrt(2 * 1.6 * left)) : 0;
+        if (left < 0.03 || t > 8) {
           this.tow = null;
           v.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
         }
       }
       if (t > 0.95) this.light();
-      const k = smooth(t / 3.6);
-      this.cam.k = 1 - smooth((t - 3.4) / 1.3);
-      this.cam.fov = 44 - 4 * k;
-      this.cam.p.set(ROOM.x + 6.9 - 0.9 * k, ROOM.y + 0.55 + 0.5 * k, ROOM.z + 2.7 + 1.5 * k);
-      this.cam.look.set(p.x + 0.4, ROOM.y + 0.62, ROOM.z);
-      if (t > 4.7) {
+      const k = smooth(t / 4.6);
+      this.cam.k = 1 - smooth((t - 4.6) / 1.5);
+      this.cam.fov = 50 - 8 * k;
+      this.cam.p.set(ROOM.x + 11 - 3.4 * k, ROOM.y + 2.6 - 1.3 * k, ROOM.z + 6.5 - 1.2 * k);
+      this.cam.look.set(p.x + 0.4, ROOM.y + 0.8, ROOM.z);
+      if (t > 6.1) {
         if (this.tow || t >= 9) h.place(ROOM.x, ROOM.z, 0, ROOM.y);
         this.tow = null;
         this.cam.k = 0;
@@ -318,27 +331,33 @@ export class GarageVisit {
       }
     } else if (this.phase === 'depart') {
       if (t > 1.0) {
-        this.tow ??= { v: 0, yaw: 0, line: ROOM.z };
-        this.tow.v = Math.min(4.2, (t - 1.0) * 2.6);
-        if (t > 2.3) this.blind(1, 2.2, true);
+        this.tow ??= { v: 0, yaw: 0, x: ROOM.x, z: ROOM.z };
+        this.tow.v = Math.min(9, (t - 1.0) * 3.4);
+        if (t > 3.3) this.blind(1, 2.2, true);
         if (this.dark >= 1) this.toStreet();
       }
       const k = smooth(t / 1.4);
       this.cam.k = k;
       this.cam.fov = 44;
-      this.cam.p.set(ROOM.x - 6.2, ROOM.y + 1.35, ROOM.z + 3.5);
-      this.cam.look.set(p.x + 1.4, ROOM.y + 0.8, ROOM.z);
+      this.cam.p.set(ROOM.x - 7.5, ROOM.y + 2, ROOM.z + 5.2);
+      this.cam.look.set(p.x + 2.4, ROOM.y + 1, ROOM.z);
     } else if (this.phase === 'sortie') {
-      const stop = -276 - half - 2.6;
-      if (this.tow) this.tow.v = p.z > stop ? Math.min(3.4, 0.4 + t * 2.2, Math.sqrt(2 * 2.2 * (p.z - stop)) + 0.1) : 0;
-      if (p.z < -276 - half) h.site.door.target = 0;
+      const g = this.gate;
+      const d = -gateDepth(g, p); // distance parcourue dehors
+      const stop = half + 7;
+      if (this.tow) this.tow.v = d < stop ? Math.min(4.6, 0.4 + t * 2.4, Math.sqrt(2 * 2.2 * (stop - d)) + 0.1) : 0;
+      if (d > half + 0.4) h.site.doors[h.site.gate].target = 0;
       this.cam.k = 1;
-      this.cam.fov = 46;
-      const k = smooth(t / 4);
-      this.cam.p.set(RING.x + 4.9 - 0.5 * k, RING.y + 1.1 + 0.5 * k, -286.2 - 1.2 * k);
-      this.cam.look.set(p.x, RING.y + 0.85, p.z - 0.6);
-      if (p.z <= stop + 0.05 || t >= 8) {
-        if (p.z > stop + 0.4) h.place(RING.x, stop, OUT, RING.y);
+      this.cam.fov = 48;
+      const k = smooth(t / 4.4);
+      const [e, f] = [gateAt(g, -11 - 5 * k, -6.4 + 1.2 * k), gateAt(g, -Math.max(0, d) - 0.8)];
+      this.cam.p.set(e.x, RING.y + 1.4 + 0.9 * k, e.z);
+      this.cam.look.set(f.x, RING.y + 1, f.z);
+      if (d >= stop - 0.05 || t >= 8) {
+        if (d < stop - 0.4) {
+          const q = gateAt(g, -stop);
+          h.place(q.x, q.z, gateYaw(g) + Math.PI, RING.y);
+        }
         v.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
         this.finish();
       }

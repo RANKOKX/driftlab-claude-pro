@@ -294,4 +294,112 @@ export const LEDS: [LedStyle, string][] = [['origine', 'D’origine'], ['contour
 export type GrilleStyle = 'origine' | 'nid' | 'barres' | 'lames' | 'maille' | 'plein';
 export const GRILLES: [GrilleStyle, string][] = [['origine', 'D’origine'], ['nid', 'Nid d’abeille'], ['barres', 'Barres horizontales'], ['lames', 'Lames verticales'], ['maille', 'Maille fine'], ['plein', 'Pleine']];
 
+// ================================================================ préparation
+export interface TuneInfo extends Part {
+  stage: number;
+  /** Ce qui change sur un moteur atmosphérique, sans turbo ni compresseur. */
+  free?: string;
+}
+export const TUNES: TuneInfo[] = [
+  { id: 't0', stage: 0, name: 'De série', text: 'Réglages d’usine : souple et fiable.' },
+  { id: 't1', stage: 1, name: 'Reprogrammé', text: 'Nouvelle cartographie : plus de pression de turbo, avance recalée. Rien d’autre ne change.', free: 'Nouvelle cartographie, avance recalée, taux de compression et rupteur un peu plus hauts.' },
+  { id: 't2', stage: 2, name: 'Sport', text: 'Admission et arbres à cames élargis, gros échangeur, bielles allégées, essence à haut indice.', free: 'Admission et arbres à cames élargis, bielles allégées, essence à haut indice : il respire et monte plus haut.' },
+  { id: 't3', stage: 3, name: 'Compétition', text: 'Pistons forgés, grandes roues de turbo, essence de course. Il se réveille plus tard… et très fort.', free: 'Pistons forgés, forte compression, essence de course : il prend 850 tours de plus et ne vit que tout en haut.' },
+];
+export interface ExhaustPart extends Part {
+  /** Kilos ajoutés ou gagnés, volume à la sortie (1 : de série), claquements au lâcher de pédale (0 à 1). */
+  mass: number;
+  loud: number;
+  pops: number;
+}
+export const EXHAUSTS: ExhaustPart[] = [
+  { id: 'serie', name: 'De série', text: 'Présente sans déranger les voisins.', mass: 0, loud: 1, pops: 0 },
+  { id: 'discret', name: 'Discrète', text: 'Deux silencieux de plus : on n’entend presque que les pneus.', mass: 5, loud: 0.5, pops: 0 },
+  { id: 'sport', name: 'Sport', text: 'Inox, un seul silencieux : la voix se libère, quelques claquements au lever de pied.', mass: -7, loud: 1.45, pops: 0.45 },
+  { id: 'libre', name: 'Libre', text: 'Tubes droits en titane : elle hurle et crache au lever de pied.', mass: -16, loud: 2, pops: 1 },
+];
+export type TipStyle = 'origine' | 'gros' | 'doubles' | 'carres' | 'noirs' | 'caches';
+export const TIPS: [TipStyle, string][] = [['origine', 'D’origine'], ['gros', 'Gros ronds'], ['doubles', 'Doublés'], ['carres', 'Carrés'], ['noirs', 'Noirs'], ['caches', 'Cachés']];
+export interface NitroPart extends Part {
+  kg: number;
+  /** Air équivalent ajouté à chaque remplissage. */
+  shot: number;
+}
+export const NITROS: NitroPart[] = [
+  { id: '', name: 'Aucun', text: 'Rien dans le coffre.', kg: 0, shot: 0 },
+  { id: 'n-3', name: 'Bouteille 3 kg', text: 'Une petite dose : +25 % d’oxygène dans les cylindres tant que tu tiens Maj droite.', kg: 3, shot: 0.25 },
+  { id: 'n-6', name: 'Double bouteille 6 kg', text: 'Grosse dose : +45 % d’oxygène. Les pneus ont intérêt à suivre.', kg: 6, shot: 0.45 },
+];
+export interface WeightPart extends Part {
+  /** Part du poids de la caisse gardée, et ce qui a disparu dans l'habitacle. */
+  keep: number;
+  rear: boolean;
+  bare: boolean;
+}
+export const WEIGHTS: WeightPart[] = [
+  { id: 'complet', name: 'Complet', text: 'Moquette, isolants, banquette : tout le confort.', keep: 1, rear: true, bare: false },
+  { id: 'allege', name: 'Allégé', text: 'Plus de banquette arrière ni d’isolants.', keep: 0.93, rear: false, bare: false },
+  { id: 'course', name: 'Course', text: 'Tôle nue, un seul siège, vitres en polycarbonate.', keep: 0.85, rear: false, bare: true },
+];
+
+// ================================================================ style extérieur et lumières
+export type KitId = 'aucun' | 'lame' | 'sport' | 'large';
+export interface KitPart extends Part {
+  id: KitId;
+  lift: number;
+  drag: number;
+  mass: number;
+}
+export const KITS: KitPart[] = [
+  { id: 'aucun', name: 'Aucun', text: 'La ligne telle qu’elle a été dessinée.', lift: 0, drag: 0, mass: 0 },
+  { id: 'lame', name: 'Lame avant', text: 'Une lame au ras du sol sous le bouclier : un peu d’appui devant.', lift: 0.09, drag: 0.004, mass: 2 },
+  { id: 'sport', name: 'Sport', text: 'Lame, bas de caisse et diffuseur arrière à ailettes.', lift: 0.22, drag: 0.008, mass: 7 },
+  { id: 'large', name: 'Large', text: 'Le kit sport, plus des élargisseurs d’ailes rivetés autour des quatre roues.', lift: 0.24, drag: 0.03, mass: 13 },
+];
+export const KIT_COLORS: [string, string][] = [['noir', 'Noir satiné'], ['carbone', 'Carbone'], ['caisse', 'Comme la caisse'], ['#c01822', 'Rouge'], ['#e8b400', 'Jaune'], ['#1f5fbf', 'Bleu'], ['#d8dade', 'Argent']];
+export const PANEL_COLORS: [string, string][] = [['', 'Comme la caisse'], ['carbone', 'Carbone'], ['#101114', 'Noir mat'], ['#f4f5f6', 'Blanc'], ['#c3c7cc', 'Argent'], ['#c8102e', 'Rouge'], ['#f7b500', 'Jaune']];
+export type TopId = '' | 'barres' | 'coffre' | 'galerie' | 'rampe' | 'surf';
+export interface TopPart extends Part {
+  id: TopId;
+  drag: number;
+  mass: number;
+}
+export const TOPS: TopPart[] = [
+  { id: '', name: 'Rien', text: 'Le toit reste nu.', drag: 0, mass: 0 },
+  { id: 'barres', name: 'Barres de toit', text: 'Prêtes pour le prochain départ.', drag: 0.02, mass: 5 },
+  { id: 'coffre', name: 'Coffre de toit', text: 'Quatre cents litres de plus, et un peu de vent en plus.', drag: 0.07, mass: 24 },
+  { id: 'galerie', name: 'Galerie et roue de secours', text: 'Panier tubulaire, jerrican et roue de secours : l’aventure commence.', drag: 0.14, mass: 46 },
+  { id: 'rampe', name: 'Rampe de LED', text: 'Une barre de lumière au-dessus du pare-brise, allumée avec les phares.', drag: 0.03, mass: 6 },
+  { id: 'surf', name: 'Planches de surf', text: 'Deux planches sanglées sur les barres. La plage est à dix minutes.', drag: 0.05, mass: 17 },
+];
+export const BEAMS: [string, string][] = [['#ffe9c6', 'D’origine'], ['#ffffff', 'Blanc froid'], ['#ffd21f', 'Jaune'], ['#9fc4ff', 'Bleu glacé'], ['#c79bff', 'Violet'], ['#8dff9a', 'Vert'], ['#ff8a7a', 'Rouge']];
+export type GlowId = 'aucune' | 'habitacle' | 'dessous' | 'tout';
+export const GLOWS: { id: GlowId; name: string; text: string }[] = [
+  { id: 'aucune', name: 'Aucune LED', text: 'Seulement les lampes d’origine.' },
+  { id: 'habitacle', name: 'Habitacle', text: 'Un filet de lumière court le long de la planche de bord et des portières.' },
+  { id: 'dessous', name: 'Sous la caisse', text: 'Des tubes éclairent la route sous la voiture.' },
+  { id: 'tout', name: 'Partout', text: 'Dedans et dessous.' },
+];
+/** `mode` : la couleur suit le mode de conduite choisi sur l'écran de la voiture. */
+export const GLOW_COLORS: [string, string][] = [['mode', 'Selon le mode de conduite'], ['#ff2a1c', 'Rouge'], ['#ffb020', 'Ambre'], ['#2cff7a', 'Vert'], ['#1ff0ff', 'Cyan'], ['#2a7bff', 'Bleu'], ['#a03cff', 'Violet'], ['#ff3f9f', 'Rose'], ['#ffffff', 'Blanc']];
+export type GlowFx = 'fixe' | 'respire' | 'arc' | 'vitesse';
+export const GLOW_FX: [GlowFx, string][] = [['fixe', 'Fixe'], ['respire', 'Respiration'], ['arc', 'Arc-en-ciel'], ['vitesse', 'Suit le moteur']];
+
+// ================================================================ habitacle, klaxon, pneus décorés
+export type WheelStyle = 'rond' | 'meplat' | 'course' | 'bois';
+export const WHEELS: [WheelStyle, string][] = [['rond', 'Rond'], ['meplat', 'Méplat'], ['course', 'Course'], ['bois', 'Bois ancien']];
+export type SeatStyle = 'serie' | 'baquet';
+export const SEATS: [SeatStyle, string][] = [['serie', 'De série'], ['baquet', 'Baquets et harnais']];
+export type HornId = 'double' | 'grave' | 'aigu' | 'camion' | 'melodie';
+/** Avertisseurs : notes (Hz) jouées ensemble, ou l'une après l'autre pour la mélodie. */
+export const HORNS: { id: HornId; name: string; text: string; notes: number[]; step?: number }[] = [
+  { id: 'double', name: 'Deux tons', text: 'Celui de tout le monde.', notes: [415, 522] },
+  { id: 'grave', name: 'Grand tourisme', text: 'Trois trompes graves et chaleureuses.', notes: [277, 349, 415] },
+  { id: 'aigu', name: 'Petite citadine', text: 'Un « tut » un peu vexé.', notes: [622] },
+  { id: 'camion', name: 'Camion', text: 'Trompes à air : on t’entend du village.', notes: [139, 175, 208] },
+  { id: 'melodie', name: 'Cinq notes', text: 'Une petite fanfare, tant que tu tiens la touche.', notes: [523, 523, 659, 784, 1047], step: 0.13 },
+];
+export const LETTERS: [string, string][] = [['', 'Aucun'], ['#f2f2ee', 'Blanc'], ['#ffd21f', 'Jaune'], ['#ff3a2a', 'Rouge'], ['#3f8cff', 'Bleu'], ['#ff8a1f', 'Orange']];
+export const SMOKES: [string, string][] = [['', 'Naturelle'], ['#ff4a3a', 'Rouge'], ['#ff9a2a', 'Orange'], ['#ffe04a', 'Jaune'], ['#5aff7a', 'Verte'], ['#4aa8ff', 'Bleue'], ['#b06aff', 'Violette'], ['#ff7ac0', 'Rose'], ['#1c1d20', 'Noire']];
+
 export const byId = <T extends { id: string }>(list: readonly T[], id: string): T => list.find((p) => p.id === id) ?? list[0];

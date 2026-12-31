@@ -23,6 +23,8 @@ export interface AutoInput {
   paddles?: boolean;
   /** Moteur coupé exprès (hybride) : on garde le rapport, embrayage ouvert. */
   coasting?: boolean;
+  /** Caractère demandé : −1 économe (rapports longs), 0 normal, 1 sportif (il garde le moteur en régime). */
+  mood?: number;
 }
 
 export interface AutoOutput {
@@ -96,8 +98,9 @@ export class AutoTransmission {
     else if (this.intent === 'R') wanted = -1;
     else if (s.targetGear <= 0) wanted = 1;
     else if (!single && !s.isShifting && this.sinceShift > (smooth ? 0.45 : 0.7)) {
-      const upRpm = (3200 + 3400 * throttle) * k;
-      const downRpm = Math.max((1700 + 1100 * throttle) * k, idle + 320 + 260 * throttle);
+      const mood = s.mood ?? 0;
+      const upRpm = (mood > 0 ? 4400 + 2600 * throttle : mood < 0 ? 2500 + 3900 * throttle : 3200 + 3400 * throttle) * k;
+      const downRpm = Math.max((mood > 0 ? 2350 + 1200 * throttle : mood < 0 ? 1450 + 1000 * throttle : 1700 + 1100 * throttle) * k, idle + 320 + 260 * throttle);
       const g = s.targetGear;
       // embrayage ouvert ou convertisseur qui glisse : c'est le régime de la boîte qui compte
       const rpm = smooth && s.syncRpm !== undefined ? Math.max(s.syncRpm, s.rpm > upRpm * 1.12 ? s.rpm : 0) : s.rpm;

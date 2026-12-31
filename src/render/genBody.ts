@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { mendNormals } from './geo';
 import { BODIES, bodyOf } from '../bodies/catalog';
 import { BodyMesh, type Design, type PartId } from '../bodies/build';
+import { kit, rollCage, topGear, type ExtraMat } from '../bodies/extras';
 import { buildInterior } from '../bodies/interior';
 import { ShapePlan } from '../bodies/plan';
 import type { CarConfig } from '../garage/config';
-import { RIM_COLORS, type Finish } from '../garage/parts';
+import { RIM_COLORS, WEIGHTS, byId, type Finish } from '../garage/parts';
 import type { PanelId } from '../sim/body';
 import type { Vehicle } from '../sim/vehicle';
 import type { LampMaterials } from './bodyPanels';
@@ -195,6 +196,22 @@ export interface Coats {
   accent: THREE.MeshStandardMaterial;
   plate: THREE.MeshStandardMaterial;
   glass: THREE.MeshPhysicalMaterial;
+  /** Capot, coques de rétroviseur et kit : leur propre teinte, ou celle de la caisse. */
+  hood: THREE.MeshPhysicalMaterial;
+  shell: THREE.MeshPhysicalMaterial;
+  kit: THREE.MeshPhysicalMaterial;
+  stitch: THREE.MeshStandardMaterial;
+  belt: THREE.MeshStandardMaterial;
+  cage: THREE.MeshStandardMaterial;
+  lensR: THREE.MeshPhysicalMaterial;
+}
+
+/** Teinte d'un panneau à part : '' suit la caisse, `carbone`, ou une couleur. */
+function dressPanel(p: THREE.MeshPhysicalMaterial, choice: string, c: CarConfig, m: Materials): void {
+  if (choice === '' || choice === 'caisse') dress(p, c.paint, c.finish, m);
+  else if (choice === 'carbone') dress(p, '#17181c', 'carbone', m);
+  else if (choice === 'noir') dress(p, '#101114', 'satin', m);
+  else dress(p, choice, choice === '#101114' ? 'mat' : 'uni', m);
 }
 
 const TINT = [0.16, 0.38, 0.62, 0.86];
@@ -222,7 +239,11 @@ export class GenBody {
   private readonly shieldMat: THREE.MeshPhysicalMaterial;
   private readonly frame: MotifFrame;
 
-  constructor(readonly config: CarConfig, private readonly v: Vehicle, private readonly deform: Deformer | null, m: Materials) {
+  /** Rampe de toit : elle s'allume avec les phares. */
+  bar: THREE.MeshStandardMaterial | null = null;
+
+  /** @param strip matière des filets lumineux de l'habitacle, `null` s'il n'y en a pas. */
+  constructor(readonly config: CarConfig, private readonly v: Vehicle, private readonly deform: Deformer | null, m: Materials, strip: THREE.Material | null = null) {
     const plan = v.plan as ShapePlan;
     const design = designOf(config);
     const body = (this.body = new BodyMesh(design));
@@ -260,7 +281,16 @@ export class GenBody {
     const plate = std({ map: plateTexture(config.plate), roughness: 0.45 }, 'Plaque');
     glass.userData.tint = TINT[config.tint];
     this.plateOf = config.plate;
-    this.coats = { paint, roof, leather, accent, plate, glass };
+    const hood = phys({ vertexColors: true }, 'Capot-paint');
+    dressPanel(hood, config.hood, config, m);
+    dressMotif(hood, config.hood ? { ...config, motif: '', number: '' } : config, this.frame);
+    const shell = phys({ vertexColors: true }, 'Coque-paint');
+    dressPanel(shell, config.mirrors, config, m);
+    const kitM = phys({}, 'Kit-paint');
+    dressPanel(kitM, config.kitColor, config, m);
+    const stitch = std({ color: config.stitch || '#6b6e75', roughness: 0.7 }, 'couture');
+    const belt = std({ color: config.stitch || '#c01822', roughness: 0.75, side: THREE.DoubleSide }, 'sangle');
+    const cage = std({ color: config.cage || '#c01822', roughness: 0.32, metalness: 0.1 }, 'arceau');
     const lampM = <T extends THREE.Material>(make: () => T): T[] => [make(), make()];
     const led = lampM(() => std({ color: 0xffffff, emissive: 0xf2f6ff, emissiveIntensity: 1.4, roughness: 0.3 }, 'LED'));
     const proj = lampM(() => std({ color: 0xdfe8f0, roughness: 0.05, metalness: 0.35, emissive: 0xfff0d8, emissiveIntensity: 0 }, 'Projector'));
@@ -270,7 +300,9 @@ export class GenBody {
     this.lamps.cligno = amber;
     const ledR = std({ color: 0xc01810, emissive: 0xff1a10, emissiveIntensity: 0.4, roughness: 0.3 }, 'LED_Red');
     const lensR = phys({ color: 0x8a0508, roughness: 0.05, transparent: true, opacity: 0.62, clearcoat: 1, emissive: 0xff1a10, emissiveIntensity: 0.1 }, 'Lens_Red');
+    if (config.smoked) (lensR.color.set(0x160203), (lensR.opacity = 0.8));
     this.brakeLamps.push(ledR);
+    this.coats = { paint, roof, leather, accent, plate, glass, hood, shell, kit: kitM, stitch, belt, cage, lensR };
     const plain: Record<string, THREE.Material> = {
       black: std({ color: 0x08090b, roughness: 0.2, side: THREE.DoubleSide }, 'noir'),
       trim: std({ color: 0x16171a, roughness: 0.78, side: THREE.DoubleSide }, 'plastique'),
@@ -289,8 +321,9 @@ export class GenBody {
       paint,
       roof,
       glass,
+      shell,
     };
-    const back = std({ color: 0x17181c, roughness: 0.85, side: THREE.BackSide }, 'envers');
+    const back = std({ color: 0x25262b, roughness: 0.85, side: THREE.BackSide }, 'envers');
 
     // ------------------------------------------------------------ pièces
     const target = (part: PartId, side: number): PanelId | Bumper | null => {
@@ -313,9 +346,9 @@ export class GenBody {
     };
     for (const p of body.pieces) {
       const i = p.side < 0 ? 0 : 1;
-      const mat = p.mat === 'led' ? led[i] : p.mat === 'projector' ? proj[i] : p.mat === 'amber' ? amber[i] : (plain[p.mat] ?? plain.black);
+      const mat = p.part === 'capot' && p.mat === 'paint' ? hood : p.mat === 'led' ? led[i] : p.mat === 'projector' ? proj[i] : p.mat === 'amber' ? amber[i] : (plain[p.mat] ?? plain.black);
       const to = target(p.part, p.side);
-      const isPaint = p.mat === 'paint' || p.mat === 'roof';
+      const isPaint = p.mat === 'paint' || p.mat === 'roof' || p.mat === 'shell';
       const q = put(p.geo, mat, to, true, isPaint ? 1 : p.mat === 'glass' ? 0 : 0.55, { hood: p.part === 'capot', scratch: isPaint });
       if (p.mat === 'glass' && (p.part === 'porte' || p.part === 'porteAR')) this.windows[to as PanelId] = q;
       if (p.mat === 'lens') this.lens[i] = q;
@@ -337,18 +370,35 @@ export class GenBody {
       put(g, plate, q.rear ? 'bouclierAR' : 'bouclierAV', true, 0.2).castShadow = false;
     }
 
+    // ------------------------------------------------------------ accessoires : kit, toit
+    const gear: Partial<Record<ExtraMat, THREE.Material>> = {
+      kit: kitM, arceau: cage, rivet: std({ color: 0xb9bec4, roughness: 0.3, metalness: 0.9 }, 'chrome'), noir: std({ color: 0x0d0e10, roughness: 0.45, metalness: 0.2, side: THREE.DoubleSide }, 'nid'),
+      alu: std({ color: 0xc3c8ce, roughness: 0.28, metalness: 0.9 }, 'chrome'), gomme: std({ color: 0x141517, roughness: 0.92 }, 'nid'), planche: std({ color: 0xf2ead8, roughness: 0.25 }, 'nid'),
+      bande: std({ color: 0xe8501e, roughness: 0.4 }, 'nid'), bidon: std({ color: 0x2f7f86, roughness: 0.4 }, 'nid'), phare: std({ color: 0xf4f7fa, roughness: 0.1, emissive: 0xfff3dc, emissiveIntensity: 0.05 }, 'LED'),
+    };
+    if (config.top === 'rampe') this.bar = gear.phare as THREE.MeshStandardMaterial;
+    for (const p of [...kit(design, body.surface, config.kit), ...topGear(body.surface, config.top)]) {
+      if (p.mat === 'kit') p.geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(p.geo.getAttribute('position').count * 2).map((_, i) => 5 * (i % 2 ? p.geo.getAttribute('position').getX(i >> 1) : p.geo.getAttribute('position').getZ(i >> 1) + p.geo.getAttribute('position').getY(i >> 1))), 2));
+      put(p.geo, gear[p.mat]!, target(p.part, 0), true, p.part === 'caisse' && config.top && p.mat !== 'kit' ? 0.2 : 0.7);
+    }
+
     // ------------------------------------------------------------ habitacle
     const cab = plan.cab;
     const eye: [number, number, number] = [cab.eye[0] - ox, cab.eye[1] - oy, cab.eye[2]];
     const s = body.surface.s;
     const floor = Math.max(s.gc + 0.045, -0.3 + cab.dy - oy);
+    const trim = byId(WEIGHTS, config.weight);
+    const naked = std({ color: new THREE.Color(config.paint).multiplyScalar(0.55), roughness: 0.5, metalness: 0.15, side: THREE.DoubleSide }, 'tôle nue');
     const trims: Record<string, THREE.Material> = {
+      couture: stitch, sangle: belt, coque: Object.assign(m.carbon.clone(), { side: THREE.DoubleSide }), ...(strip ? { filet: strip } : {}),
       cuir: leather, accent, moquette: Object.assign(m.fabric.clone(), { color: new THREE.Color(0x24262b), side: THREE.DoubleSide }), plafond: std({ color: 0x8f9298, roughness: 0.95, side: THREE.FrontSide }, 'plafond'),
       plastique: std({ color: 0x1a1b1f, roughness: 0.7, side: THREE.DoubleSide }, 'garniture'), bac: std({ color: 0x141518, roughness: 0.95, side: THREE.DoubleSide }, 'bac'),
     };
     const lay = v.spec.layout;
     const tunnel = lay?.kind === 'long' || (!!v.spec.drive && v.spec.drive.front < 1) || (!!lay?.hv && !lay.hv.floor);
-    for (const p of buildInterior({ design, surface: body.surface, eye, dash: { x: 0.7 + cab.dx - ox, top: 0.41 + cab.dy - oy, half: 0.7 * cab.k }, floor, tunnel })) {
+    if (trim.bare) trims.moquette = trims.plafond = naked;
+    if (config.cage) for (const p of rollCage(design, body.surface, eye, floor)) put(p.geo, cage, null, false, 0.5);
+    for (const p of buildInterior({ design, surface: body.surface, eye, led: !!strip, bucket: config.seats === 'baquet', rear: trim.rear, bare: trim.bare, dash: { x: 0.7 + cab.dx - ox, top: 0.41 + cab.dy - oy, half: 0.7 * cab.k }, floor, tunnel })) {
       const to = target(p.part, p.side);
       const q = put(p.geo, trims[p.mat], to, p.mat === 'bac', 0.4, { gain: p.part === 'caisse' ? 1 : 1.3 });
       q.castShadow = p.mat !== 'plafond';
@@ -362,6 +412,15 @@ export class GenBody {
     dress(q.roof, c.roof || c.paint, c.roof && c.finish === 'camouflage' ? 'uni' : c.finish, m);
     dressMotif(q.paint, c, this.frame);
     dressMotif(q.roof, c, this.frame, true);
+    dressPanel(q.hood, c.hood, c, m);
+    dressMotif(q.hood, c.hood ? { ...c, motif: '', number: '' } : c, this.frame);
+    dressPanel(q.shell, c.mirrors, c, m);
+    dressPanel(q.kit, c.kitColor, c, m);
+    q.stitch.color.set(c.stitch || '#6b6e75');
+    q.belt.color.set(c.stitch || '#c01822');
+    q.cage.color.set(c.cage || '#c01822');
+    q.lensR.color.set(c.smoked ? 0x160203 : 0x8a0508);
+    q.lensR.opacity = c.smoked ? 0.8 : 0.62;
     q.leather.color.set(c.leather);
     q.accent.color.set(c.accent);
     q.glass.userData.tint = TINT[c.tint];
@@ -372,7 +431,7 @@ export class GenBody {
       q.plate.map?.dispose();
       q.plate.map = plateTexture(c.plate);
     }
-    for (const x of [q.paint, q.roof]) x.needsUpdate = true;
+    for (const x of [q.paint, q.roof, q.hood, q.shell, q.kit]) x.needsUpdate = true;
   }
   private plateOf = '';
 

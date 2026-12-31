@@ -90,6 +90,8 @@ export class Corner {
   readonly springRate: number; // N/m au niveau du ressort
   readonly cBump: number;
   readonly cReb: number;
+  /** Fermeté des amortisseurs pilotés (1 : normale). */
+  firm = 1;
   readonly preload: number;
   readonly L0: number;
 
@@ -188,7 +190,7 @@ export class Corner {
     const ax = this.axle;
     const mr = pose.motionRatio;
     const fs = this.preload + this.springRate * (this.L0 - pose.springLen);
-    const fd = damperForce(mr * zdot, this.cBump, this.cReb);
+    const fd = damperForce(mr * zdot, this.cBump * this.firm, this.cReb * this.firm);
     let f = (fs + fd) * mr;
     const z = this.z;
     if (z > ax.bumpTravel) {

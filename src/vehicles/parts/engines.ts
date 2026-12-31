@@ -1,6 +1,7 @@
 import type { EngineSpec } from '../types';
 import { buildEngine, doubleVee, inline, vee, veeAlt } from './engineKit';
 import type { EngineRecipe } from './engineKit';
+import { tuneEngine } from './tune';
 
 export type Fuel = 'essence' | 'diesel';
 
@@ -86,8 +87,14 @@ export const ENGINES: EnginePart[] = [
 ];
 
 const cache = new Map<string, EngineSpec>();
-/** Fiche physique complète d'un moteur du catalogue. */
-export function engineSpec(id: string, original: EngineSpec): EngineSpec {
+/** Fiche physique complète d'un moteur du catalogue, préparé ou non (`tune` : 0 de série … 3 compétition). */
+export function engineSpec(id: string, original: EngineSpec, tune = 0): EngineSpec {
+  if (tune) {
+    const key = `${id}+${tune}`;
+    let t = cache.get(key);
+    if (!t) cache.set(key, (t = tuneEngine(engineSpec(id, original), id, tune)));
+    return t;
+  }
   const part = ENGINES.find((e) => e.id === id);
   if (!part?.recipe) return original;
   let s = cache.get(id);

@@ -389,5 +389,11 @@ export interface CarSpec {
   plan?: BodyPlan;
   /** Enveloppe de collision du châssis dans le repère CG (m). */
   hull: { front: number; rear: number; halfWidth: number };
+  /** Pression ajoutée aux quatre pneus (bar, à froid). */
+  tirePressure?: number;
+  /** Protoxyde d'azote : contenu des bouteilles et part d'air équivalente ajoutée à chaque cylindrée. */
+  nitro?: { kg: number; shot: number };
+  /** Amortisseurs pilotés : leur fermeté suit le mode de conduite. */
+  activeDampers?: boolean;
   aero: { cdA: number; clA: number; rho: number };
 }

@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { Sound } from './audio/sound';
 import { City } from './city/city';
 import { Sea } from './city/sea';
+import { LAKE, lakeAt } from './city/country';
 import { seaHeight } from './city/waves';
 import type { Place } from './city/layout';
-import { groundHeight, SEA_Y } from './city/layout';
+import { worldGround } from './city/ground';
+import { SEA_Y } from './city/layout';
 import { CityMap } from './city/map';
 import { Controls } from './input/controls';
 import { Force, type Feel } from './input/force';
@@ -31,10 +33,11 @@ import { SkidMarks } from './render/skidMarks';
 import { ARROWS, SYSTEMS, type System } from './render/focus';
 import { LivePip } from './render/livePip';
 import { clamp } from './sim/math';
-import { MODES, type HybridMode } from './sim/powerManager';
+import type { HybridMode } from './sim/powerManager';
 import { PHYSICS_DT, PhysicsWorld } from './sim/world';
-import type { DriveInputs } from './sim/vehicle';
-import { ORIGINAL, type CarConfig } from './garage/config';
+import { DRIVE_MODES, type AllDrive, type DriveInputs, type DriveMode } from './sim/vehicle';
+import { EXHAUSTS, byId } from './garage/parts';
+import { ORIGINAL, legal, type CarConfig } from './garage/config';
 import { GarageRoom, ROOM } from './garage/room';
 import { GARAGE_PLACE, GarageSite } from './garage/site';
 import { GarageVisit, HOME } from './garage/visit';
@@ -51,6 +54,8 @@ import { icon } from './ui/icons';
 import { Launch } from './ui/launch';
 import { MapPanel } from './ui/mapPanel';
 import { PlayHud } from './ui/play';
+import { MODES as DRIVES, type ScreenPage } from './ui/carScreen';
+import { ScreenPanel } from './ui/screenPanel';
 import { SeeBar } from './ui/seeBar';
 import { SettingsMenu, loadSettings, type Settings } from './ui/settings';
 import { RATES, TechUi, viewsOf } from './ui/techUi';
@@ -76,6 +81,13 @@ async function boot(): Promise<void> {
     void cloud.init();
     window.setInterval(() => cloud.tick(), 60_000);
     document.addEventListener('visibilitychange', () => document.hidden && cloud.tick());
+    // la carte graphique a lâché la page (mémoire pleine, longue veille) : on repart d'une page neuve, la voiture et la place sont gardées
+    canvas.addEventListener('webglcontextlost', () => {
+      const n = Number(sessionStorage.getItem('driftlab-relance') ?? 0);
+      if (n >= 3) return;
+      sessionStorage.setItem('driftlab-relance', String(n + 1));
+      setTimeout(() => location.reload(), 1500);
+    });
     const controls = new Controls();
     const force = new Force(controls.wheel);
     const wheelPage = new WheelSetup(controls.wheel, force, () => canvas.focus());
@@ -125,7 +137,7 @@ async function boot(): Promise<void> {
 
     const rig = new CameraRig(gs.camera, canvas, controls);
     // la caméra reste au-dessus du sol, et de l'eau
-    rig.floor = (x, z) => (x < -575 ? Math.max(groundHeight(x, z), seaHeight(x, z, sea.t.value, sea.state.value) + 0.35) : groundHeight(x, z));
+    rig.floor = (x, z) => (x < -575 ? Math.max(worldGround(x, z), seaHeight(x, z, sea.t.value, sea.state.value) + 0.35) : worldGround(x, z));
     rig.room = (from, dir, max) => physics.clearance(from, dir, max);
     const pip = new LivePip(pipe, gs.renderer, gs.scene, view);
     let drowned = false;
@@ -253,10 +265,25 @@ async function boot(): Promise<void> {
       visit.enter();
     };
     const ui3d = new TechUi({ menu: () => menu.toggle(), setTech, cycleRate, ignition: () => controls.tap('i'), zoom: (s) => rig.technical(s), night, isNight: () => gs.night, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle(), garage: () => toGarage() }, canvas);
-    const bar = new DriveBar(() => vehicle, { night, isNight: () => gs.night, weather: nextWeather, weatherName: () => skies.weather.name, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle(), garage: () => toGarage(), camera: () => nextCamera(), mode: () => nextMode(), modeName: () => modeName() }, canvas);
+    const bar = new DriveBar(() => vehicle, { night, isNight: () => gs.night, weather: nextWeather, weatherName: () => skies.weather.name, crash, repair, audit: () => audit.toggle(), map: () => maps.toggle(), garage: () => toGarage(), camera: () => nextCamera(), mode: () => nextMode(), modeName: () => modeName(), drive: () => nextDrive(), driveName: () => DRIVES[driveMode].name, screen: () => screen.toggle(), screenOn: () => screen.open }, canvas);
     const audit = new AuditPanel(vehicle.spec, canvas);
     /** Pose la voiture quelque part : tout ce qui traînait de l'endroit précédent disparaît. */
+    /**
+     * Frein de maintien, comme sur les voitures récentes : posée sur une pente, la voiture y reste, et il se desserre dès que l'on accélère. Dans les
+     * versions de jeu, il se resserre à chaque arrêt ; dans l'atelier, il n'agit qu'à l'arrivée quelque part.
+     */
+    let held = true;
+    const keep = (q: DriveInputs): DriveInputs => {
+      const still = Math.abs(vehicle.speed);
+      if (held) {
+        const live = vehicle.thermal && !vehicle.power ? vehicle.engine.running : vehicle.engine.ignition;
+        const go = Math.max(q.throttle, vehicle.assisted && vehicle.auto.intent === 'R' ? q.brake : 0) > 0.04;
+        if (q.push || still > 1.5 || (go && (live || PLAY.lab)) || (PLAY.lab && (q.clutch > 0.1 || q.handbrake > 0.1))) held = false;
+      } else if (!PLAY.lab && vehicle.assisted && still < 0.15 && q.throttle < 0.04 && q.brake < 0.04) held = true;
+      return held ? { ...q, handbrake: 1 } : q;
+    };
     const travel = (p: Place, clean = true): void => {
+      held = true;
       home = p;
       city.life.makeRoom(p.x, p.z);
       vehicle.reset(p.x, p.z, p.yaw, p.y);
@@ -356,12 +383,14 @@ async function boot(): Promise<void> {
             { id: 'camera', name: 'Caméra', act: () => nextCamera() },
             { id: 'mecanique', name: 'Mécanique', act: () => setTech(tech ? null : 'ensemble'), on: () => tech !== null },
             { id: 'refaire', name: 'Réparer', act: () => travel(home) },
+            { id: 'ecran', name: 'Écran', act: () => screen.toggle(), on: () => screen.open },
+            { id: 'nitro', name: 'Nitro', act: () => undefined, show: () => vehicle.nitroKg > 0, on: () => vehicle.nitroOn },
             { id: 'klaxon', name: 'Klaxon', act: () => undefined },
             { id: 'phare', name: 'Phares', act: () => (vehicle.electrical.headlights = !vehicle.electrical.headlights), on: () => vehicle.electrical.headlights, extra: true },
             { id: 'portiere', name: 'Portières', act: () => controls.tap('Minus'), on: () => vehicle.panels.some((p) => p.spec.id.startsWith('porte') && p.isOpen), extra: true },
             { id: 'capot', name: 'Capot', act: () => vehicle.panels.find((p) => p.spec.id === 'capot')?.toggle(), on: () => !!vehicle.panels.find((p) => p.spec.id === 'capot')?.isOpen, extra: true },
             { id: 'boite', name: 'Boîte manuelle', act: () => (vehicle.assisted = !vehicle.assisted), on: () => !vehicle.assisted, extra: true },
-            { id: 'energie', name: 'Mode hybride', act: () => (nextMode(), hud.notify(`Hybride : mode ${modeName() ?? 'auto'}`, 1800)), show: () => modeName() !== null, extra: true },
+            { id: 'essai', name: 'Mode', act: () => (nextDrive(), hud.notify(`Mode ${DRIVES[driveMode].name}`, 1600)), extra: true },
             { id: 'demarrer', name: 'Moteur', act: () => controls.tap('i'), on: () => vehicle.engine.ignition, extra: true },
           ],
           (d) => controls.tap(d > 0 ? 'e' : 'f'),
@@ -377,15 +406,56 @@ async function boot(): Promise<void> {
     /** Branche la voiture du moment sur tout ce qui l'entoure : lumières, ombres, reflets, caméras, étiquettes, sons. */
     const mount = (): void => {
       ({ vehicle, view, windshield } = ride);
-      if (vehicle.power) vehicle.power.mode = energyMode;
-      gs.scene.add(view.root, view.looseWheels);
+      setModes();
+      gs.scene.add(view.root, view.looseWheels, view.glow.floor);
+      gs.tintBeams(ride.config.beam);
+      driveFx.smokeTint = ride.config.smoke;
+      driveFx.pops = byId(EXHAUSTS, ride.config.exhaust).pops;
+      driveFx.onPop = (a) => sound.bang(0.3 + 0.5 * a);
+      sound.dress(ride.config);
       gs.attachBeams(view.root, vehicle.plan.lamps.head, vehicle.spec.cgHeight);
       surround.collect(view.root);
       city.shadow.patch(view.root, 1);
       keepScreenColors(view.root);
-      vehicle.sea = (x, z) => (x < -575 ? seaHeight(x, z, sea.t.value, sea.state.value) : -99);
+      vehicle.sea = (x, z) => (x < -575 ? seaHeight(x, z, sea.t.value, sea.state.value) : z < -2400 && lakeAt(x, z) < 1.02 ? LAKE.y : -99);
       vehicle.onSnap = (p) => city.life.snap(p, vehicle);
-      view.cockpit.drawMap = (c, w, h, v) => map.draw(c, w, h, v.ch.pos.x, v.ch.pos.z, Math.atan2(-v.ch.fwd.z, v.ch.fwd.x), 420);
+      const car = vehicle;
+      const parts = (re: RegExp): typeof car.panels => car.panels.filter((p) => re.test(p.spec.id));
+      const flip = (list: typeof car.panels): void => {
+        const open = list.some((p) => p.isOpen);
+        for (const p of list) if (p.isOpen === open) p.toggle();
+      };
+      Object.assign(view.cockpit.tablet, { page: page });
+      view.cockpit.tablet.link = {
+        drawMap: (c, w, h, v, zoom) => map.draw(c, w, h, v.ch.pos.x, v.ch.pos.z, Math.atan2(-v.ch.fwd.z, v.ch.fwd.x), zoom),
+        drive: () => driveMode,
+        setDrive: (m) => ((driveMode = m), setModes()),
+        hybrid: () => energyMode,
+        setHybrid: (m) => ((energyMode = m), setModes()),
+        all: () => allDrive,
+        setAll: (m) => ((allDrive = m), setModes()),
+        glow: () => ({ on: ride.config.glow !== 'aucune', color: (view.glow.config ?? ride.config).glowColor, fx: (view.glow.config ?? ride.config).glowFx }),
+        setGlow: (p) => {
+          // la couleur choisie sur l'écran reste dans la fiche de la voiture
+          const c = legal({ ...(view.glow.config ?? ride.config), ...(p.color ? { glowColor: p.color } : {}), ...(p.fx ? { glowFx: p.fx as CarConfig['glowFx'] } : {}) });
+          view.glow.config = c;
+          if (store.data.cars.some((q) => q.config.id === c.id)) store.put(c);
+        },
+        act: (id) => {
+          if (id === 'demarrer') controls.tap('i');
+          else if (id === 'phares') car.electrical.headlights = !car.electrical.headlights;
+          else if (id === 'portes') flip(parts(/^porte/));
+          else if (id === 'coffre' || id === 'capot') flip(parts(new RegExp(`^${id}`)));
+          else if (id === 'vitres') car.windowTarget = car.windowTarget ? 0 : 1;
+          else if (id === 'warning') car.harness.hazard = !car.harness.hazard;
+          else maps.toggle();
+        },
+        state: (id) => (id === 'phares' ? car.electrical.headlights : id === 'portes' ? parts(/^porte/).some((p) => p.isOpen) : id === 'vitres' ? car.windowTarget > 0 : id === 'warning' ? car.harness.hazard : parts(new RegExp(`^${id}`)).some((p) => p.isOpen)),
+      };
+      view.cockpit.onDraw = () => {
+        page = view.cockpit.tablet.page;
+        screen.copy();
+      };
       pip.attach(view);
       ui3d.attach(vehicle, view.mech);
       driveFx.tips = view.mech.tips;
@@ -394,13 +464,37 @@ async function boot(): Promise<void> {
       const c = ride.model?.manifest.credit;
       hud.setCredit(c ? `« ${c.title ?? 'Modèle 3D'} » par ${c.author ?? '?'} (${(c.source ?? '').replace(/^https?:\/\//, '')}), ${c.license ?? ''}, modifié` : '');
     };
-    /** Hybride : ce que le conducteur a choisi, gardé d'une voiture à l'autre. */
+    /** Choix du conducteur sur l'écran de bord, gardés d'une voiture à l'autre : caractère, énergie d'une hybride, roues motrices, page affichée. */
+    let driveMode: DriveMode = 'confort';
     let energyMode: HybridMode = 'auto';
-    const nextMode = (): void => {
-      energyMode = MODES[(MODES.indexOf(energyMode) + 1) % MODES.length];
-      if (vehicle.power) vehicle.power.mode = energyMode;
+    let allDrive: AllDrive = 'auto';
+    let page: ScreenPage = 'conduite';
+    const setModes = (): void => {
+      vehicle.driveMode = driveMode;
+      vehicle.allDrive = allDrive;
+      // en sport, une hybride garde ses deux moteurs éveillés
+      if (vehicle.power) vehicle.power.mode = energyMode === 'auto' && driveMode === 'sport' ? 'sport' : energyMode;
     };
-    const modeName = (): string | null => (vehicle.power && vehicle.thermal ? { auto: 'auto', electrique: 'électrique', sport: 'sport', recharge: 'recharge' }[energyMode] : null);
+    const nextMode = (): void => {
+      const list: HybridMode[] = ['auto', 'electrique', 'recharge'];
+      energyMode = list[(list.indexOf(energyMode) + 1) % list.length];
+      setModes();
+      view.cockpit.tablet.dirty = true;
+    };
+    const nextDrive = (): void => {
+      driveMode = DRIVE_MODES[(DRIVE_MODES.indexOf(driveMode) + 1) % DRIVE_MODES.length];
+      setModes();
+      view.cockpit.tablet.dirty = true;
+    };
+    const modeName = (): string | null => (vehicle.power && vehicle.thermal ? { auto: 'les deux', electrique: 'électrique', sport: 'les deux', recharge: 'recharge' }[energyMode] : null);
+    const screen = new ScreenPanel(canvas, gs.camera, () => ({ screen: view.cockpit.tablet, panel: view.cockpit.panel, source: view.cockpit.screen.c.canvas, near: rig.mode === 1 && !visit.active && !menu.open }));
+    /** Nouvelle couleur, sans reconstruire : tout ce qui se voit, et ce qui s'entend. */
+    const repaint = (c: CarConfig): void => {
+      view.recolor(c);
+      gs.tintBeams(c.beam);
+      driveFx.smokeTint = c.smoke;
+      sound.dress(c);
+    };
     /** Remplace la voiture, au même endroit. */
     const swap = async (config: CarConfig): Promise<void> => {
       const p = vehicle.ch.pos.clone();
@@ -474,6 +568,10 @@ async function boot(): Promise<void> {
         roue: { target: [cf.x, wheelY + 0.05, 0.6], az: 66, el: 5, dist: 3.1 },
         style: { target: [cf.x * 0.8, wheelY + 0.25, 0], az: 24, el: 8, dist: 1.0 * k + 0.5 },
         essai: { target: [(cf.x + cr.x) / 2, -0.1, 0], az: 90, el: 5, dist: 1.6 * k + 0.4 },
+        prepa: { target: [cf.x * 0.6, 0.05, 0], az: 44, el: 16, dist: 1.15 * k + 0.5 },
+        echappement: { target: [-vehicle.plan.reach.rear + 0.3, wheelY, 0], az: 158, el: 7, dist: 0.62 * k + 1.2 },
+        lumiere: { target: [0, -0.2, 0], az: 48, el: 10, dist: 1.42 * k + 0.4 },
+        decor: { target: [0, 1.1, 0], az: 206, el: 9, dist: 13.6 },
       };
       rig.technical(at[cat] ?? HOME(vehicle), fromCabin);
     };
@@ -496,6 +594,7 @@ async function boot(): Promise<void> {
       }
       applySettings(settings);
     };
+    const frames = (): void => room.hang(store.data.cars.map((c) => c.photo).filter(Boolean));
     /** Petite photo de la voiture, toujours sous le même angle : rendue et relue sans que l'écran change. */
     const photo = (): string => {
       const cam = gs.camera;
@@ -541,7 +640,7 @@ async function boot(): Promise<void> {
       },
       indoors,
       swap,
-      recolor: (c) => view.recolor(c),
+      recolor: (c) => repaint(c),
       study,
       shot: (sys) => ui3d.shots[sys],
       reveal: () => {
@@ -565,6 +664,8 @@ async function boot(): Promise<void> {
       opened: () => {
         shown = 'accueil';
         lively = byShow = false;
+        room.dress(store.data.decor);
+        frames();
         ui.show(store.current);
       },
       closed: () => {
@@ -577,7 +678,7 @@ async function boot(): Promise<void> {
     const ui = new GarageUi(
       {
         show: (c, fresh) => visit.show(c, fresh),
-        recolor: (c) => view.recolor(c),
+        recolor: (c) => repaint(c),
         look,
         leave: () => visit.leave(),
         ignition: () => {
@@ -588,6 +689,9 @@ async function boot(): Promise<void> {
         running: () => vehicle.engine.ignition,
         busy: () => visit.busy,
         photo,
+        hang: () => frames(),
+        decorate: (d) => room.dress(d),
+        honk: () => (vehicle.hornTime = 0.9),
       },
       store,
       cloud,
@@ -632,6 +736,8 @@ async function boot(): Promise<void> {
       return true;
     };
     let wokeAt = 0;
+    /** Le conseil sur l'écran tactile n'est donné qu'une fois. */
+    let told = false;
     /** Ce que les mains sentent : couple de la colonne, chocs des roues avant, ABS, limiteur, perte d'adhérence. */
     const loads = [0, 0];
     const feel = (): Feel => {
@@ -673,9 +779,21 @@ async function boot(): Promise<void> {
       }
       if (keys.reset) travel(home);
       if (keys.map) maps.toggle();
-      if (keys.camera) nextCamera();
+      if (keys.screen && !visit.active) screen.toggle();
+      if (keys.driveMode && !visit.active) {
+        nextDrive();
+        hud.notify(`Mode ${DRIVES[driveMode].name}`, 1600);
+      }
+      if (keys.camera) {
+        nextCamera();
+        if (rig.mode === 1 && !told) {
+          told = true;
+          hud.notify('Touche l’écran au milieu du tableau de bord : modes, énergie, roues motrices, carte.', 5000);
+        }
+      }
       if (keys.menu) {
         if (maps.open) maps.toggle(false);
+        else if (screen.open) screen.toggle(false);
         else if (audit.open) audit.toggle(false);
         else menu.toggle();
       }
@@ -744,7 +862,7 @@ async function boot(): Promise<void> {
         drive.toggleIgnition = late && !visit.busy && visit.phase !== 'entree' && lively !== vehicle.engine.ignition;
         if (drive.toggleIgnition) kickAt = now;
       }
-      let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : drive;
+      let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : keep(drive);
       let steps = 0;
       while (acc >= PHYSICS_DT && steps < 24) {
         prevP.copy(curP);
@@ -784,6 +902,8 @@ async function boot(): Promise<void> {
       const floor = hall ? ROOM.y : low < Infinity ? low : Math.max(city.floor(pos.x, pos.z), pos.y - 6);
       fx.ground = shards.ground = floor;
       contact.update(vehicle, pos, quat, floor);
+      view.cockpit.screenRate = rig.mode === 1 || screen.open ? 14 : 3;
+      view.glow.update(dt, vehicle, gs.night || hall, pos, quat, floor);
       // tombée à l'eau ou sortie du monde
       if (vehicle.flotation.drowned !== drowned) {
         drowned = vehicle.flotation.drowned;
@@ -930,6 +1050,9 @@ async function boot(): Promise<void> {
       wheelPage,
       touch,
       play,
+      screen,
+      setDrive: (m: DriveMode) => ((driveMode = m), setModes()),
+      setHybrid: (m: HybridMode) => ((energyMode = m), setModes()),
       get model() {
         return ride.model;
       },

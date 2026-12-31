@@ -8,10 +8,11 @@ export class DriveBar {
   private readonly list: { el: HTMLButtonElement; on: () => boolean }[] = [];
   private acc = 1;
   private readonly sky: { el: HTMLButtonElement; name: () => string };
+  private readonly mode: { el: HTMLButtonElement; name: () => string };
   private readonly hybrid: { el: HTMLButtonElement; name: () => string | null };
 
   /** @param car la voiture du moment. */
-  constructor(car: () => Vehicle, a: PanelActions & { weather: () => void; weatherName: () => string; camera: () => void; mode: () => void; modeName: () => string | null }, canvas: HTMLCanvasElement) {
+  constructor(car: () => Vehicle, a: PanelActions & { weather: () => void; weatherName: () => string; camera: () => void; mode: () => void; modeName: () => string | null; drive: () => void; driveName: () => string; screen: () => void; screenOn: () => boolean }, canvas: HTMLCanvasElement) {
     this.el.id = 'drivebar';
     this.el.setAttribute('aria-label', 'Commandes de la voiture');
     const mk = (text: string, act: () => void, on: (() => boolean) | null = null): void => {
@@ -32,6 +33,9 @@ export class DriveBar {
       mk('Carte', a.map);
       mk('Caméra', a.camera);
     }
+    mk('Écran', a.screen, a.screenOn);
+    mk('Mode', a.drive, () => a.driveName() !== 'Confort');
+    this.mode = { el: this.list[this.list.length - 1].el, name: a.driveName };
     mk('Phares', () => (car().electrical.headlights = !car().electrical.headlights), () => car().electrical.headlights);
     const turn = (left: boolean) => (): void => {
       const h = car().harness;
@@ -73,6 +77,8 @@ export class DriveBar {
     for (const b of this.list) b.el.setAttribute('aria-pressed', String(b.on()));
     const t = `Temps : ${this.sky.name()}`;
     if (this.sky.el.textContent !== t) this.sky.el.textContent = t;
+    const d = `Mode : ${this.mode.name()}`;
+    if (this.mode.el.textContent !== d) this.mode.el.textContent = d;
     const m = this.hybrid.name();
     this.hybrid.el.style.display = m ? '' : 'none';
     if (m && this.hybrid.el.textContent !== `Hybride : ${m}`) this.hybrid.el.textContent = `Hybride : ${m}`;

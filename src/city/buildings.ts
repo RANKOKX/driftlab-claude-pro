@@ -1,6 +1,7 @@
 import { CURB, FACADES as F, WALK, blockIndex, seeded, type CityPlan, type Sign, type Volume } from './layout';
 import { Soup, SoupGrid } from './soup';
 import { SIGN_COLS, SIGN_ROWS } from './textures';
+import { rigid } from './warp';
 
 /** Largeur d'une travée et hauteur d'un étage selon la façade (m). */
 const BAY: Partial<Record<number, [number, number]>> = {
@@ -24,7 +25,12 @@ const TILE = [0xb4573a, 0x9c4a34, 0x7a5a4c, 0x5d5f63, 0xa8624a, 0x6b4b40];
 /** Dessine tous les bâtiments : murs en travées entières, corniches, balcons, stores, acrotères et toits. */
 export function buildBuildings(plan: CityPlan): SoupGrid {
   const grid = new SoupGrid(() => new Soup({ extra: 'aFac', size: 4, uv: 'aCell', low: true }));
-  for (const v of plan.volumes) volume(grid.at(v.x, v.z), v);
+  for (const v of plan.volumes) {
+    const s = grid.at(v.x, v.z);
+    s.frame = v.frame ?? null;
+    volume(s, v);
+    s.frame = null;
+  }
   // conteneurs : des boîtes de tôle peinte, empilées avec les bâtiments
   const C = [0xb23a2a, 0x2a5f8f, 0xd58a2a, 0x3b7a57, 0x8a8f94, 0x7a2f3f];
   for (const p of plan.props) {
@@ -35,7 +41,9 @@ export function buildBuildings(plan: CityPlan): SoupGrid {
     s.color(C[p.v % 6], 0.9);
     set(s, F.mur, p.x * 13 + p.z, 6, 2.6);
     s.data[0] = F.ondulee;
+    s.frame = rigid(p.x, p.z);
     s.box(p.x - hx, p.x + hx, p.y, p.y + 2.59, p.z - hz, p.z + hz, 0b110111, 0.62, p.tilt);
+    s.frame = null;
   }
   return grid;
 }
@@ -152,8 +160,9 @@ function face(s: Soup, w: ReturnType<typeof walls>[number], y0: number, y1: numb
 function bays(s: Soup, v: Volume, w: ReturnType<typeof walls>[number], k: number, y: number, h: number, rnd: () => number): void {
   const front = onStreet({ ...v, w: v.w + 14, d: v.d + 14 }, w.n[0], w.n[1]) && w.n[0] === 0;
   if (v.style === F.garage) {
-    set(s, front ? F.garage : F.mur, v.seed, w.L, h);
-    face(s, w, y, y + h, 0, 0, front ? 1 : w.L / 4, 1);
+    const doors = Math.max(1, Math.round(w.L / 6.4)); // une porte par box
+    set(s, front ? F.garage : F.mur, v.seed, w.L / doors, h);
+    face(s, w, y, y + h, 0, 0, front ? doors : w.L / 4, 1);
     return;
   }
   const floors = Math.max(1, Math.round(h / 3));
@@ -162,15 +171,17 @@ function bays(s: Soup, v: Volume, w: ReturnType<typeof walls>[number], k: number
   for (let f = 0; f < floors; f++)
     for (let i = 0; i < n; i++) {
       const open = f === 0 && i === door ? 1 : 0;
-      const blind = !open && rnd() < (front ? 0.12 : 0.4);
-      set(s, blind ? F.mur : v.style, v.seed + i, w.L / n, h / floors);
+      const blind = !open && rnd() < (front ? 0.1 : 0.27);
+      set(s, v.style, v.seed + i, w.L / n, h / floors);
       const a = (w.L * i) / n;
       const b = (w.L * (i + 1)) / n;
       const c = 2 * (i + 10 * k + 50 * f) + open;
       const p = (q: number, yy: number): [number, number, number] => [w.o[0] + w.t[0] * q, yy, w.o[1] + w.t[1] * q];
       const y0 = y + (h * f) / floors;
       const y1 = y + (h * (f + 1)) / floors;
-      s.quad(p(a, y0), p(b, y0), p(b, y1), p(a, y1), c, 0, c + 1, 1);
+      // travée aveugle : le bord nu de la même façade, étiré, pour garder sa matière
+      const [u0, u1] = blind ? [c + 0.02, c + 0.1] : [c, c + 1];
+      s.quad(p(a, y0), p(b, y0), p(b, y1), p(a, y1), u0, 0, u1, 1);
       if (open) {
         // perron et petit auvent
         const m = (a + b) / 2;
@@ -294,14 +305,17 @@ function roof(s: Soup, v: Volume, y: number, house: boolean, rnd: () => number):
     s.tri(P(len, half, yE), P(len, -half, yE), P(len - hip, 0, yR), [0, 0], [2 * half * k, 0], [half * k, sl * k]);
     s.tri(P(-len, -half, yE), P(-len, half, yE), P(-len + hip, 0, yR), [0, 0], [2 * half * k, 0], [half * k, sl * k]);
   } else {
-    // pignons
+    // pignons : la matière du mur (le bord nu de la façade pour une maison)
+    const skin = house && (v.style === F.maison || v.style === F.colonial);
     s.color(v.tint, 0.97);
-    set(s, F.mur, v.seed);
+    if (skin) set(s, v.style, v.seed, 3.3, 3);
+    else set(s, F.mur, v.seed);
     const g = alongX ? hx : hz;
     const b = alongX ? hz : hx;
     const yT = y + (b * rise) / half;
-    s.tri(P(g, b, y), P(g, -b, y), P(g, 0, yT + 0.02));
-    s.tri(P(-g, -b, y), P(-g, b, y), P(-g, 0, yT + 0.02));
+    const [ua, ub, uc] = skin ? ([[0.02, 0], [0.1, 0], [0.06, (b * rise) / half / 3]] as [number, number][]) : [];
+    s.tri(P(g, b, y), P(g, -b, y), P(g, 0, yT + 0.02), ua, ub, uc);
+    s.tri(P(-g, -b, y), P(-g, b, y), P(-g, 0, yT + 0.02), ua, ub, uc);
   }
   // dessous des débords et rive
   s.color(0xffffff, 0.75);
@@ -328,6 +342,7 @@ export function buildSigns(plan: CityPlan): { board: Soup; frame: Soup } {
   return { board, frame };
 }
 function one(board: Soup, frame: Soup, q: Sign): void {
+  board.frame = frame.frame = q.frame ?? null;
   const a = (q.face * Math.PI) / 2;
   const n = [Math.round(Math.sin(a)), Math.round(Math.cos(a))];
   const t = [n[1], -n[0]];

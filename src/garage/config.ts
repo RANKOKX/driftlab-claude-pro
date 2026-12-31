@@ -2,7 +2,7 @@ import { BODIES, FAMILIES, type FamilyId } from '../bodies/catalog';
 import { ENGINES } from '../vehicles/parts/engines';
 import type { MotorPlace } from '../vehicles/types';
 import { MOTIFS } from './motifs';
-import { AEROS, AIDS, AUX_BATTERIES, BRAKES, DIFFS, FINISHES, GEARBOXES, GRILLES, HV_BATTERIES, LEDS, MOTORS, REGENS, RIMS, STEERINGS, SUSPENSIONS, TANKS, TIRES, type AeroId, type Finish, type GrilleStyle, type LedStyle } from './parts';
+import { AEROS, AIDS, AUX_BATTERIES, BRAKES, DIFFS, EXHAUSTS, FINISHES, GEARBOXES, GLOWS, GLOW_FX, GRILLES, HORNS, HV_BATTERIES, KITS, LEDS, MOTORS, NITROS, REGENS, RIMS, SEATS, STEERINGS, SUSPENSIONS, TANKS, TIPS, TIRES, TOPS, WEIGHTS, WHEELS, type AeroId, type Finish, type GlowFx, type GlowId, type GrilleStyle, type HornId, type KitId, type LedStyle, type SeatStyle, type TipStyle, type TopId, type WheelStyle } from './parts';
 
 export type Energy = 'essence' | 'diesel' | 'hybride' | 'electrique';
 /** Roues entraînées par le moteur thermique ; `aucune` : il ne fait que produire du courant (hybride série). */
@@ -52,6 +52,41 @@ export interface CarConfig {
   accent: string;
   tint: number; // 0 vitres claires … 3 très sombres
   plate: string;
+  // ---- préparation
+  tune: number; // 0 de série … 3 compétition
+  exhaust: string;
+  tips: TipStyle;
+  nitro: string;
+  weight: string;
+  /** Couleur de l'arceau, '' : aucun. */
+  cage: string;
+  final: number; // %, pont plus court (> 0) ou plus long
+  // ---- géométrie, tout en écart par rapport à la suspension choisie
+  camberF: number; // °
+  camberR: number;
+  spacerF: number; // mm par roue
+  spacerR: number;
+  stiff: number; // %
+  balance: number; // −50 sage … +50 joueuse
+  bias: number; // points de freinage en plus à l'avant
+  pressure: number; // bar
+  // ---- style
+  kit: KitId;
+  kitColor: string;
+  hood: string;
+  mirrors: string;
+  top: TopId;
+  beam: string;
+  smoked: boolean;
+  glow: GlowId;
+  glowColor: string;
+  glowFx: GlowFx;
+  wheel: WheelStyle;
+  seats: SeatStyle;
+  stitch: string;
+  horn: HornId;
+  letters: string;
+  smoke: string;
 }
 
 /** La voiture de Driftlab telle qu'elle a toujours été. */
@@ -95,12 +130,44 @@ export const ORIGINAL: CarConfig = {
   accent: '#8a4f2c',
   tint: 1,
   plate: 'DRIFTLAB',
+  tune: 0,
+  exhaust: 'serie',
+  tips: 'origine',
+  nitro: '',
+  weight: 'complet',
+  cage: '',
+  final: 0,
+  camberF: 0,
+  camberR: 0,
+  spacerF: 0,
+  spacerR: 0,
+  stiff: 0,
+  balance: 0,
+  bias: 0,
+  pressure: 0,
+  kit: 'aucun',
+  kitColor: 'noir',
+  hood: '',
+  mirrors: '',
+  top: '',
+  beam: '#ffe9c6',
+  smoked: false,
+  glow: 'aucune',
+  glowColor: 'mode',
+  glowFx: 'fixe',
+  wheel: 'rond',
+  seats: 'serie',
+  stitch: '',
+  horn: 'double',
+  letters: '',
+  smoke: '',
 };
 /** Rien n'a été changé : c'est la voiture d'origine, au boulon près. */
 export const isOriginal = (c: CarConfig): boolean => c.body === 'origine' && (Object.keys(ORIGINAL) as (keyof CarConfig)[]).every((k) => k === 'id' || k === 'name' || JSON.stringify(c[k]) === JSON.stringify(ORIGINAL[k]));
 
 /** Tout ce qui change la mécanique, sans la décoration : deux voitures de même clé roulent exactement pareil. */
-export const mechanics = (c: CarConfig): string => JSON.stringify({ ...c, id: '', name: '', paint: '', finish: '', motif: '', second: '', motifSize: 0, number: '', roof: '', leather: '', accent: '', tint: 0, plate: '', rimColor: '', caliper: '', led: '', grille: '' });
+const PLAIN: (keyof CarConfig)[] = ['id', 'name', 'paint', 'finish', 'motif', 'second', 'motifSize', 'number', 'roof', 'leather', 'accent', 'tint', 'plate', 'rimColor', 'caliper', 'led', 'grille', 'tips', 'kitColor', 'hood', 'mirrors', 'beam', 'smoked', 'glow', 'glowColor', 'glowFx', 'wheel', 'seats', 'stitch', 'horn', 'letters', 'smoke'];
+export const mechanics = (c: CarConfig): string => JSON.stringify({ ...c, cage: c.cage ? 1 : 0, ...Object.fromEntries(PLAIN.map((k) => [k, 0])) });
 
 type Preset = Partial<CarConfig>;
 /** Équipement de départ de chaque famille : cohérent, pour qu'une carrosserie choisie roule tout de suite bien. */
@@ -124,10 +191,10 @@ const SPECIAL: Record<string, Preset> = {
   'ber-corvin': { engine: 'v8-40t', drive: 'integrale', tires: 'sport', paint: '#12225c' },
   'ber-sillage': { energy: 'hybride', engine: 'i4-20t', motors: { boite: 'b-90' }, battery: 'h-14' },
   'spo-nebuleuse': { engine: 'f6-40a', gearbox: 'man6', paint: '#c3c7cc' },
-  'spo-harmattan': { engine: 'v8-62c', gearbox: 'man6', tires: 'drift', paint: '#ff5a00', finish: 'uni' },
+  'spo-harmattan': { engine: 'v8-62c', gearbox: 'man6', tires: 'drift', paint: '#ff5a00', finish: 'uni', exhaust: 'libre', smoke: '#ff9a2a', camberF: -2 },
   'spo-ketch': { engine: 'i4-20a', gearbox: 'man6', tank: 't-35', paint: '#0b3d2e' },
   'spo-silex': { engine: 'i6-30t', gearbox: 'man6', drive: 'integrale', aero: 'aileron', paint: '#0067b1' },
-  'spo-ravin': { engine: 'i5-25t', gearbox: 'seq6', drive: 'integrale', diff: 'piste', suspension: 'rehausse', paint: '#f4f5f6', finish: 'uni' },
+  'spo-ravin': { engine: 'i5-25t', gearbox: 'seq6', drive: 'integrale', diff: 'piste', suspension: 'rehausse', paint: '#f4f5f6', finish: 'uni', top: 'rampe', weight: 'course', cage: '#c01822', seats: 'baquet', exhaust: 'sport' },
   'sup-quasar': { energy: 'electrique', motors: { avant: 'e-220', arriere: 'e-2x350' }, battery: 'p-125', paint: '#5b2a86' },
   'sup-obsidienne': { engine: 'v12-65a', drive: 'integrale', paint: '#0c0d0f' },
   'sup-orage': { engine: 'v10-52a', paint: '#f7b500' },
@@ -178,6 +245,9 @@ export const familyName = (body: string): string => FAMILIES.find((f) => f.id ==
 /** Le moteur thermique est-il derrière les sièges ? */
 export const isMid = (body: string): boolean => BODIES.find((b) => b.id === body)?.design.engine === 'central';
 
+/** Carrosseries découvertes : rien ne tient sur leur toit. */
+const OPEN = new Set(BODIES.filter((b) => b.design.rear === 'cabriolet').map((b) => b.id));
+export const isOpen = (body: string): boolean => OPEN.has(body);
 const known = <T extends { id: string }>(list: readonly T[], id: unknown, fallback: string): string => (list.some((p) => p.id === id) ? (id as string) : fallback);
 const color = (c: unknown, d: string): string => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c) ? c : d);
 
@@ -207,7 +277,7 @@ export function legal(q: Partial<CarConfig>): CarConfig {
   if (c.energy === 'essence' && fuel(c.engine) !== 'essence') c.engine = 'i4-20t';
   if (c.energy === 'diesel' && fuel(c.engine) !== 'diesel') c.engine = 'd4-20t';
   c.gearbox = known(GEARBOXES, c.gearbox, 'man6');
-  if (c.gearbox === 'cvt' && engineTorque(c.engine) > CVT_MAX) c.gearbox = 'auto8';
+  if (c.gearbox === 'cvt' && engineTorque(c.engine) * [1, 1.15, 1.3, 1.6][Number(c.tune) || 0] > CVT_MAX) c.gearbox = 'auto8';
   // moteurs électriques
   for (const p of ['vilebrequin', 'boite', 'avant', 'arriere'] as MotorPlace[]) {
     const m = MOTORS.find((x) => x.id === c.motors[p]);
@@ -271,5 +341,39 @@ export function legal(q: Partial<CarConfig>): CarConfig {
   c.leather = color(c.leather, '#26272b');
   c.accent = color(c.accent, '#8a4f2c');
   c.tint = Math.max(0, Math.min(3, Math.round(Number(c.tint) || 0)));
+  // préparation, géométrie, style
+  const within = (x: unknown, a: number, b: number, step: number): number => Math.round(Math.max(a, Math.min(b, Math.round((Number(x) || 0) / step) * step)) * 100) / 100;
+  const among = <T extends string>(list: readonly (readonly [T, string])[], x: unknown, d: T): T => (list.some(([k]) => k === x) ? (x as T) : d);
+  c.tune = c.energy === 'electrique' ? 0 : within(c.tune, 0, 3, 1);
+  c.exhaust = known(EXHAUSTS, c.exhaust, 'serie');
+  c.tips = among(TIPS, c.tips, 'origine');
+  c.nitro = c.energy === 'electrique' ? '' : known(NITROS, c.nitro, '');
+  c.weight = known(WEIGHTS, c.weight, 'complet');
+  c.cage = c.cage === '' ? '' : color(c.cage, '');
+  c.final = c.energy === 'electrique' ? 0 : within(c.final, -20, 30, 2);
+  c.camberF = within(c.camberF, -6, 2, 0.5);
+  c.camberR = within(c.camberR, -6, 2, 0.5);
+  c.spacerF = within(c.spacerF, 0, 40, 5);
+  c.spacerR = within(c.spacerR, 0, 40, 5);
+  c.stiff = within(c.stiff, -40, 60, 5);
+  c.balance = within(c.balance, -50, 50, 5);
+  c.bias = within(c.bias, -12, 12, 1);
+  c.pressure = within(c.pressure, -0.8, 0.8, 0.1);
+  c.kit = c.body === 'origine' ? 'aucun' : (known(KITS, c.kit, 'aucun') as KitId);
+  c.kitColor = c.kitColor === 'carbone' || c.kitColor === 'caisse' ? c.kitColor : c.kitColor === 'noir' ? 'noir' : color(c.kitColor, 'noir');
+  c.hood = c.hood === '' || c.hood === 'carbone' ? c.hood : color(c.hood, '');
+  c.mirrors = c.mirrors === '' || c.mirrors === 'carbone' ? c.mirrors : color(c.mirrors, '');
+  c.top = (TOPS.some((t) => t.id === c.top) && !(OPEN.has(c.body) && c.top) ? c.top : '') as TopId;
+  c.beam = color(c.beam, ORIGINAL.beam);
+  c.smoked = !!c.smoked;
+  c.glow = known(GLOWS, c.glow, 'aucune') as GlowId;
+  c.glowColor = c.glowColor === 'mode' ? 'mode' : color(c.glowColor, 'mode');
+  c.glowFx = among(GLOW_FX, c.glowFx, 'fixe');
+  c.wheel = among(WHEELS, c.wheel, 'rond');
+  c.seats = among(SEATS, c.seats, 'serie');
+  c.stitch = c.stitch === '' ? '' : color(c.stitch, '');
+  c.horn = known(HORNS, c.horn, 'double') as HornId;
+  c.letters = c.letters === '' ? '' : color(c.letters, '');
+  c.smoke = c.smoke === '' ? '' : color(c.smoke, '');
   return c;
 }

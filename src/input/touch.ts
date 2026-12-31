@@ -9,6 +9,7 @@ export interface TouchState {
   brake: number;
   handbrake: boolean;
   horn: boolean;
+  nitro?: boolean;
   direct: boolean;
 }
 
@@ -88,6 +89,7 @@ export class TouchPad {
       b.type = 'button';
       b.append(icon(q.id, 24), Object.assign(el('span'), { textContent: q.name }));
       if (q.id === 'klaxon') this.follow(b, () => (this.state.horn = true), null, () => (this.state.horn = false));
+      else if (q.id === 'nitro') this.follow(b, () => (this.state.nitro = true), null, () => (this.state.nitro = false));
       else
         b.addEventListener('click', () => {
           q.act();
@@ -108,7 +110,7 @@ export class TouchPad {
   }
 
   private release(): void {
-    Object.assign(this.state, { throttle: 0, brake: 0, handbrake: false, horn: false, steer: 0 });
+    Object.assign(this.state, { throttle: 0, brake: 0, handbrake: false, horn: false, nitro: false, steer: 0 });
     this.held = false;
   }
 

@@ -22,6 +22,12 @@ import { Steering } from './steering';
 import { TireState } from './tireState';
 import type { PhysicsWorld, Prop } from './world';
 
+/** Caractère de la voiture, choisi sur son écran. */
+export type DriveMode = 'eco' | 'confort' | 'sport';
+export const DRIVE_MODES: DriveMode[] = ['eco', 'confort', 'sport'];
+/** Quatre roues motrices : répartition automatique, ponts solidaires, ou un seul pont. */
+export type AllDrive = 'auto' | 'bloque' | 'deux';
+
 export interface DriveInputs {
   throttle: number; // 0..1
   brake: number; // 0..1
@@ -46,6 +52,8 @@ export interface DriveInputs {
   hazard?: boolean;
   doors?: boolean; // ouvre / ferme les deux portières
   horn?: boolean;
+  /** Robinet de protoxyde d'azote ouvert. */
+  nitro?: boolean;
   /** Couple maximal des mains sur le volant (N·m) ; absent : ferme quand on braque, léger quand on lâche les touches. */
   hands?: number;
   /** Vrai volant branché : son angle (rad, + = gauche). Il commande directement la colonne, sans aide au braquage. */
@@ -82,7 +90,15 @@ export class Vehicle {
   /** La voiture a-t-elle un moteur thermique ? */
   readonly thermal: boolean;
   /** Part du couple mécanique envoyée à l'avant (0 = propulsion), nulle si aucun arbre ne relie le moteur aux roues. */
-  readonly split: number;
+  private readonly split0: number;
+  get split(): number {
+    return this.allDrive === 'deux' && this.split0 > 0 && this.split0 < 1 ? 0 : this.split0;
+  }
+  allDrive: AllDrive = 'auto';
+  driveMode: DriveMode = 'confort';
+  /** Bouteilles de protoxyde : reste (kg), et robinet ouvert en ce moment. */
+  nitroKg = 0;
+  nitroOn = false;
   private readonly match: number;
   /** Pièces arrachées, devenues des corps libres. */
   readonly loose: { id: LooseId; body: RAPIER.RigidBody }[] = [];
@@ -94,7 +110,7 @@ export class Vehicle {
   /** Vitres : 0 = fermées, 1 = ouvertes (consigne de l'interrupteur). */
   windowTarget = 0;
   windshieldOk = true;
-  /** Surface de la mer (altitude en un point), donnée par la ville ; `null` : pas d'eau. */
+  /** Surface de l'eau, mer ou lac (altitude en un point, −99 au sec), donnée par la ville ; `null` : pas d'eau. */
   sea: ((x: number, z: number) => number) | null = null;
   readonly flotation = new Flotation();
   /** Essuie-glaces demandés : 0 arrêtés, 1 lents, 2 rapides (le capteur de pluie les commande). */
@@ -224,7 +240,7 @@ export class Vehicle {
       });
     this.corners = [mk('FL', true, -1), mk('FR', true, 1), mk('RL', false, -1), mk('RR', false, 1)];
 
-    this.tires = this.corners.map((c) => new TireState(c.axle.tire));
+    this.tires = this.corners.map((c) => new TireState(c.axle.tire, spec.tirePressure));
     this.steering = new Steering(spec.steering, this.corners[0].geom, this.corners[1].geom);
     this.corners.forEach((c, i) => {
       c.air = this.tires[i];
@@ -242,7 +258,8 @@ export class Vehicle {
     this.thermal = spec.thermal !== false;
     this.power = spec.electric ? new PowerManager(spec.electric, this.thermal) : null;
     const mech = this.thermal && !spec.electric?.series;
-    this.split = mech ? (spec.drive?.front ?? 0) : 0;
+    this.split0 = mech ? (spec.drive?.front ?? 0) : 0;
+    this.nitroKg = spec.nitro?.kg ?? 0;
     const has = (p: 'avant' | 'arriere'): boolean => !!this.power?.unit(p);
     this.axleF = (mech && this.split > 0) || has('avant') ? new AxleDrive(this.split > 0 && this.split < 1 ? { ...spec.diff, type: 'open' } : this.split === 1 ? spec.diff : { ...spec.diff, type: 'open' }, spec.diff.shaft) : null;
     this.axleR = (mech && this.split < 1) || has('arriere') ? new AxleDrive(mech && this.split < 1 ? spec.diff : { ...spec.diff, type: 'open' }, spec.diff.shaft) : null;
@@ -324,6 +341,35 @@ export class Vehicle {
   get shafts(): AxleDrive {
     return (this.split < 1 ? this.axleR : null) ?? this.axleF ?? this.axleR!;
   }
+  /** Les deux essieux peuvent-ils pousser ? Et lequel le fait seul en deux roues motrices ? */
+  get both(): boolean {
+    const p = this.power;
+    const mech = this.thermal && !this.spec.electric?.series;
+    const [f, r] = [(mech && this.split0 > 0) || !!p?.unit('avant'), (mech && this.split0 < 1) || !!p?.unit('arriere')];
+    return f && r;
+  }
+  private get mainAxle(): 'avant' | 'arriere' {
+    if (this.thermal && !this.spec.electric?.series) return this.split0 === 1 ? 'avant' : 'arriere';
+    return this.power?.unit('arriere') ? 'arriere' : 'avant';
+  }
+
+  /** Ce que le mode de conduite règle : pédale, direction, amortisseurs, récupération, aides. */
+  private applyModes(): void {
+    const m = this.driveMode;
+    this.steering.help = m === 'sport' ? 0.7 : m === 'eco' ? 1.12 : 1;
+    if (this.spec.activeDampers) for (const c of this.corners) c.firm = m === 'sport' ? 1.45 : m === 'eco' ? 0.95 : 1;
+    const p = this.power;
+    if (!p) return;
+    p.liftScale = m === 'eco' ? 1.5 : m === 'sport' ? 0.7 : 1;
+    p.even = this.allDrive === 'bloque';
+    p.rest = this.allDrive === 'deux' && this.both ? (this.mainAxle === 'avant' ? 'arriere' : 'avant') : null;
+  }
+  /** Course de pédale perçue : paresseuse en éco (sauf pied au plancher), vive en sport. */
+  private gas(x: number): number {
+    if (this.driveMode === 'sport') return 1 - Math.pow(1 - x, 1.55);
+    return this.driveMode === 'eco' ? x * (0.6 + 0.4 * smoothstep(0.86, 0.99, x)) : x;
+  }
+
   /** Prête à rouler : moteur en marche, ou relais de la batterie haute tension fermés. */
   get ready(): boolean {
     return this.power ? this.power.ready || this.engine.running : this.engine.running;
@@ -671,7 +717,7 @@ export class Vehicle {
 
   /** Antipatinage : réduit le couple d'un pont dont les roues tournent plus vite que la route. */
   private traction(dt: number): void {
-    const goal = this.spec.traction;
+    const goal = this.spec.traction === undefined ? undefined : this.spec.traction * (this.driveMode === 'sport' ? 1.7 : this.driveMode === 'eco' ? 0.8 : 1);
     const v = Math.abs(this.speed);
     if (this.power) {
       const lag = (a: Corner, b: Corner): number => (v - Math.min(Math.abs(a.omega * a.reff), Math.abs(b.omega * b.reff))) / Math.max(v, 3);
@@ -709,8 +755,8 @@ export class Vehicle {
 
   /** Correcteur de trajectoire : la voiture tourne trop ou pas assez, une roue est freinée pour la remettre sur la ligne du volant. */
   private stability(dt: number, handbrake: number): void {
-    const dead = this.spec.stability;
-    if (dead === undefined) return;
+    if (this.spec.stability === undefined) return;
+    const dead = this.spec.stability * (this.driveMode === 'sport' ? 1.8 : 1);
     const v = this.speed;
     const { ch } = this;
     const err = this.yawWant - ch.angVel.dot(ch.up);
@@ -818,6 +864,8 @@ export class Vehicle {
   /** Avance la voiture d'un pas de physique. La simulation du monde (`physics.step()`) est appelée ensuite par l'appelant. */
   step(dt: number, inp: DriveInputs): void {
     this.readChassis();
+    this.applyModes();
+    if (this.driveMode !== 'confort') inp = { ...inp, throttle: this.auto.intent === 'R' ? inp.throttle : this.gas(inp.throttle) };
     const ch = this.ch;
     const e = this.engine;
     const spec = this.spec;
@@ -862,6 +910,17 @@ export class Vehicle {
       const m = this.lastMass || this.sprungMass;
       const J = ch.fwd.clone().multiplyScalar(m * 2.5);
       this.body.applyImpulse({ x: J.x, y: 0, z: J.z }, true);
+    }
+
+    // ---- protoxyde d'azote : le robinet ne s'ouvre que moteur en charge
+    const nos = this.spec.nitro;
+    if (nos) {
+      this.nitroOn = !!inp.nitro && this.nitroKg > 0 && e.running && e.rpm > 1.9 * spec.engine.idleRpm && inp.throttle > 0.6;
+      e.nitro += ((this.nitroOn ? nos.shot : 0) - e.nitro) * (1 - Math.exp(-dt / 0.06));
+      if (e.nitro < 0.004) e.nitro = 0;
+      this.nitroKg = Math.max(0, this.nitroKg - e.nitroUsed);
+      e.nitroUsed = 0;
+      if (inp.refuel && Math.abs(this.speed) < 1.5) this.nitroKg = Math.min(nos.kg, this.nitroKg + 0.5 * dt);
     }
 
     // ---- carburant, chocs, feu ----
@@ -965,6 +1024,7 @@ export class Vehicle {
         kind: gbx.kind,
         paddles,
         coasting,
+        mood: this.driveMode === 'sport' ? 1 : this.driveMode === 'eco' ? -1 : 0,
       });
       if (out.gearRequest !== null) gbx.request(out.gearRequest, this.clutch.engagement(), true, this.syncDelta(out.gearRequest));
       const target = this.clutch.pedalForEngagement(out.clutchEngagement);
@@ -1050,7 +1110,7 @@ export class Vehicle {
     this.acc.force.addScaledVector(ch.up, -0.5 * spec.aero.rho * spec.aero.clA * v2 * v2);
 
     // ---- à l'eau : la coque flotte sur les vagues, puis se remplit ----
-    if (this.sea && ch.pos.x < -560 && ch.pos.y < 2) {
+    if (this.sea && this.sea(ch.pos.x, ch.pos.z) > ch.pos.y - 2) {
       this.flotation.step(dt, ch, this.acc, this.sea, this.windowTarget > 0 || !this.windshieldOk || this.panels.some((p) => p.isOpen || p.detached));
       // aspiration sous l'eau : le moteur avale de l'eau et se bloque
       if (this.flotation.drowned && e.running) e.ignition = false;
@@ -1119,8 +1179,8 @@ export class Vehicle {
         efficiency: gb.efficiency,
         inputTorque: pw?.input ?? 0,
         front: s0,
-        lock: lock?.lock ?? 0,
-        gain: lock?.gain ?? 0,
+        lock: (lock?.lock ?? 0) * (this.allDrive === 'bloque' ? 6 : 1),
+        gain: (lock?.gain ?? 0) * (this.allDrive === 'bloque' ? 8 : 1),
         match: this.match,
         addF: pw?.front ?? 0,
         addR: pw?.rear ?? 0,

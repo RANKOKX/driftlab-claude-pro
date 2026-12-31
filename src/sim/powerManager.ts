@@ -57,6 +57,11 @@ export class PowerManager {
   readonly battery: HvBattery;
   readonly units: PowerUnit[];
   mode: HybridMode = 'auto';
+  /** Récupération au lever de pied selon le mode de conduite. */
+  liftScale = 1;
+  /** Pont électrique mis au repos (deux roues motrices), et ponts à parts égales (quatre roues bloquées). */
+  rest: MotorPlace | null = null;
+  even = false;
   /** Le moteur thermique est-il demandé ? */
   engineOn: boolean;
   /** Accélérateur transmis au moteur thermique (0..1). */
@@ -119,7 +124,9 @@ export class PowerManager {
     this.regenF = this.regenR = 0;
     this.pedal = i.throttle;
     if (!b.live) {
-      this.engineOn = this.thermal && i.on && !this.spec.series;
+      // relais en train de se fermer : on attend de savoir qui démarre ; batterie morte : le thermique se débrouille seul
+      this.engineOn = this.thermal && i.on && !this.spec.series && this.closing >= 1;
+      this.held = 9;
       for (const u of this.units) this.speeds(u, i).forEach((w, k) => u.motors[k].step(dt, 0, w, 0, false));
       this.power = 0;
       b.step(dt, 0);
@@ -141,7 +148,7 @@ export class PowerManager {
     const way = i.speed >= 0 ? 1 : -1;
     const push = this.assist(i);
     // récupération : pied levé, puis tout ce que la pédale de frein demande, dans la limite de l'adhérence et de la batterie
-    const lift = this.spec.lift * i.mass * i.radius * lifted * fade;
+    const lift = this.spec.lift * this.liftScale * i.mass * i.radius * lifted * fade;
     const wantF = i.brake * i.brakeFull * i.brakeFront;
     const wantR = i.brake * i.brakeFull * (1 - i.brakeFront);
     const calm = i.absActive ? 0.4 : 1;
@@ -150,12 +157,12 @@ export class PowerManager {
       const lim = limits[n];
       if (u.place === 'vilebrequin') return [this.crankTorque(i, lim[0], speeds[n][0])];
       const toWheel = u.ratio * (u.place === 'boite' ? Math.abs(i.ratio) : 1);
-      if (toWheel === 0 || dir === 0) return lim.map(() => 0);
+      if (toWheel === 0 || dir === 0 || u.place === this.rest) return lim.map(() => 0);
       const keep = u.place === 'avant' ? i.keepF : u.place === 'arriere' ? i.keepR : Math.min(i.keepF, i.keepR);
       const mine = wheelMax(u, n) / Math.max(emMax, 1);
       const other = this.units.some((q) => q.place === 'avant') && this.units.some((q) => q.place === 'arriere');
       // deux ponts électriques : l'avant dort à petite charge, il se réveille quand on appuie
-      const wake = other && u.place === 'avant' ? smoothstep(0.18, 0.55, i.throttle) * 0.85 + 0.15 : 1;
+      const wake = other && u.place === 'avant' && !this.even && this.rest !== 'arriere' ? smoothstep(0.18, 0.55, i.throttle) * 0.85 + 0.15 : 1;
       let t = push * lim.reduce((s, x) => s + x, 0) * wake * keep * dir;
       const front = u.place === 'avant';
       const share = front ? wantF : wantR;
@@ -224,15 +231,15 @@ export class PowerManager {
     if (!can) want = true; // le moteur électrique ne peut pas entraîner la voiture seul
     else if (this.spec.series) {
       const need = this.power > 0.75 * this.battery.spec.power;
-      if (soc < (this.mode === 'recharge' ? 0.85 : this.mode === 'electrique' ? 0.12 : 0.5) || need || this.mode === 'sport') want = true;
-      else if (soc > (this.mode === 'recharge' ? 0.92 : this.mode === 'electrique' ? 0.18 : 0.62) && !need) want = false;
+      if (soc < (this.mode === 'recharge' ? 0.94 : this.mode === 'electrique' ? 0.08 : 0.5) || (need && this.mode !== 'electrique') || this.mode === 'sport') want = true;
+      else if (soc > (this.mode === 'recharge' ? 0.97 : this.mode === 'electrique' ? 0.14 : 0.62) && !(need && this.mode !== 'electrique')) want = false;
     } else {
       // force que les moteurs électriques peuvent donner seuls, en part de la demande
       const alone = emMax / Math.max(emMax + i.engineMax * Math.max(Math.abs(i.ratio), 4), 1);
       const limit = clamp(alone * 1.3, 0.2, 0.75);
       const fast = Math.abs(i.speed) > 36;
       if (this.mode === 'sport' || this.mode === 'recharge') want = true;
-      else if (this.mode === 'electrique') want = soc < 0.1 || (this.engineOn && soc < 0.16) || i.throttle > 0.98;
+      else if (this.mode === 'electrique') want = soc < 0.08 || (this.engineOn && soc < 0.14); // batterie seule, tant qu'il en reste
       else if (soc < 0.2 || i.throttle > limit || fast) {
         want = true;
         this.timer = 0;
@@ -259,8 +266,8 @@ export class PowerManager {
     }
     const low = smoothstep(0.06, 0.16, soc);
     if (this.mode === 'sport') return smoothstep(0.05, 0.75, x) * low;
-    const goal = this.mode === 'recharge' ? 0.85 : 0.5;
-    const boost = smoothstep(0.5, 0.92, x) * low;
+    const goal = this.mode === 'recharge' ? 0.97 : 0.5;
+    const boost = smoothstep(this.mode === 'recharge' ? 0.8 : 0.5, this.mode === 'recharge' ? 1 : 0.92, x) * low;
     const gen = soc < goal && x > 0.04 && x < 0.75 && Math.abs(i.speed) > 4 ? -0.3 * clamp((goal - soc) / 0.15, 0, 1) * (1 - boost) : 0;
     if (gen < 0) this.pedal = clamp(x - gen * 0.55, 0, 1); // le thermique pousse un peu plus pour charger
     return boost + gen;
@@ -283,8 +290,8 @@ export class PowerManager {
       return -clamp((i.crank - goal) * max * 0.03 + max * 0.55 * need, 0, max);
     }
     const alone = !this.units.some((u) => u.place !== 'vilebrequin');
-    const goal = this.mode === 'recharge' ? 0.85 : 0.55;
-    if (i.throttle > 0.5 && soc > 0.1) return max * smoothstep(0.45, 0.8, i.throttle) * (alone || this.mode === 'sport' ? 1 : 0.6);
+    const goal = this.mode === 'recharge' ? 0.97 : 0.55;
+    if (i.throttle > (this.mode === 'recharge' ? 0.85 : 0.5) && soc > 0.1) return max * smoothstep(0.45, 0.8, i.throttle) * (alone || this.mode === 'sport' ? 1 : 0.6);
     if (i.throttle < 0.03 && i.crank > i.idle * RPM_TO_RAD * 1.4) return -0.8 * max;
     return soc < goal ? -max * 0.35 * clamp((goal - soc) / 0.12, 0, 1) * clamp((i.crank / (i.idle * RPM_TO_RAD) - 0.95) / 0.3, 0, 1) : 0;
   }

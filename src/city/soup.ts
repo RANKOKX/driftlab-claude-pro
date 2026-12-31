@@ -1,7 +1,28 @@
 import * as THREE from 'three';
 import { lift } from './relief';
+import { bend, bendNormal, bent, through, type Frame } from './warp';
 
 type V3 = readonly [number, number, number];
+
+/** Écart toléré (m) entre une face plane et la courbe qu'elle remplace : au-delà, la face est coupée. */
+const SAG = 0.045;
+/** En combien couper le segment p-q pour qu'il suive la courbure de la ville ? */
+function pieces(p: V3, q: V3): number {
+  const l = Math.hypot(q[0] - p[0], q[2] - p[2]);
+  if (l < 7) return 1;
+  const [mx, mz] = [(p[0] + q[0]) / 2, (p[2] + q[2]) / 2];
+  if (!bent(mx, mz) && !bent(p[0], p[2]) && !bent(q[0], q[2])) return 1;
+  let dev = 0;
+  // au milieu, et aux quarts pour les longues faces qui ondulent
+  for (const t of l > 60 ? [0.25, 0.5, 0.75] : [0.5]) {
+    const [ax, az] = bend(p[0], p[2]);
+    const [bx, bz] = bend(q[0], q[2]);
+    const [cx, cz] = bend(p[0] + (q[0] - p[0]) * t, p[2] + (q[2] - p[2]) * t);
+    dev = Math.max(dev, Math.hypot(cx - ax - (bx - ax) * t, cz - az - (bz - az) * t));
+  }
+  return Math.min(40, Math.max(l > 60 ? Math.ceil(l / 40) : 1, Math.ceil(Math.sqrt(dev / SAG))));
+}
+const mix3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
 /** Accumulateur de quadrilatères : tout un quartier finit en un seul maillage, donc un seul appel de dessin. */
 export class Soup {
@@ -35,13 +56,29 @@ export class Soup {
     return this;
   }
 
+  /** Repère de l'objet en cours, s'il est rigide ; sinon chaque sommet suit la courbure de la ville. */
+  frame: Frame | null = null;
+
+  /** Passe du plan au monde. */
+  private at(p: V3): V3 {
+    const [x, z] = this.frame ? through(this.frame, p[0], p[2]) : bend(p[0], p[2]);
+    return [x, p[1], z];
+  }
+
+  /** Sommet donné dans le plan. */
   vertex(p: V3, n: V3, u: number, v: number): number {
+    const f = this.frame;
+    const q: V3 = f ? [n[0] * f.c - n[2] * f.s, n[1], n[0] * f.s + n[2] * f.c] : bendNormal(p[0], p[2], n);
+    return this.raw(this.at(p), q, u, v, p);
+  }
+
+  private raw(p: V3, n: V3, u: number, v: number, plan: V3): number {
     this.pos.push(p[0], p[1], p[2]);
     this.nor.push(n[0], n[1], n[2]);
     this.col.push(this.tint[0], this.tint[1], this.tint[2]);
     for (let i = 0; i < this.names.size; i++) this.extra.push(this.data[i]);
     this.uv.push(u, v);
-    if (this.names.low) this.low.push(lift(p[0], p[2]));
+    if (this.names.low) this.low.push(lift(plan[0], plan[2]));
     return this.n++;
   }
 
@@ -54,39 +91,54 @@ export class Soup {
     this.quad(a, b, c, d, u, v, u, v);
   }
 
-  /** Quadrilatère a-b-c-d (sens direct vu de face), coordonnées de texture de a à c. */
+  /** Quadrilatère a-b-c-d (sens direct vu de face), coordonnées de texture de a à c. Une longue face est coupée pour suivre la courbure. */
   quad(a: V3, b: V3, c: V3, d: V3, u0 = 0, v0 = 0, u1 = 1, v1 = 1): void {
-    const ux = b[0] - a[0];
-    const uy = b[1] - a[1];
-    const uz = b[2] - a[2];
-    const wx = d[0] - a[0];
-    const wy = d[1] - a[1];
-    const wz = d[2] - a[2];
-    let nx = uy * wz - uz * wy;
-    let ny = uz * wx - ux * wz;
-    let nz = ux * wy - uy * wx;
-    const l = Math.hypot(nx, ny, nz) || 1;
-    nx /= l;
-    ny /= l;
-    nz /= l;
-    const n: V3 = [nx, ny, nz];
-    const i = this.vertex(a, n, u0, v0);
-    this.vertex(b, n, u1, v0);
-    this.vertex(c, n, u1, v1);
-    this.vertex(d, n, u0, v1);
+    const [nu, nv] = this.frame ? [1, 1] : [Math.max(pieces(a, b), pieces(d, c)), Math.max(pieces(a, d), pieces(b, c))];
+    if (nu === 1 && nv === 1) return this.flat(a, b, c, d, u0, v0, u1, v1);
+    const at = (s: number, t: number): V3 => mix3(mix3(a, b, s), mix3(d, c, s), t);
+    for (let j = 0; j < nv; j++)
+      for (let i = 0; i < nu; i++) {
+        const [s0, s1, t0, t1] = [i / nu, (i + 1) / nu, j / nv, (j + 1) / nv];
+        this.flat(at(s0, t0), at(s1, t0), at(s1, t1), at(s0, t1), u0 + (u1 - u0) * s0, v0 + (v1 - v0) * t0, u0 + (u1 - u0) * s1, v0 + (v1 - v0) * t1);
+      }
+  }
+
+  private flat(a: V3, b: V3, c: V3, d: V3, u0: number, v0: number, u1: number, v1: number): void {
+    const [A, B, C, D] = [this.at(a), this.at(b), this.at(c), this.at(d)];
+    // les deux diagonales donnent la normale, même quand un bord est réduit à un point
+    const n = cross(C[0] - A[0], C[1] - A[1], C[2] - A[2], D[0] - B[0], D[1] - B[1], D[2] - B[2]);
+    const i = this.raw(A, n, u0, v0, a);
+    this.raw(B, n, u1, v0, b);
+    this.raw(C, n, u1, v1, c);
+    this.raw(D, n, u0, v1, d);
     this.idx.push(i, i + 1, i + 2, i, i + 2, i + 3);
   }
 
   tri(a: V3, b: V3, c: V3, ta: [number, number] = [0, 0], tb: [number, number] = [1, 0], tc: [number, number] = [0.5, 1]): void {
-    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    const w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
-    const l = Math.hypot(n[0], n[1], n[2]) || 1;
-    const q: V3 = [n[0] / l, n[1] / l, n[2] / l];
-    const i = this.vertex(a, q, ta[0], ta[1]);
-    this.vertex(b, q, tb[0], tb[1]);
-    this.vertex(c, q, tc[0], tc[1]);
-    this.idx.push(i, i + 1, i + 2);
+    const n = this.frame ? 1 : Math.max(pieces(a, b), pieces(b, c), pieces(c, a));
+    const put = (p: V3, q: V3, r: V3, up: [number, number], uq: [number, number], ur: [number, number]): void => {
+      const [P, Q, R] = [this.at(p), this.at(q), this.at(r)];
+      const m = cross(Q[0] - P[0], Q[1] - P[1], Q[2] - P[2], R[0] - P[0], R[1] - P[1], R[2] - P[2]);
+      const i = this.raw(P, m, up[0], up[1], p);
+      this.raw(Q, m, uq[0], uq[1], q);
+      this.raw(R, m, ur[0], ur[1], r);
+      this.idx.push(i, i + 1, i + 2);
+    };
+    if (n === 1) return put(a, b, c, ta, tb, tc);
+    const at = (i: number, j: number): [V3, [number, number]] => {
+      const [s, t] = [i / n, j / n];
+      const w = 1 - s - t;
+      return [[a[0] * w + b[0] * s + c[0] * t, a[1] * w + b[1] * s + c[1] * t, a[2] * w + b[2] * s + c[2] * t], [ta[0] * w + tb[0] * s + tc[0] * t, ta[1] * w + tb[1] * s + tc[1] * t]];
+    };
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n - j; i++) {
+        const [p, q, r] = [at(i, j), at(i + 1, j), at(i, j + 1)];
+        put(p[0], q[0], r[0], p[1], q[1], r[1]);
+        if (i + j < n - 1) {
+          const m = at(i + 1, j + 1);
+          put(q[0], m[0], r[0], q[1], m[1], r[1]);
+        }
+      }
   }
 
   /** Maillage indexé déjà fait ; normales lissées. `at` donne les coordonnées de texture. */
@@ -143,6 +195,12 @@ export class Soup {
     this.pos = this.nor = this.col = this.extra = this.uv = this.low = this.idx = [];
     return g;
   }
+}
+
+function cross(ux: number, uy: number, uz: number, wx: number, wy: number, wz: number): V3 {
+  const [x, y, z] = [uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx];
+  const l = Math.hypot(x, y, z) || 1;
+  return [x / l, y / l, z / l];
 }
 
 /** Un accumulateur par quartier de `size` mètres, pour que la carte graphique ignore ce qui est hors champ. */

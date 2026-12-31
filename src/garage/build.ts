@@ -9,7 +9,7 @@ import { litres } from '../vehicles/parts/engineKit';
 import { sportCoupe } from '../vehicles/sportCoupe';
 import type { AxleSpec, CarSpec, ElectricSpec, EngineSpec, GearboxSpec, MotorPlace, PowerLayout, TireSpec } from '../vehicles/types';
 import { ORIGINAL, legal, mechanics, setTorque, type CarConfig } from './config';
-import { AEROS, AIDS, AUX_BATTERIES, BRAKES, DIFFS, GEARBOXES, HV_BATTERIES, MOTORS, REGENS, RIMS, STEERINGS, SUSPENSIONS, TANKS, TIRES, byId } from './parts';
+import { AEROS, AIDS, AUX_BATTERIES, BRAKES, DIFFS, EXHAUSTS, GEARBOXES, HV_BATTERIES, KITS, MOTORS, NITROS, REGENS, RIMS, STEERINGS, SUSPENSIONS, TANKS, TIRES, TOPS, WEIGHTS, byId } from './parts';
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 const PETROL = 0.745;
@@ -171,12 +171,13 @@ function gearbox(c: CarConfig, e: EngineSpec, torque: number, r: number, vMax: n
   const capacity = (0.82 * interp(e.torqueCurve, stallRpm)) / Math.pow((stallRpm * Math.PI) / 30, 2);
   if (g.kind === 'cvt') {
     const fd = clamp(first / 2.7, 3.2, 6.6);
-    const ring = Math.round(11 * fd);
-    const low = (first * 11) / ring;
+    const ring = Math.round(11 * fd * (1 + c.final / 100));
+    const low = (first * 11) / Math.round(11 * fd);
     return { kind: 'cvt', converter: { stall: 1.8, capacity }, span: [low, low / 6.6], inputStage: [28, 28], forwardPairs: [[24, Math.round(24 * low)]], reverse: [12, 20, 34], finalDrive: [11, ring], inputInertia: 0.05, propInertia: 0.03, efficiency: g.efficiency, shiftTime: g.shift };
   }
   const fd = clamp(Math.sqrt(first * last) / 1.22, 2.5, 5.6);
   const ring = Math.round(11 * fd);
+  const axle = Math.max(16, Math.round(11 * fd * (1 + c.final / 100)));
   const S = 90;
   const pairs = Array.from({ length: g.speeds }, (_, k): [number, number] => {
     const ratio = (first * Math.pow(last / first, Math.pow(k / (g.speeds - 1), 0.9)) * 11) / ring;
@@ -190,7 +191,7 @@ function gearbox(c: CarConfig, e: EngineSpec, torque: number, r: number, vMax: n
     inputStage: [28, 28],
     forwardPairs: pairs,
     reverse: [12, 20, Math.round(12 * clamp((first * 11) / ring, 2.6, 4.4))],
-    finalDrive: [11, ring],
+    finalDrive: [11, axle],
     inputInertia: 0.022 * Math.pow(torque / 210, 0.7) + 0.008,
     propInertia: 0.05 * Math.sqrt(heavy),
     efficiency: g.efficiency - 0.004 * (strong - 1),
@@ -215,7 +216,12 @@ export function buildSpec(config: CarConfig): CarSpec {
   const b = baseOf(c);
   const ev = c.energy === 'electrique';
   const part = ENGINES.find((e) => e.id === c.engine)!;
-  const engine = engineSpec(part.id, sportCoupe.engine);
+  const engine = engineSpec(part.id, sportCoupe.engine, c.tune);
+  const pipe = byId(EXHAUSTS, c.exhaust);
+  const kit = byId(KITS, c.kit);
+  const load = byId(TOPS, c.top);
+  const trim = byId(WEIGHTS, c.weight);
+  const nos = byId(NITROS, c.nitro);
   const pk = ev ? { torque: 0, torqueRpm: 0, power: 0, powerRpm: 0 } : peak(engine);
   const L = litres(engine);
   const block = blockSize(engine);
@@ -274,13 +280,13 @@ export function buildSpec(config: CarConfig): CarSpec {
   const strong = Math.max(1, pk.torque / gb.torque);
   const lumps: Lump[] = [];
   const put = (m: number, x: number, y: number): void => void lumps.push({ m, x, y });
-  put(b.shell, -b.wb * (b.benne ? 0.5 : b.mid ? 0.5 : 0.53), 0.37 * b.H);
+  put(b.shell * trim.keep, -b.wb * (b.benne ? 0.5 : b.mid ? 0.5 : 0.53), 0.37 * b.H);
   put(75, b.seat + 0.1, gc + 0.42);
   if (!ev) {
     put(part.mass, crankX, crankY + 0.13);
     const gx = kind === 'long' ? fly - 0.4 : kind === 'central' ? fly - 0.45 : crankX - 0.05;
     if (mech) put(gb.mass * (0.8 + 0.2 * strong), gx, crankY);
-    put(24 + 4 * Math.sqrt(L), kind === 'central' ? b.xr + 0.4 : -b.wb * 0.7, gc + 0.12); // échappement
+    put(Math.max(9, 24 + 4 * Math.sqrt(L) + pipe.mass), kind === 'central' ? b.xr + 0.4 : -b.wb * 0.7, gc + 0.12); // échappement
     put(12 + 5.5 * Math.sqrt(pk.power / 1e5), b.xf - 0.22, gc + 0.3); // radiateur, liquide, ventilateur
     if (mech && kind === 'long') put(20 + 0.012 * pk.torque, -b.wb * 0.62, b.rR);
     if (mech && front < 1) put(24 + 0.018 * pk.torque + diff.mass, -b.wb, b.rR);
@@ -301,6 +307,10 @@ export function buildSpec(config: CarConfig): CarSpec {
     put(14 + 0.00002 * hv.spec.power, b.mid ? b.cowl - 0.3 : ev ? 0.1 : -b.wb + 0.2, gc + 0.4); // onduleur, chargeur, câbles
   }
   if (aero.mass) put(aero.mass, b.xr + 0.2, b.H);
+  if (kit.mass) put(kit.mass, -b.wb / 2, gc + 0.05);
+  if (load.mass) put(load.mass, b.seat - 0.3, b.H + 0.12);
+  if (c.cage) put(27, b.seat - 0.2, 0.62 * b.H);
+  if (nos.kg) put(nos.kg * 2.4, b.mid ? 0.3 : -b.wb - 0.3, gc + 0.35);
   if (sus.mass) put(sus.mass, -b.wb / 2, 0.45);
 
   // roues et freins : leur poids dépend un peu de celui de la voiture
@@ -345,7 +355,7 @@ export function buildSpec(config: CarConfig): CarSpec {
   // ---------------------------------------------------------------- chaîne motrice
   const crankMotor = motors.find((m) => m.place === 'vilebrequin' || m.place === 'boite');
   const torque = pk.torque + (crankMotor ? crankMotor.torque * crankMotor.ratio : 0);
-  const cdA = b.cd * 0.83 * b.W * b.H * (c.rims === 'aero' ? 0.96 : 1) * (1 + 0.9 * lift) + aero.drag + (b.design?.spoiler === 'aileron' && c.aero === 'origine' ? 0.05 : 0);
+  const cdA = b.cd * 0.83 * b.W * b.H * (c.rims === 'aero' ? 0.96 : 1) * (1 + 0.9 * lift) + aero.drag + kit.drag + load.drag + (b.design?.spoiler === 'aileron' && c.aero === 'origine' ? 0.05 : 0);
   const mechPower = pk.power * 0.9 + (crankMotor ? crankMotor.power * 0.8 : 0);
   const vMax = clamp(Math.cbrt((2 * Math.max(mechPower - 9.81 * mass * 0.012 * 50, 3e4)) / (1.2 * cdA)), 34, 118);
   const gearSpec: GearboxSpec = mech ? gearbox(c, engine, Math.max(torque, 90), front === 1 ? b.rF : b.rR, vMax, heavy) : { kind: 'reducteur', inputStage: [28, 28], forwardPairs: [[20, 60]], reverse: [20, 20, 60], finalDrive: [11, 33], inputInertia: 0.02, propInertia: 0.02, efficiency: 0.97, shiftTime: 0.1 };
@@ -355,11 +365,14 @@ export function buildSpec(config: CarConfig): CarSpec {
   const electric: ElectricSpec | undefined = hv && motors.length ? { motors, battery: hv.spec, lift: byId(REGENS, c.regen).lift, series: series || undefined } : undefined;
 
   // ---------------------------------------------------------------- trains roulants
-  const trackF = b.halfF - wF / 2 - 0.014;
-  const trackR = b.halfR - wR / 2 - 0.014;
+  const wide = c.kit === 'large' ? 0.022 : 0;
+  const trackF = b.halfF - wF / 2 - 0.014 + c.spacerF / 1000 + wide;
+  const trackR = b.halfR - wR / 2 - 0.014 + c.spacerR / 1000 + wide;
+  const firm = 1 + c.stiff / 100;
+  const tail = c.balance / 100;
   const drift = c.suspension === 'drift';
   const corner = (share: number): number => (sprung * share) / 2;
-  const rate = (share: number, k: number): number => Math.pow(2 * Math.PI * sus.hz, 2) * corner(share) * k;
+  const rate = (share: number, k: number): number => Math.pow(2 * Math.PI * sus.hz, 2) * corner(share) * k * firm;
   const damp = (share: number, k: number): [number, number] => {
     const cc = 2 * Math.sqrt(rate(share, k) * corner(share));
     return [sus.zeta * 0.84 * cc, sus.zeta * 1.58 * cc];
@@ -380,10 +393,10 @@ export function buildSpec(config: CarConfig): CarSpec {
       wheelRate: rate(s, k),
       damperBump: bump,
       damperRebound: rebound,
-      antiRoll: rate(s, k) * sus.roll * (isF ? (mech && front === 1 ? 0.2 : 0.25) : drift ? 0.05 : mech && front === 1 ? 0.21 : 0.13) * clamp(cgHeight / 0.5, 1, 1.5),
+      antiRoll: rate(s, k) * sus.roll * (isF ? (mech && front === 1 ? 0.2 : 0.25) : drift ? 0.05 : mech && front === 1 ? 0.21 : 0.13) * clamp(cgHeight / 0.5, 1, 1.5) * (isF ? 1 - 1.1 * tail : 1 + 1.3 * tail),
       bumpTravel: travel,
       droopTravel: Math.max(0.06, 0.102 * sus.travel - 0.3 * lift),
-      staticCamber: (isF ? -1 : -1.4) * (c.suspension === 'piste' ? 1.9 : c.suspension === 'drift' && isF ? 3 : c.suspension === 'confort' || c.suspension === 'rehausse' ? 0.4 : 1) * DEG,
+      staticCamber: (isF ? -1 : -1.4) * (c.suspension === 'piste' ? 1.9 : c.suspension === 'drift' && isF ? 3 : c.suspension === 'confort' || c.suspension === 'rehausse' ? 0.4 : 1) * DEG + (isF ? c.camberF : c.camberR) * DEG,
       toeIn: isF ? 0 : 0.0007,
       steered: isF,
       driven: isF ? front > 0 || motors.some((m) => m.place === 'avant') : (mech && front < 1) || motors.some((m) => m.place === 'arriere'),
@@ -429,7 +442,7 @@ export function buildSpec(config: CarConfig): CarSpec {
     height: b.H,
     engine,
     gearbox: gearSpec,
-    clutch: { maxTorque: Math.max(1.5 * torque, 160), biteStart: 0.22, biteEnd: 0.72 },
+    clutch: { maxTorque: Math.max(1.5 * torque * (1 + nos.shot), 160), biteStart: 0.22, biteEnd: 0.72 },
     diff: { ...diff.spec, preload: diff.spec.preload * (diff.id === 'soude' ? 1 : clamp(torque / 260, 0.8, 2.6)), shaft },
     front: axle(true),
     rear: axle(false),
@@ -448,7 +461,7 @@ export function buildSpec(config: CarConfig): CarSpec {
       rodBuckle: 24000 * clamp(heavy, 0.9, 2),
       rodPull: 34000 * clamp(heavy, 0.9, 2),
     },
-    brakeSystem: { ...sportCoupe.brakeSystem, handbrake: { maxTorque: 1500 * heavy }, absDefault: aid.abs, ...(front > 0 || electric || aid.stability !== undefined ? { selectLow: true, absRear: [0.09, 0.06] as [number, number] } : {}) },
+    brakeSystem: { ...sportCoupe.brakeSystem, biasFront: clamp(sportCoupe.brakeSystem.biasFront + c.bias / 100, 0.36, 0.7), handbrake: { maxTorque: 1500 * heavy }, absDefault: aid.abs, ...(front > 0 || electric || aid.stability !== undefined ? { selectLow: true, absRear: [0.09, 0.06] as [number, number] } : {}) },
     drive: mech && front > 0 ? { front, lock: front === 1 ? 0 : torque * (b.family === '4x4' || b.family === 'pickup' ? 5 : 2.6), gain: front === 1 ? 0 : clamp(0.2 * torque, 40, 320) } : undefined,
     electric,
     thermal: ev ? false : undefined,
@@ -476,7 +489,10 @@ export function buildSpec(config: CarConfig): CarSpec {
       lowFuelL: Math.max(4, tankL * 0.12),
       refuelRateLps: 0.9,
     },
-    aero: { cdA, clA: b.cl + aero.lift + (b.design?.spoiler === 'aileron' && c.aero === 'origine' ? 0.7 : 0), rho: 1.2 },
+    activeDampers: c.suspension === 'air' || undefined,
+    tirePressure: c.pressure || undefined,
+    nitro: nos.kg ? { kg: nos.kg, shot: nos.shot } : undefined,
+    aero: { cdA, clA: b.cl + aero.lift + kit.lift + (b.design?.spoiler === 'aileron' && c.aero === 'origine' ? 0.7 : 0), rho: 1.2 },
   };
   void lerp;
   specs.set(key, spec);

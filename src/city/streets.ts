@@ -1,9 +1,12 @@
-import { CURB, EW, FREEWAY, HILLS_Z, NS, PAD, RIVER, SEA_Y, WALK, groundHeight, hillRoadAt, noise2, smooth, FACADES as F, type CityPlan, type Patch, type Ribbon } from './layout';
-import { FAR_HILLS, HILLS, borderX, landSheet, ribbonFrames, riverSheet, steps, terrainSheet, type Sheet } from './ground';
-import { CORNER, EAST, LAND, SOUTH_LAND, drape, lift, slopeAt } from './relief';
+import { CURB, EW, FREEWAY, HILLS_Z, NS, PAD, RIVER, SEA_Y, WALK, groundHeight, smooth, FACADES as F, type CityPlan, type Patch, type Ribbon } from './layout';
+import { ribbonFrames, riverSheet, steps } from './ground';
+import { buildLandscape, wildTone } from './landscape';
+import { LAND, drape, even, lift, slopeAt } from './relief';
 import { JUNCTIONS, MEDIAN, MEDIANS, PAINT, ROADS, SOUTH, roadRect } from './roads';
 import { Soup, SoupGrid } from './soup';
 import { SOL } from './textures';
+import { sheetOn } from './tiles';
+import type { Frame } from './warp';
 
 const LAYER: Record<Patch['kind'], number> = { herbe: SOL.herbe, beton: SOL.beton, paves: SOL.paves, parking: SOL.asphalte, terre: SOL.terre, eau: SOL.asphalte, bois: SOL.bois, asphalte: SOL.asphalte, sable: SOL.sable };
 
@@ -21,12 +24,9 @@ interface Paint {
   hole?: boolean;
 }
 
-/** Fin de la plaine découpée ; au-delà, une seule grande face. */
-const FAR_X = 2420;
 /** Bande de terrain vague entre la dernière rue et le pied des collines, et teinte de la terre nue (0xeae8e0, en linéaire). */
-const EDGE = { x0: NS[0].at - NS[0].w / 2, x1: FAR_X, z1: HILLS_Z + 40 };
+const EDGE = { x0: NS[0].at - NS[0].w / 2, x1: LAND.ce, z1: HILLS_Z + 40 };
 const BARE = [0.823, 0.807, 0.745];
-const FAR_Z = 1000;
 
 const NONE = (): [number, number, number, number] => [0, 0, 1, 0];
 
@@ -105,22 +105,27 @@ function drapedQuad(s: Soup, x0: number, x1: number, z0: number, z1: number, y: 
   });
 }
 
-/** Sol de niveau, à une altitude donnée. */
-function flatQuad(s: Soup, x0: number, x1: number, z0: number, z1: number, y: number, p: Pick<Paint, 'layer' | 'w' | 'tint' | 'road'>): void {
+/** Sol de niveau, à une altitude donnée ; découpé pour suivre la courbure, sauf dans un repère rigide. */
+function flatQuad(s: Soup, x0: number, x1: number, z0: number, z1: number, y: number, p: Pick<Paint, 'layer' | 'w' | 'tint' | 'road'>, frame: Frame | null = null): void {
   s.color(p.tint ?? 0xffffff);
+  s.frame = frame;
   const road = p.road ?? NONE;
-  const n: [number, number, number] = [0, 1, 0];
-  const v = (x: number, z: number): number => {
-    const r = road(x, z);
-    for (let q = 0; q < 4; q++) s.data[q] = r[q];
-    return s.vertex([x, y, z], n, p.layer, p.w ?? 0);
-  };
-  const a = v(x0, z1);
-  v(x1, z1);
-  v(x1, z0);
-  v(x0, z0);
-  s.face(a, a + 1, a + 2);
-  s.face(a, a + 2, a + 3);
+  const [X, Z] = frame ? [[x0, x1], [z0, z1]] : [even(x0, x1), even(z0, z1)];
+  let first = -1;
+  for (const z of Z)
+    for (const x of X) {
+      const r = road(x, z);
+      for (let q = 0; q < 4; q++) s.data[q] = r[q];
+      const i = s.vertex([x, y, z], [0, 1, 0], p.layer, p.w ?? 0);
+      if (first < 0) first = i;
+    }
+  for (let j = 0; j < Z.length - 1; j++)
+    for (let i = 0; i < X.length - 1; i++) {
+      const a = first + j * X.length + i;
+      s.face(a, a + X.length, a + 1);
+      s.face(a + 1, a + X.length, a + X.length + 1);
+    }
+  s.frame = null;
 }
 
 /** Tous les sols de la ville, et les ouvrages en béton (bordures, tabliers, barrières) rangés avec les bâtiments. */
@@ -138,8 +143,10 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
   // ------------------------------------------------------------------ niveau de la rue
   const list: Paint[] = [];
   const [xr0, xr1] = [RIVER.x - RIVER.top, RIVER.x + RIVER.top];
-  list.push({ x0: -600, x1: FAR_X, z0: -236, z1: FAR_Z, layer: SOL.terre, tint: 0xeae8e0 });
-  list.push({ x0: -575, x1: FAR_X, z0: HILLS_Z, z1: -236, layer: SOL.terre, tint: 0xeae8e0 });
+  list.push({ x0: -600, x1: LAND.cp, z0: LAND.z0, z1: LAND.z1, layer: SOL.terre, tint: 0xeae8e0 });
+  list.push({ x0: LAND.cw, x1: LAND.cx, z0: LAND.z1, z1: LAND.cs, layer: SOL.terre, tint: 0xeae8e0 });
+  list.push({ x0: -600, x1: LAND.cw, z0: LAND.z1, z1: LAND.czw, layer: SOL.terre, tint: 0xeae8e0 });
+  list.push({ x0: -575, x1: LAND.ce, z0: HILLS_Z, z1: LAND.z0, layer: SOL.terre, tint: 0xeae8e0 });
   // lisière des collines : dessinée plus bas, avec les mêmes herbes qu'elles
   list.push({ x0: EDGE.x0, x1: EDGE.x1, z0: HILLS_Z, z1: EDGE.z1, layer: 0, hole: true });
   list.push({ x0: xr0, x1: xr1, z0: HILLS_Z, z1: RIVER.z1, layer: 0, hole: true });
@@ -210,8 +217,18 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
   for (const p of plan.patches) if (p.y > CURB + 1) flatQuad(grid.at((p.x0 + p.x1) / 2, (p.z0 + p.z1) / 2), p.x0, p.x1, p.z0, p.z1, p.y, { layer: LAYER[p.kind] });
   for (const d of plan.decks) {
     const mid = (d.z0 + d.z1) / 2;
-    flatQuad(grid.at((d.x0 + d.x1) / 2, mid), d.x0, d.x1, d.z0, d.z1, d.y, { layer: SOL.beton, road: (x, z) => [x, z - mid, 1, d.z1 - d.z0 > 20 ? PAINT.parking : 0] });
-    wall((d.x0 + d.x1) / 2, mid, 0xd6d2c8).box(d.x0, d.x1, d.y - d.t, d.y - 0.002, d.z0, d.z1, 0b111011, 0.25);
+    const { aisles } = d;
+    const near = (z: number): number => (aisles ?? [mid]).reduce((p, q) => (Math.abs(q - z) < Math.abs(p - z) ? q : p));
+    // une nappe par allée : les places sont tracées de part et d'autre de chacune
+    const cuts = aisles ? [d.z0, ...aisles.slice(1).map((q, i) => (q + aisles[i]) / 2), d.z1] : [d.z0, d.z1];
+    for (let k = 1; k < cuts.length; k++) {
+      const c = near((cuts[k - 1] + cuts[k]) / 2);
+      flatQuad(grid.at((d.x0 + d.x1) / 2, mid), d.x0, d.x1, cuts[k - 1], cuts[k], d.y, { layer: SOL.beton, road: (x, z) => [x, z - c, 1, aisles ? PAINT.parking : 0] }, d.frame ?? null);
+    }
+    const w = wall((d.x0 + d.x1) / 2, mid, 0xd6d2c8);
+    w.frame = d.frame ?? null;
+    w.box(d.x0, d.x1, d.y - d.t, d.y - 0.002, d.z0, d.z1, 0b111011, 0.25);
+    w.frame = null;
   }
 
   // ------------------------------------------------------------------ rivière
@@ -254,72 +271,37 @@ export function buildStreets(plan: CityPlan, solid: SoupGrid): SoupGrid {
   for (let x = FREEWAY.x0; x < FREEWAY.x1; x += 120) jersey(wall(x + 60, FREEWAY.z, 0xc9c5bb), [x, FREEWAY.y, FREEWAY.z], [Math.min(x + 120, FREEWAY.x1), FREEWAY.y, FREEWAY.z], [0, 0, 1], 1.04);
   wall(FREEWAY.x0, FREEWAY.z, 0xd8a92a).box(FREEWAY.x0, FREEWAY.x0 + 0.8, FREEWAY.y, FREEWAY.y + 1.04, FREEWAY.z - FREEWAY.half, FREEWAY.z + FREEWAY.half, 0b110111, 0.25);
 
-  // ------------------------------------------------------------------ plage, collines, falaise, quai
-  const natural = (t: Sheet, e: number, layer: number, tone: (s: Soup, x: number, y: number, z: number, ny: number) => void): void => {
-    const mid = 3 * (Math.floor(t.nz / 2) * (t.nx + 1) + Math.floor(t.nx / 2));
-    const s = grid.at(t.pos[mid], t.pos[mid + 2]);
-    s.data[0] = s.data[1] = s.data[3] = 0;
-    s.data[2] = 1;
-    s.sheet(
-      t.pos,
-      t.idx,
-      () => [layer, 0],
-      (x, y, z, ny) => tone(s, x, y, z, ny),
-      (x, z) => {
-        const a = groundHeight(Math.max(x + e, -574.9), z) - groundHeight(x > -575 ? Math.max(x - e, -574.9) : x - e, z);
-        const b = groundHeight(x, z + e) - groundHeight(x, z - e);
-        const l = Math.hypot(a, 2 * e, b);
-        return [-a / l, (2 * e) / l, -b / l];
-      },
-    );
+  // ------------------------------------------------------------------ plage, lisière des collines, campagne, quai
+  const natural = (X: number[], Z: number[], tone: (s: Soup, x: number, y: number, z: number, ny: number) => number): void => {
+    const t = sheetOn(X, Z);
+    const s = grid.at(X[X.length >> 1], Z[Z.length >> 1]);
+    const base: number[] = [];
+    for (let k = 0; k < t.pos.length; k += 3) {
+      const [x, y, z] = [t.pos[k], t.pos[k + 1], t.pos[k + 2]];
+      const layer = tone(s, x, y, z, t.nor[k + 1]);
+      base.push(s.vertex([x, y, z], [t.nor[k], t.nor[k + 1], t.nor[k + 2]], layer, 0));
+    }
+    for (let i = 0; i < t.idx.length; i += 3) s.face(base[t.idx[i]], base[t.idx[i + 1]], base[t.idx[i + 2]]);
   };
-  for (let z = -2400; z < -236; z += 270.5) natural(terrainSheet(steps(-760, -575, 6), steps(z, z + 270.5, 6.147)), 3.7, SOL.sable, (s, _x, y) => s.color(0xffffff, y < SEA_Y + 0.45 ? 0.62 : 0.72 + 0.28 * smooth(SEA_Y + 0.45, SEA_Y + 0.9, y)));
-  const slope = (s: Soup, x: number, y: number, z: number, ny: number): void => {
-    // herbe sèche sur les croupes, maquis au fond des ravins, terre nue dans les pentes raides
-    const n = noise2(x / 24, z / 24) * 0.6 + noise2(x / 7, z / 7) * 0.4;
-    const wood = smooth(0.34, 0.68, noise2(x / 70 + 9, z / 70));
-    const steep = 1 - smooth(0.74, 0.88, ny);
-    const near = hillRoadAt(x, z);
-    const dust = near ? 1 - smooth(8, 15, near.d) : 0;
-    const green = Math.max(0, Math.min(1, 0.15 + 1.15 * wood + 0.9 * (n - 0.5))) * (1 - 0.75 * steep) * (1 - dust);
-    const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
-    const r = mix(mix(1.28, 0.62, green), 1.12, Math.max(steep, dust) * 0.75);
-    const v = mix(mix(1.24, 0.76, green), 1.02, Math.max(steep, dust) * 0.75);
-    const b = mix(mix(1.1, 0.6, green), 0.98, Math.max(steep, dust) * 0.75);
-    s.tint[0] = r * 0.95;
-    s.tint[1] = v * 0.95;
-    s.tint[2] = b * 0.95;
-    void y;
-  };
-  for (const t of HILLS) natural(terrainSheet(t.X, t.Z), 4.8, SOL.terre, slope);
+  for (let z = HILLS_Z; z < -237; z += 249)
+    natural(steps(-800, -575.01, 6), steps(z, z + 249, 6.2), (s, _x, y) => {
+      s.color(0xffffff, y < SEA_Y + 0.45 ? 0.62 : 0.72 + 0.28 * smooth(SEA_Y + 0.45, SEA_Y + 0.9, y));
+      s.data.fill(0);
+      s.data[2] = 1;
+      return SOL.sable;
+    });
   // la lisière : l'herbe des collines s'éclaircit jusqu'à la terre nue du bord de la rue
   for (const [a, b] of [[EDGE.x0, xr0 - 3], [xr1 + 3, EDGE.x1]])
     for (let x = a; x < b - 1; x += 260)
-      natural(terrainSheet(borderX(x, Math.min(x + 260, b)), steps(HILLS_Z, EDGE.z1, 8)), 4.8, SOL.terre, (s, X, y, Z, ny) => {
-        slope(s, X, y, Z, ny);
+      natural(steps(x, Math.min(x + 260, b), 8), steps(HILLS_Z, EDGE.z1, 8), (s, X, y, Z, ny) => {
+        const layer = wildTone(s, X, y, Z, ny);
         const k = smooth(HILLS_Z + 8, EDGE.z1 - 1, Z);
         for (let q = 0; q < 3; q++) s.tint[q] += (BARE[q] - s.tint[q]) * k;
+        for (let q = 0; q < 3; q++) s.data[q] *= 1 - k;
+        return layer;
       });
-  // lointain : mailles larges
-  for (const t of FAR_HILLS) natural(terrainSheet(t.X, t.Z), 40, SOL.terre, slope);
-  // montagnes à l'est et au sud, par morceaux pour que le hors-champ ne coûte rien
-  for (const [L, x0, x1, z0, z1] of [[EAST, LAND.xe, LAND.xf, LAND.zn, LAND.z0], [SOUTH_LAND, LAND.xq, LAND.xe, LAND.zs, LAND.zf], [CORNER, LAND.xe, LAND.xf, LAND.z0, LAND.zf]] as const) {
-    const [nx, nz] = [Math.max(1, Math.round((x1 - x0) / 1400)), Math.max(1, Math.round((z1 - z0) / 1400))];
-    const X = L.X.filter((x) => x >= x0 - 0.01 && x <= x1 + 0.01);
-    const Z = L.Z.filter((z) => z >= z0 - 0.01 && z <= z1 + 0.01);
-    const part = (V: number[], n: number, k: number): [number, number] => [V[Math.round(((V.length - 1) * k) / n)], V[Math.round(((V.length - 1) * (k + 1)) / n)]];
-    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) natural(landSheet(L, ...part(X, nx, i), ...part(Z, nz, j)), 60, SOL.terre, slope);
-  }
-  // falaise au bord de la plage
-  for (let z = -2400; z < HILLS_Z; z += 24) {
-    const s = grid.at(-574, z);
-    s.color(0xc9a97c, 0.8);
-    s.data.fill(0);
-    s.data[2] = 1;
-    const [h0, h1] = [groundHeight(-574.99, z), groundHeight(-574.99, z + 24)];
-    s.quadFlat([-575, -0.3, z], [-575, -0.3, z + 24], [-575, Math.max(h1, -0.2), z + 24], [-575, Math.max(h0, -0.2), z], SOL.terre, 0);
-  }
-  for (let z = -236; z < 1000; z += 309) wall(-600, z, 0x8f8b82).box(-600.01, -600, -7, 0, z, z + 309, 0b10, 0.25);
+  buildLandscape(grid, solid);
+  for (let z = -236; z < 1000; z += 309) wall(-600, z, 0x8f8b82).box(-600.01, -600, -7, 0.3, z, z + 309, 0b10, 0.25);
   wall(-590, -236, 0x8f8b82).quad([-575, -7, -236], [-600, -7, -236], [-600, 0, -236], [-575, 0, -236], 0, 0, 6, 2);
   return grid;
 }
@@ -340,46 +322,45 @@ function jersey(s: Soup, a: readonly [number, number, number], b: readonly [numb
   s.quad(p(a, 0.09, h), p(b, 0.09, h), p(b, -0.09, h), p(a, -0.09, h), 0, 0, L, 0.05);
 }
 
-function ribbon(r: Ribbon, grid: SoupGrid, wall: Wall): void {
+function ribbon(r: Ribbon, grid: SoupGrid, wall0: Wall): void {
   const f = ribbonFrames(r.pts);
   const L = f[f.length - 1].s;
-  const layer = r.kind === 'jetee' ? SOL.bois : r.kind === 'colline' || r.kind === 'bretelle' ? SOL.asphalte : SOL.beton;
-  const paint = { autoroute: PAINT.autoroute, bretelle: PAINT.bretelle, colline: PAINT.colline, pont: 0, jetee: 0, rampe: PAINT.bretelle }[r.kind];
+  const layer = r.kind === 'jetee' ? SOL.bois : r.kind === 'bretelle' ? SOL.asphalte : SOL.beton;
+  const paint = { autoroute: PAINT.autoroute, bretelle: PAINT.bretelle, pont: 0, jetee: 0, rampe: r.id === 'bateau' ? 0 : PAINT.route }[r.kind];
   const at = (i: number, o: number, dy: number): [number, number, number] => [f[i].p.x + f[i].r.x * o, f[i].p.y + dy, f[i].p.z + f[i].r.z * o];
   const e = r.half;
-  const last = r.kind === 'autoroute' || r.kind === 'jetee' || r.kind === 'pont' || r.kind === 'rampe' ? r.half - 0.2 : r.half - 0.2;
+  const last = r.half - 0.2;
+  const used = new Set<Soup>();
+  const wall: Wall = (x, z, hex, k) => {
+    const s = wall0(x, z, hex, k);
+    s.frame = r.frame ?? null;
+    used.add(s);
+    return s;
+  };
   for (let i = 1; i < f.length; i++) {
     const a = i - 1;
     const x = (f[a].p.x + f[i].p.x) / 2;
     const z = (f[a].p.z + f[i].p.z) / 2;
     if (r.kind !== 'pont') {
       const s = grid.at(x, z);
+      s.frame = r.frame ?? null;
+      used.add(s);
       s.color(0xffffff);
-      // section : chaussée, et accotements de terre pour la route des collines
-      const row: [number, number, number][] = r.kind === 'colline' ? [[-e - 3.5, -0.9, 1], [-e, 0, 0], [e, 0, 1], [e + 3.5, -0.9, 0]] : [[-e, 0, 0], [e, 0, 0]];
-      for (let k = 0; k < row.length - 1; k++) {
-        const [o0, y0, dirt] = row[k];
-        const [o1, y1] = row[k + 1];
-        const lay = dirt ? SOL.terre : layer;
-        if (dirt) s.color(0xcdb894);
-        else s.color(0xffffff);
-        s.data[2] = L;
-        s.data[3] = dirt ? 0 : paint;
-        const v = (q: number, o: number, dy: number): number => {
-          s.data[0] = o;
-          s.data[1] = f[q].s;
-          const g = Math.hypot(f[i].p.y - f[a].p.y, 1);
-          return s.vertex(at(q, o, dy), [0, 1 / g, 0], lay, 2 * r.half);
-        };
-        const n = v(a, o1, y1);
-        v(i, o1, y1);
-        v(i, o0, y0);
-        v(a, o0, y0);
-        s.face(n, n + 1, n + 2);
-        s.face(n, n + 2, n + 3);
-      }
+      s.data[2] = r.kind === 'rampe' ? 0 : L;
+      s.data[3] = paint;
+      const v = (q: number, o: number): number => {
+        s.data[0] = o;
+        s.data[1] = f[q].s;
+        const g = Math.hypot(f[i].p.y - f[a].p.y, 1);
+        return s.vertex(at(q, o, 0), [0, 1 / g, 0], layer, 2 * r.half);
+      };
+      const n = v(a, e);
+      v(i, e);
+      v(i, -e);
+      v(a, -e);
+      s.face(n, n + 1, n + 2);
+      s.face(n, n + 2, n + 3);
     }
-    if (r.kind === 'colline') continue;
     // tranche et dessous du tablier
     const w = wall(x, z, r.kind === 'jetee' ? 0x8d7a63 : 0xc4c0b6);
     const t = r.thickness;
@@ -428,6 +409,7 @@ function ribbon(r: Ribbon, grid: SoupGrid, wall: Wall): void {
       }
     }
   }
+  for (const s of used) s.frame = null;
 }
 
 export const SOUTH_Z = SOUTH.at;

@@ -98,7 +98,7 @@ export function leafMaterial(u: { uTime: { value: number }; uDim: { value: numbe
       // les deux faces d'une feuille s'éclairent pareil : la lumière la traverse
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal); nonPerturbedNormal = normal;')
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * 0.0;')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= 0.6 * (1.0 - 0.55 * vDeep); reflectedLight.directDiffuse *= 1.3 * (1.0 - 0.35 * vDeep);\n' +
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= 0.6 * (1.0 - 0.55 * vDeep); reflectedLight.directDiffuse *= 1.3 * (1.0 - 0.35 * vDeep); reflectedLight.directSpecular *= 0.22; reflectedLight.indirectSpecular *= 0.35;\n' +
         // une feuille est mince : le soleil la traverse et en ressort vert-jaune, surtout à contre-jour
         `#ifdef CITY_SHADOW
         { vec3 face = normal * sign(dot(normal, geometryViewDir) + 1e-4); float th = 0.42 * saturate(-dot(face, uCityDir)) + 0.75 * pow(saturate(dot(-geometryViewDir, uCityDir)), 4.0);
@@ -232,6 +232,81 @@ export function treeCrown(far = false): THREE.BufferGeometry {
   }
   return k.build();
 }
+/** Sapin : un tronc et des étages de branches tombantes ; une branche est une fronde de la planche de feuillages. */
+export function pineTrunk(): THREE.BufferGeometry {
+  return new Kit().mt(0x5d4a3a, 0.95).cyl(0.2, 0.05, 8.2, 6).build();
+}
+export function pineCrown(far = false): THREE.BufferGeometry {
+  const k = new Kit();
+  const rnd = seeded(23);
+  const H = 9.2;
+  /** Fronde de la racine à la pointe, large de `w`, pliée le long de sa nervure. */
+  const frond = (a: [number, number, number], b: [number, number, number], side: [number, number, number], w: number, sag: number, deep: number): void => {
+    for (const e of [-1, 1]) {
+      const p = (q: [number, number, number], o: number): [number, number, number] => [q[0] + side[0] * o * w, q[1] + side[1] * o * w - Math.abs(o) * sag, q[2] + side[2] * o * w];
+      const N = (q: [number, number, number]): [number, number, number] => {
+        const l = Math.hypot(q[0], 1.3, q[2]) || 1;
+        return [q[0] / l, 1.3 / l, q[2] / l];
+      };
+      const [A, B, C, D] = [p(a, 0), p(b, 0), p(b, e), p(a, e)];
+      k.mt(0xffffff, 0.16, 1, deep);
+      if (e > 0) k.smooth(A, B, C, D, N(A), N(B), N(C), N(D), [Q.palme[0], Q.palme[1] + 0.25, Q.palme[0] + 0.5, Q.palme[1] + 0.495]);
+      else k.smooth(B, A, D, C, N(B), N(A), N(D), N(C), [Q.palme[0] + 0.5, Q.palme[1] + 0.25, Q.palme[0], Q.palme[1] + 0.005]);
+    }
+  };
+  // silhouette : jupes superposées de feuillage serré, de plus en plus étroites
+  {
+    const L = far ? 4 : 5;
+    for (let q = 0; q < L; q++) {
+      const y0 = 0.9 + (q * (H - 1.6)) / L;
+      const y1 = Math.min(H, y0 + 3.4 - q * 0.25);
+      const w = (far ? 2.25 : 1.75) * (1 - q / (L + 0.35));
+      for (let i = 0; i < (far ? 2 : 3); i++) {
+        const a = 0.4 + q * 0.7 + (i * Math.PI) / (far ? 2 : 3);
+        const [c, s] = [Math.cos(a), Math.sin(a)];
+        const N = (u: number, up: number): [number, number, number] => {
+          // de loin, la silhouette plate s'éclaire comme un volume : normales redressées, pour ne pas la couper en deux
+          const h = (far ? 1.5 : 0.8) + up;
+          const l = Math.hypot(u, h);
+          return [(c * u) / l, h / l, (s * u) / l];
+        };
+        k.mt(0x557a4c, 0.1, 1, far ? 0.25 : 0.75);
+        k.smooth([-c * w, y0, -s * w], [c * w, y0, s * w], [c * w * 0.16, y1, s * w * 0.16], [-c * w * 0.16, y1, -s * w * 0.16], N(-1, 0), N(1, 0), N(0.3, 1), N(-0.3, 1), [Q.haie[0] + 0.02, 0.02, 0.98, 0.46]);
+      }
+    }
+    if (far) return k.build();
+  }
+  const tiers = 8;
+  for (let t = 0; t < tiers; t++) {
+    const f = t / tiers;
+    const y = 1.5 + f * (H - 2.3);
+    const r = 2.6 * (1 - f) ** 0.85 + 0.3;
+    const n = f > 0.7 ? 4 : 6;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * 6.283 + t * 0.9 + 0.3 * rnd();
+      const [c, s] = [Math.cos(a), Math.sin(a)];
+      const l = r * (0.88 + 0.24 * rnd());
+      frond([0, y + 0.32 * l, 0], [c * l, y - 0.22 * l, s * l], [-s, 0, c], 0.62 * (0.5 + 0.5 * l), 0.28, 0.5 * (1 - f));
+    }
+  }
+  return k.build();
+}
+/** Rocher : un bloc à facettes, à demi enterré. */
+export function rock(): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(0.75, 1);
+  const p = g.getAttribute('position');
+  const rnd = seeded(61);
+  const seen = new Map<string, number>();
+  for (let i = 0; i < p.count; i++) {
+    const key = [p.getX(i), p.getY(i), p.getZ(i)].map((v) => v.toFixed(3)).join();
+    if (!seen.has(key)) seen.set(key, 0.74 + 0.5 * rnd());
+    const k = seen.get(key)!;
+    p.setXYZ(i, p.getX(i) * k * 1.15, Math.max(-0.35, p.getY(i) * k * 0.78) + 0.24, p.getZ(i) * k);
+  }
+  const f = g.index ? g.toNonIndexed() : g;
+  f.computeVertexNormals();
+  return new Kit().mt(0xffffff, 0.95, 1).add(f).build();
+}
 /** Buisson des collines : quelques touffes posées au sol. */
 export function bush(far = false): THREE.BufferGeometry {
   const k = new Kit();
@@ -353,6 +428,30 @@ export const SHAPES: Record<string, (k: Kit) => void> = {
     k.mt(0xd8412a, 0.7);
     for (const x of [-0.6, 0.6]) k.quad([x - 0.22, 0.3, 0.215], [x + 0.22, 0.3, 0.215], [x + 0.22, 0.6, 0.144], [x - 0.22, 0.6, 0.144]).quad([x + 0.22, 0.3, -0.215], [x - 0.22, 0.3, -0.215], [x - 0.22, 0.6, -0.144], [x + 0.22, 0.6, -0.144]);
   },
+  // balle de paille ronde, couchée
+  botte: (k) => {
+    k.move(0, 0.62, 0, Math.PI / 2).mt(0xd9b765, 0.98).cyl(0.62, 0.62, 1.2, 18, 0, -0.6);
+    k.mt(0xb8924a, 1).cyl(0.44, 0.44, 1.215, 14, 0, -0.6075).mt(0xe2c67c, 1).cyl(0.2, 0.2, 1.23, 10, 0, -0.615);
+    k.move();
+  },
+  // mur de pneus du circuit : trois piles de trois
+  pneus: (k) => {
+    for (const x of [-0.72, 0, 0.72])
+      for (let q = 0; q < 3; q++) {
+        const pale = (Math.round(x / 0.72) + q) % 2 === 0;
+        k.mt(pale ? 0xe9e7e0 : 0xb5281e, 0.8).add(new THREE.TorusGeometry(0.25, 0.115, 8, 16).rotateX(Math.PI / 2).translate(x, 0.12 + q * 0.23, 0));
+      }
+  },
+  // balise de virage : chevrons blancs sur fond noir, la pointe vers −x, des deux côtés
+  virage: (k) => {
+    k.mt(0x8d9396, 0.5).box(0.06, 1.35, 0.06, 0, 0.66, 0).mt(0x16181a, 0.6).box(0.96, 0.62, 0.03, 0, 1.42, 0);
+    k.mt(0xf6f5ef, 0.45, 0, 0.18);
+    for (const x of [-0.26, 0.06, 0.38])
+      for (const e of [-1, 1]) {
+        k.move(x - 0.1, 1.42 + e * 0.13, 0, 0, 0, e * 0.86).box(0.38, 0.11, 0.044);
+      }
+    k.move();
+  },
   boite: (k) => {
     k.mt(0x6b5a48, 0.9).box(0.09, 1, 0.09, 0, 0.5, 0).mt(0x2f3a45, 0.45).box(0.18, 0.2, 0.44, 0, 1.08, 0).mt(0xc23326, 0.5).box(0.02, 0.12, 0.05, 0.1, 1.2, -0.12);
   },
@@ -375,6 +474,9 @@ export const LOOSE: Record<string, { half: [number, number, number]; mass: numbe
   banc: { half: [0.85, 0.42, 0.26], mass: 48 },
   parasol: { half: [0.2, 1, 0.2], mass: 9 },
   boite: { half: [0.1, 0.58, 0.2], mass: 14 },
+  botte: { half: [0.6, 0.6, 0.6], mass: 240 },
+  pneus: { half: [1.05, 0.35, 0.36], mass: 75 },
+  virage: { half: [0.48, 0.85, 0.05], mass: 9 },
   // une fois descellés par un choc
   lampadaire: { half: [0.1, 4, 0.1], mass: 95 },
   feu: { half: [0.12, 3, 0.12], mass: 130 },

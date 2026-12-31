@@ -5,14 +5,16 @@ import { CityShadow } from '../render/cityShadow';
 import { LIGHT } from '../render/hdr';
 import { buildBuildings, buildSigns } from './buildings';
 import { animateMachines, buildFixtures, buildMachines, type Machines } from './fixtures';
+import { cape, lakeAt } from './country';
 import { kitMaterial } from './kit';
 import { planCity, type CityPlan, type Place } from './layout';
 import { Life } from './life';
-import { DrapedMesh } from './relief';
+import { DrapedMesh, LAND } from './relief';
 import { facadeMaterial, groundMaterial, signMaterial, type CityUniforms } from './materials';
 import { buildCityPhysics } from './physics';
 import { Soup } from './soup';
 import { buildStreets } from './streets';
+import { bend, placed, unbend } from './warp';
 
 /** La ville : un seul plan, dessiné et posé dans le moteur physique. */
 export class City {
@@ -58,12 +60,13 @@ export class City {
     add(board, this.signs);
     add(frame, facade);
     // assise sous les sols : bouche les coutures d'un pixel entre deux morceaux
-    for (const [x0, x1, z0, z1] of [[-574, 612, -1231, -237], [-599, 612, -236, 990], [668, 2400, -1231, 990], [612, 668, 152, 990]]) {
+    for (const [x0, x1, z0, z1] of [[-574, 612, -1231, -237], [-599, 612, -236, 340], [LAND.cw, 612, 340, 958], [668, LAND.cx, -1231, 958], [LAND.cx, LAND.ce, -1231, -237], [612, 668, 152, 958]] as const) {
       const [nx, nz] = [Math.max(1, Math.round((x1 - x0) / 420)), Math.max(1, Math.round((z1 - z0) / 420))];
       for (let i = 0; i < nx; i++)
         for (let j = 0; j < nz; j++) {
           const d = new DrapedMesh();
           d.rect(x0 + ((x1 - x0) * i) / nx, x0 + ((x1 - x0) * (i + 1)) / nx, z0 + ((z1 - z0) * j) / nz, z0 + ((z1 - z0) * (j + 1)) / nz, -0.14);
+          for (let k = 0; k < d.pos.length; k += 3) [d.pos[k], d.pos[k + 2]] = bend(d.pos[k], d.pos[k + 2]);
           const g = new THREE.BufferGeometry();
           g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(d.pos), 3));
           g.setIndex(d.idx);
@@ -72,9 +75,9 @@ export class City {
           this.group.add(m);
         }
     }
-    this.life = new Life(this.plan, physics, this.uniforms);
+    this.life = new Life({ ...this.plan, props: this.plan.props.map(placed), cars: this.plan.cars.map(placed) }, physics, this.uniforms);
     this.machines = buildMachines(this.plan, kitMaterial(this.uniforms));
-    this.group.add(this.life.group, this.machines.beams!, this.machines.wheel);
+    this.group.add(this.life.group, this.machines.beams!, this.machines.wheel, this.machines.rotors, this.machines.beacon);
 
     this.shadow = new CityShadow(renderer, sun, { x0: -700, x1: 1500, z0: -2150, z1: 500, top: 235 }, this.life.leafMap);
     for (const g of casters) {
@@ -91,6 +94,7 @@ export class City {
   setNight(on: boolean): void {
     this.uniforms.uNight.value = on ? 1 : 0;
     this.signs.emissiveIntensity = on ? 0.95 : 0.12;
+    this.machines.beacon.visible = on;
   }
 
   /** Vue technique : la ville reste là, assombrie, pour que les pièces ressortent. */
@@ -105,9 +109,12 @@ export class City {
   }
 
   /** Ambiance d'un endroit : part de ville (0 à 1) et distance au bord de l'eau (m). */
-  mood(x: number, z: number): { town: number; shore: number } {
-    const inside = Math.min(x + 560, 1080 - x, -230 - z, z + 1200);
-    return { town: Math.min(1, Math.max(0, (inside + 60) / 160)), shore: z < -236 ? x + 634 : x + 600 };
+  mood(X: number, Z: number): { town: number; shore: number } {
+    const [x, z] = unbend(X, Z);
+    const box = (x0: number, x1: number, z0: number, z1: number): number => Math.min(x - x0, x1 - x, z - z0, z1 - z);
+    const inside = Math.max(box(-560, 1000, -1200, -230), box(960, LAND.ce, -1200, -260) - 25, box(-290, LAND.cx, 200, 930) - 25, box(1500, 1880, -2420, -2050) - 40);
+    const wet = z < -1240 ? x + 590 + cape(z) : z < -236 ? x + 634 : x + 600;
+    return { town: Math.min(1, Math.max(0, (inside + 60) / 160)), shore: Math.min(wet, 160 * Math.max(0, lakeAt(x, z) - 1)) };
   }
 
   floor(x: number, z: number): number {
@@ -118,6 +125,7 @@ export class City {
     this.uniforms.uTime.value += dt;
     camera.getWorldDirection(this.look);
     // vue technique : le fond sombre cache tout au-delà de cent mètres
+    this.life.traffic.nose.copy(v.ch.fwd).multiplyScalar(v.spec.length / 2 - 0.9);
     this.life.update(dt, pos, v.ch.vel, camera, this.look, this.uniforms.uDim.value > 0.5 ? Math.min(this.scale, 0.3) : this.scale);
     animateMachines(this.machines, this.uniforms.uTime.value);
     this.shadow.update(pos);

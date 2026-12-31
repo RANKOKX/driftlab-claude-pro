@@ -7,8 +7,9 @@ import { Kit, kitMaterial } from './kit';
 import { EW, HILLS_Z, NS, type CityPlan, type PropKind } from './layout';
 import type { CityUniforms } from './materials';
 import { Pool } from './pools';
-import { LOOSE, SHAPES, WIND, bush, hedge, leafMaterial, leafTexture, palmCrown, palmTrunk, treeCrown, treeTrunk } from './propShapes';
+import { LOOSE, SHAPES, WIND, bush, hedge, leafMaterial, leafTexture, palmCrown, palmTrunk, pineCrown, pineTrunk, rock, treeCrown, treeTrunk } from './propShapes';
 import { CYCLE, Traffic, lightOffset, type TrafficCar } from './traffic';
+import { unbend } from './warp';
 
 /** Objet qu'on peut bousculer : il dort dans le moteur physique tant que la voiture est proche, et prend vie au premier choc. */
 interface Mover {
@@ -43,7 +44,7 @@ const LEAF = [0x7d9a52, 0x9aa861, 0xa98bd0]; // ficus, olivier, jacaranda en fle
 const LEAF_HILL = 0x6f7c47;
 const CLOTH = [0xd9412f, 0x2f7f9e, 0xf0b429, 0x3f9b6c, 0xc75b9b];
 
-/** Tout ce qui se trouve dans la rue : arbres, mobilier, voitures garées, circulation, feux. */
+/** Tout ce qui se trouve dans la rue : arbres, mobilier, voitures garées, circulation, feux. `plan` : objets déjà placés dans le monde. */
 export class Life {
   readonly group = new THREE.Group();
   readonly traffic: Traffic;
@@ -93,13 +94,17 @@ export class Life {
     const palms = by.get('palmier') ?? [];
     add('palmier', [new Pool(palmTrunk(), palmTrunk(true), kit, palms, [85, 620]), new Pool(palmCrown(), palmCrown(true), leaf, palms, [85, 620])], [kit, leaf], [false, true], true);
     const trees = (by.get('arbre') ?? []).map((p) => ({ ...p, tint: p.v === 2 && p.z < HILLS_Z ? LEAF_HILL : LEAF[p.v % 3] }));
-    add('arbre', [new Pool(treeTrunk(), null, kit, trees, [140, 140]), new Pool(treeCrown(), treeCrown(true), leaf, trees, [70, 700], 2600)], [kit, leaf], [false, true], true);
+    add('arbre', [new Pool(treeTrunk(), null, kit, trees, [200, 200]), new Pool(treeCrown(), treeCrown(true), leaf, trees, [70, 700], 2600)], [kit, leaf], [false, true], true);
     const hedges = (by.get('haie') ?? []).map((p) => ({ ...p, s: 1, long: p.s, tint: 0xffffff }));
     add('haie', [new Pool(hedge(), null, leaf, hedges, [260, 260])], [leaf], [true], true);
     const scrub = (by.get('buisson') ?? []).map((p) => ({ ...p, tint: [0x66703f, 0x7a7a48, 0x565f3a][p.v] }));
     add('buisson', [new Pool(bush(), bush(true), leaf, scrub, [80, 620], 4200)], [leaf], [true], true);
+    const pines = (by.get('sapin') ?? []).map((p) => ({ ...p, tint: [0x7f9a78, 0x6c8a6d, 0x8f9f74][p.v % 3] }));
+    add('sapin', [new Pool(pineTrunk(), null, kit, pines, [230, 230], 1200), new Pool(pineCrown(), pineCrown(true), leaf, pines, [75, 760], 3000)], [kit, leaf], [false, true], true);
+    const stones = (by.get('rocher') ?? []).map((p) => ({ ...p, tint: [0xa39a8b, 0x8f8a80, 0xb0a18a][p.v % 3] }));
+    add('rocher', [new Pool(rock(), null, kit, stones, [260, 260], 1400)], [kit], [false], true);
     // ------------------------------------------------------------ mobilier
-    const reach: Record<string, number> = { lampadaire: 420, feu: 320, abribus: 260, pompe: 200, parasol: 240, cabine: 400, barriere: 220, cone: 140 };
+    const reach: Record<string, number> = { virage: 260, botte: 320, pneus: 420, lampadaire: 420, feu: 320, abribus: 260, pompe: 200, parasol: 240, cabine: 400, barriere: 220, cone: 140 };
     for (const [kind, draw] of Object.entries(SHAPES)) {
       const list = (by.get(kind as PropKind) ?? []).map((p) => ({ ...p, tint: kind === 'parasol' ? CLOTH[p.v % 5] : undefined }));
       if (!list.length) continue;
@@ -234,8 +239,9 @@ export class Life {
     g.setAttribute('aLamp', new THREE.BufferAttribute(new Float32Array(phase), 1));
     const off = new Float32Array(masts.length);
     masts.forEach((p, k) => {
-      const i = nearest(NS.map((s) => s.at), p.x);
-      const j = nearest(EW.map((s) => s.at), p.z);
+      const [px, pz] = unbend(p.x, p.z);
+      const i = nearest(NS.map((s) => s.at), px);
+      const j = nearest(EW.map((s) => s.at), pz);
       off[k] = lightOffset(i, j) + p.v * (CYCLE / 2);
       this.signalAt.push({ i: k, n: 0 });
     });
@@ -403,7 +409,10 @@ export class Life {
     }
     for (const s of this.series.values()) for (const q of s.moving) this.flush(q);
     // ------------------------------------------------------------ circulation
-    for (const c of this.traffic.cars) if (c.body) this.crumple(c.body, player, c.dent);
+    for (const c of this.traffic.cars) if (c.body) {
+      c.knock = Math.max(c.knock, c.body.struck ?? 0);
+      this.crumple(c.body, player, c.dent);
+    }
     this.traffic.update(dt, this.wanted, player.x, player.y, player.z, vel, look);
     this.drawTraffic();
     this.drawBlobs(cam.position);

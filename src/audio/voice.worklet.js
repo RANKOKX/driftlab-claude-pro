@@ -68,7 +68,7 @@ class Tube {
 }
 
 /** Grandeurs envoyées par le jeu à chaque image ; elles sont lissées ici pour ne jamais claquer. */
-const KEYS = ['omega', 'load', 'engine', 'effect', 'inside', 'near', 'behind', 'starter', 'squeal', 'squealHz', 'slide', 'road', 'wind', 'flap', 'wheelHz', 'grind', 'hiss', 'horn', 'abs', 'whine', 'whineHz', 'rough', 'knock', 'whistle', 'whistleHz', 'vent', 'blower', 'blowerHz', 'motor', 'motorHz', 'motorLoad'];
+const KEYS = ['omega', 'load', 'engine', 'effect', 'inside', 'near', 'behind', 'starter', 'squeal', 'squealHz', 'slide', 'road', 'wind', 'flap', 'wheelHz', 'grind', 'hiss', 'horn', 'abs', 'whine', 'whineHz', 'rough', 'knock', 'whistle', 'whistleHz', 'vent', 'blower', 'blowerHz', 'motor', 'motorHz', 'motorLoad', 'loud'];
 
 class Voice extends AudioWorkletProcessor {
   constructor() {
@@ -76,6 +76,10 @@ class Voice extends AudioWorkletProcessor {
     this.goal = Object.fromEntries(KEYS.map((k) => [k, 0]));
     this.v = { ...this.goal };
     this.goal.squealHz = this.v.squealHz = 800;
+    this.goal.loud = this.v.loud = 1;
+    this.notes = [415, 522];
+    this.hornStep = 0;
+    this.hornTime = 0;
     this.deg = 0;
     this.offsets = [0, 540, 180, 360];
     this.ex = [];
@@ -113,7 +117,7 @@ class Voice extends AudioWorkletProcessor {
     this.flapLow = new Low(160);
     this.absPhase = 0;
     this.absLow = new Low(300);
-    this.horn = [0, 0];
+    this.horn = new Float64Array(8);
     this.hornLow = new Low(2400);
     this.whinePhase = 0;
     this.starterPhase = 0;
@@ -124,6 +128,10 @@ class Voice extends AudioWorkletProcessor {
 
   receive(m) {
     if (m.type === 'state') Object.assign(this.goal, m.p);
+    else if (m.type === 'horn') {
+      this.notes = m.notes.slice(0, 8);
+      this.hornStep = m.step;
+    }
     else if (m.type === 'cycle') {
       this.ex = m.ex;
       this.inl = m.inl;
@@ -167,6 +175,7 @@ class Voice extends AudioWorkletProcessor {
       y = s * (0.22 * Math.sin(TAU * 96 * t + 0.6 * Math.sin(TAU * 11 * t)) + h.low.run(n) * 0.3 * (0.5 + 0.5 * Math.sin(TAU * 14 * t)) + h.band.run(n) * (Math.sin(TAU * 5.2 * t) > 0.8 ? 0.8 : 0.1)) + (t > 1.68 ? Math.sin(TAU * 70 * t) * Math.exp(-(t - 1.68) * 30) * 0.9 : 0);
     } else if (h.kind === 'neon') y = (h.band.run(n) * 1.2 + Math.sin(TAU * 1150 * t) * 0.3) * Math.exp(-t * 70) + Math.sin(TAU * 100 * t) * (Math.sin(TAU * 200 * t) > 0 ? 1 : -0.4) * 0.07 * Math.exp(-t * 3.2);
     else if (h.kind === 'pose') y = Math.sin(TAU * (48 + 36 * Math.exp(-t * 26)) * t) * Math.exp(-t * 12) * 1.1 + h.low.run(n) * Math.exp(-t * 30) * 0.6 + h.band.run(n) * Math.exp(-t * 18) * 0.25;
+    else if (h.kind === 'petarade') y = (Math.tanh(4 * n * Math.exp(-t * 90)) * 0.9 + h.low.run(n) * Math.exp(-t * 38) * 1.6 + Math.sin(TAU * (120 + 160 * Math.exp(-t * 70)) * t) * Math.exp(-t * 42) * 0.9) * 0.9;
     else if (h.kind === 'levier') y = (Math.sin(TAU * 410 * t) * 0.35 + h.band.run(n) * 0.9) * Math.exp(-t * 85) + Math.sin(TAU * 130 * t) * Math.exp(-t * 45) * 0.5;
     else y = (n * 0.5 + Math.sin(TAU * 2300 * t)) * Math.exp(-t * 420); // relais
     return y * h.a;
@@ -187,8 +196,10 @@ class Voice extends AudioWorkletProcessor {
     const rpm = (v.omega * 30) / Math.PI;
     for (const p of this.pipeLow) p.set(900 + 1500 * v.load);
     this.whistleBand.set(v.whistleHz, 9);
-    this.muffler[0].set(900 + 2300 * v.load + 0.12 * rpm);
-    this.muffler[1].set(1500 + 1500 * v.load);
+    // une ligne libre laisse passer les aigus, un gros silencieux les étouffe
+    const free = Math.max(0.4, v.loud);
+    this.muffler[0].set((900 + 2300 * v.load + 0.12 * rpm) * Math.sqrt(free));
+    this.muffler[1].set((1500 + 1500 * v.load) * free);
     const sqf = v.squealHz;
     this.sq[0].set(sqf, 16);
     this.sq[1].set(sqf * 1.47, 18);
@@ -260,7 +271,7 @@ class Voice extends AudioWorkletProcessor {
         const front = (inhale * (0.25 + 0.75 * v.load) + clatter) * (1 - 0.55 * v.behind);
         const open = exh + 0.7 * front;
         const shut = this.cabin[1].run(this.cabin[0].run(exh + front * 1.1)) * 0.62 + 0.2 * (exh + front) + 0.2 * clatter;
-        eng = (open * (1 - cab) + shut * cab) * 0.9;
+        eng = (open * (1 - cab) + shut * cab) * 0.9 * (0.45 + 0.55 * v.loud);
       }
       if (v.whine > 0.002) {
         this.whinePhase = (this.whinePhase + v.whineHz / fs) % 1;
@@ -317,10 +328,22 @@ class Voice extends AudioWorkletProcessor {
         f += this.absLow.run(this.absPhase < 0.12 ? n * 2 + 1 : 0) * v.abs * 0.5;
       }
       if (v.horn > 0.01) {
-        this.horn[0] = (this.horn[0] + 415 / fs) % 1;
-        this.horn[1] = (this.horn[1] + 522 / fs) % 1;
-        f += this.hornLow.run(Math.tanh(3 * Math.sin(TAU * this.horn[0])) + Math.tanh(3 * Math.sin(TAU * this.horn[1]))) * v.horn * 0.2;
-      }
+        const N = this.notes.length;
+        let h = 0;
+        if (this.hornStep > 0) {
+          // mélodie : une note après l'autre, chacune sur trois trompes
+          this.hornTime += 1 / fs;
+          const k = Math.floor(this.hornTime / this.hornStep) % N;
+          this.horn[0] = (this.horn[0] + this.notes[k] / fs) % 1;
+          this.horn[1] = (this.horn[1] + (this.notes[k] * 0.5) / fs) % 1;
+          h = Math.tanh(3 * Math.sin(TAU * this.horn[0])) + 0.8 * Math.tanh(3 * Math.sin(TAU * this.horn[1]));
+        } else
+          for (let q = 0; q < N; q++) {
+            this.horn[q] = (this.horn[q] + this.notes[q] / fs) % 1;
+            h += Math.tanh(3 * Math.sin(TAU * this.horn[q]));
+          }
+        f += this.hornLow.run(h / Math.sqrt(N / 2)) * v.horn * 0.2;
+      } else this.hornTime = 0;
       for (const h of this.hits) f += this.impact(h) * 0.8;
       f *= 1 - 0.45 * cab;
       const y = (eng * engine + f * fx) * v.near;

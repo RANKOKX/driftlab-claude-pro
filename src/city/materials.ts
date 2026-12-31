@@ -229,6 +229,25 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
             // parking : épis perpendiculaires de part et d'autre d'une allée
             o.x += rep(x, 2.75, 1.375, 0.1) * step(3.2, abs(s)) * step(abs(s), 8.2);
           } else if (k < 8.5) o.x += 0.55 * max(rep(x + 5.0, 10.0, 5.0, 0.07), rep(s + 5.0, 10.0, 5.0, 0.07));
+          else if (k < 9.5) {
+            // route de campagne : rives blanches ; axe jaune, double et continu dans les virages (L = 1)
+            float w = vSol.y * 0.5;
+            o.x += ln(a, w - 0.32, 0.12);
+            if (w > 4.0) o.y += L > 0.5 ? ln(a, 0.13, 0.1) : ln(x, 0.0, 0.12) * dash(s, 12.0, 4.0);
+          } else if (k < 10.5) {
+            // voie rapide : deux fois deux voies
+            o.y += ln(a, 0.3, 0.12);
+            o.x += ln(a, 4.15, 0.13) * dash(s, 12.0, 3.5) + ln(a, 7.85, 0.15);
+          } else if (k < 11.5) o.x += ln(a, vSol.y * 0.5 - 0.14, 0.18);
+          else if (k < 12.5) {
+            // piste d'envol : axe, bords, peignes des seuils, plots de toucher
+            o.x += ln(x, 0.0, 0.9) * dash(s, 50.0, 30.0) * step(70.0, e) + ln(a, 17.6, 0.5);
+            o.x += rep(a, 3.4, 1.7, 1.8) * step(a, 15.5) * step(0.6, a) * ln(e, 24.0, 30.0) + ln(a, 6.5, 3.2) * ln(e, 190.0, 40.0);
+          } else if (k < 13.5) {
+            // rue de banlieue
+            o.y += open * ln(x, 0.0, 0.1) * dash(s, 9.0, 3.0);
+            o.x += ln(e, 1.6, 0.35) * step(0.0, x * side) * step(a, vSol.y * 0.5 - 0.4);
+          }
           return min(o, vec2(1.0));
         }`,
       )
@@ -245,12 +264,22 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
           vec4 n2 = texture(uSolN, vec3(uvw.yx * 0.37 + 0.31, ly)); gNor = vec4(0.5 + (gNor.xy - 0.5) * 0.8 + (n2.yx - 0.5) * 0.5, mix(gNor.ba, n2.ba, 0.42));
         }
         vec3 sol = t1.rgb * (0.82 + 0.36 * macro);
-        if (vWp.z < -1236.0 && ly > 3.5 && ly < 4.5) {
-          // maquis vu de loin : touffes sombres, d'autant plus serrées que la terre est verte (couleur du sommet)
-          float vert = clamp((vColor.g - vColor.r) * 5.0 + 0.32, 0.0, 1.0);
-          float t = vn(vWp.xz * 0.33) * 0.3 + vn(vWp.xz * 0.95 + 7.0) * 0.3 + vn(vWp.xz * 2.7) * 0.22 + vn(vWp.xz * 0.08) * 0.28;
-          float touffe = smoothstep(0.7 - 0.36 * vert, 0.88 - 0.3 * vert, t);
+        if (vRoad.w < -0.5) {
+          // campagne : terre nue et herbe se mêlent d'après le sommet (x : herbe, y : maquis, z : sillons)
+          float n1 = vn(vWp.xz * 0.33), n2 = vn(vWp.xz * 0.95 + 7.0), n3 = vn(vWp.xz * 2.7);
+          float herbe = smoothstep(0.34, 0.66, vRoad.x + (n1 - 0.5) * 0.55 + (n2 - 0.5) * 0.4 + (n3 - 0.5) * 0.22);
+          if (herbe > 0.0 && ly > 3.5) {
+            vec4 h1 = texture(uSol, vec3(uvw, 2.0));
+            vec4 hn = texture(uSolN, vec3(uvw, 2.0));
+            sol = mix(sol, mix(h1.rgb, texture(uSol, vec3(uvw.yx * 0.37 + 0.31, 2.0)).rgb, 0.42) * (0.82 + 0.36 * macro), herbe);
+            gNor = mix(gNor, hn, herbe);
+          }
+          // maquis vu de loin : touffes sombres, d'autant plus serrées que la pente est verte
+          float t = n1 * 0.3 + n2 * 0.3 + n3 * 0.22 + vn(vWp.xz * 0.08) * 0.28;
+          float touffe = smoothstep(0.7 - 0.36 * vRoad.y, 0.88 - 0.3 * vRoad.y, t) * smoothstep(0.02, 0.2, vRoad.y);
           sol = mix(sol, vec3(0.075, 0.092, 0.04) * (0.6 + 0.9 * vn(vWp.xz * 5.3)), touffe * 0.78);
+          // sillons des champs
+          if (vRoad.z > 0.02) sol *= 1.0 + vRoad.z * (0.16 - 0.52 * rep(dot(vWp.xz, vec2(0.9578, 0.2873)) + 0.3 * n1, 1.7, 0.0, 0.62));
         }
         gHeight = t1.a; gRough = gNor.b; gPaint = 0.0; sol *= mix(1.0, gNor.a, ly < 0.5 ? 0.25 : 0.55);
         if (ly < 0.5) {
@@ -258,14 +287,16 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
           vec2 c = floor(vWp.xz / vec2(9.0, 5.0));
           float patchy = step(0.86, h21(c)) * step(0.12, fract(vWp.x / 9.0)) * step(0.12, fract(vWp.z / 5.0));
           sol *= 1.0 - 0.32 * patchy;
-          if (vRoad.w > 0.5 && vRoad.w < 6.5) {
+          if ((vRoad.w > 0.5 && vRoad.w < 6.5) || (vRoad.w > 8.5 && vRoad.w < 10.5) || vRoad.w > 12.5) {
             float a = abs(vRoad.x);
-            float lane = vRoad.w < 1.5 ? abs(a - 2.1) : vRoad.w < 2.5 ? min(abs(a - 2.0), abs(a - 5.7)) : vRoad.w < 3.5 ? min(abs(vRoad.x + 4.0), abs(vRoad.x + 0.45)) : vRoad.w < 4.5 ? min(min(abs(a - 2.8), abs(a - 6.4)), abs(a - 10.0)) : a;
+            float lane = vRoad.w < 1.5 ? abs(a - 2.1) : vRoad.w < 2.5 ? min(abs(a - 2.0), abs(a - 5.7)) : vRoad.w < 3.5 ? min(abs(vRoad.x + 4.0), abs(vRoad.x + 0.45)) : vRoad.w < 4.5 ? min(min(abs(a - 2.8), abs(a - 6.4)), abs(a - 10.0)) : vRoad.w < 6.5 ? a : vRoad.w < 9.5 ? abs(a - vSol.y * 0.24) : vRoad.w < 10.5 ? min(abs(a - 2.2), abs(a - 6.0)) : abs(a - 1.75);
             sol *= 1.0 - 0.13 * exp(-pow((lane - 0.78) / 0.24, 2.0)) - 0.17 * exp(-pow(lane / 0.3, 2.0)) * (0.5 + 0.5 * macro);
-            // plaques d'égout
+            // plaques d'égout (en ville)
+            if (vRoad.w < 3.5 || vRoad.w > 12.5) {
             vec2 g = vec2(vRoad.x - (vRoad.w < 1.5 ? 1.2 : -3.0), mod(vRoad.y, 41.0) - 20.0);
             float r = length(g);
             sol = mix(sol, vec3(0.16) * (0.8 + 0.5 * step(0.5, fract(atan(g.y, g.x) * 2.55))), step(r, 0.34) * step(0.3, r) + 0.75 * step(r, 0.3));
+            }
           }
         }
         vec2 pt = paint(vRoad);
@@ -297,16 +328,17 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
           // nappes de lumière des lampadaires, exactement sous chacun d'eux (voir la pose du mobilier)
           float k = vRoad.w;
           float pool = 0.0;
-          if (k > 0.5 && k < 3.5) {
+          if ((k > 0.5 && k < 3.5) || k > 12.5) {
             float P = vRoad.z / max(floor(vRoad.z / 31.0), 1.0);
             float hw = vSol.y * 0.5 - 1.4;
             float m = mod(vRoad.y, P);
             float a = min(abs(m - 0.25 * P), P - abs(m - 0.25 * P));
             float b = min(abs(m - 0.7 * P), P - abs(m - 0.7 * P));
             pool = exp(-(a * a + (vRoad.x - hw) * (vRoad.x - hw)) / 34.0);
-            if (k < 2.5) pool += exp(-(b * b + (vRoad.x + hw) * (vRoad.x + hw)) / 34.0);
+            if (k < 2.5 || k > 12.5) pool += exp(-(b * b + (vRoad.x + hw) * (vRoad.x + hw)) / 34.0);
           } else if (k > 3.5 && k < 5.5) pool = 0.22;
-          float town = step(vWp.z, -170.0) * step(-1240.0, vWp.z) * step(-575.0, vWp.x) * step(vWp.x, 1130.0) * step(-0.5, vWp.y);
+          float town = step(-575.0, vWp.x) * step(-0.5, vWp.y) * max(step(vWp.z, -170.0) * step(-1240.0, vWp.z) * step(vWp.x, 2340.0), step(200.0, vWp.z) * step(vWp.z, 930.0) * step(-290.0, vWp.x) * step(vWp.x, 1200.0));
+          if (vRoad.w < -0.5) town = 0.0;
           totalEmissiveRadiance += uNight * (1.0 - uDim) * town * diffuseColor.rgb * vec3(1.0, 0.67, 0.36) * (0.13 + 1.9 * pool);
         }`,
       );

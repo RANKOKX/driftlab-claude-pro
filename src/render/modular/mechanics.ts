@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DEG, TAU, clamp, smoothstep } from '../../sim/math';
 import type { Vehicle } from '../../sim/vehicle';
+import type { TipStyle } from '../../garage/parts';
 import type { MotorPlace } from '../../vehicles/types';
 import type { Station } from '../cockpit';
 import { FlowLine, tubeOf, type Focus, type System, type Tag } from '../focus';
@@ -89,7 +90,7 @@ export class ModularMechanics implements MechView {
   /** Sol de la caisse (y châssis). */
   private readonly floor: number;
 
-  constructor(private readonly v: Vehicle, private readonly m: Materials, private readonly t: TechMaterials, private readonly focus: Focus, private readonly parent: THREE.Object3D, private readonly desk: Station) {
+  constructor(private readonly v: Vehicle, private readonly m: Materials, private readonly t: TechMaterials, private readonly focus: Focus, private readonly parent: THREE.Object3D, private readonly desk: Station, private readonly tipStyle: TipStyle = 'origine') {
     const spec = v.spec;
     const lay = spec.layout!;
     const c: Ctx = { v, m, t, focus };
@@ -669,16 +670,50 @@ export class ModularMechanics implements MechView {
     const R = clamp(r * 1.25, 0.032, 0.048);
     const tips: G[] = [];
     const holes: G[] = [];
-    for (const [x, yy, z] of ends) {
+    const kind = this.tipStyle;
+    // sorties doublées : deux embouts côte à côte au bout de chaque tube
+    const outs2 = kind === 'doubles' ? ends.flatMap(([x, yy, z]) => [-1, 1].map((e): P3 => [x, yy, z + e * R * 0.98])) : ends;
+    const K = kind === 'gros' ? R * 1.42 : kind === 'doubles' ? R * 0.86 : R;
+    for (const [x, yy, z] of outs2) {
+      this.tips.push([kind === 'caches' ? tail + 0.12 : tail, tipY, z]);
+      if (kind === 'caches') continue;
+      if (kind === 'carres') {
+        const s = new THREE.Shape();
+        const rect = (q: THREE.Shape | THREE.Path, w: number, h: number, c: number): void => {
+          q.moveTo(-w + c, -h);
+          q.lineTo(w - c, -h);
+          q.quadraticCurveTo(w, -h, w, -h + c);
+          q.lineTo(w, h - c);
+          q.quadraticCurveTo(w, h, w - c, h);
+          q.lineTo(-w + c, h);
+          q.quadraticCurveTo(-w, h, -w, h - c);
+          q.lineTo(-w, -h + c);
+          q.quadraticCurveTo(-w, -h, -w + c, -h);
+        };
+        rect(s, R * 1.75, R * 0.92, R * 0.35);
+        const h = new THREE.Path();
+        rect(h, R * 1.6, R * 0.78, R * 0.28);
+        s.holes.push(h);
+        tips.push(new THREE.ExtrudeGeometry(s, { depth: 0.13, bevelEnabled: true, bevelSize: 0.0015, bevelThickness: 0.0015, bevelSegments: 2 }).rotateY(-Math.PI / 2).translate(tail + 0.118, tipY, z));
+        holes.push(new THREE.BoxGeometry(0.004, R * 1.5, R * 3.1).translate(tail + 0.05, tipY, z));
+        continue;
+      }
+      if (kind !== 'origine') {
+        tips.push(new THREE.TubeGeometry(smooth([v3(x, yy, z), v3((x + tail) / 2, (yy + tipY) / 2, z), v3(tail + 0.07, tipY, z), v3(tail - 0.022, tipY, z)]), 24, K * 0.94, 26, false));
+        tips.push(new THREE.TorusGeometry(K * 0.96, 0.0052, 12, 34).rotateY(Math.PI / 2).translate(tail - 0.022, tipY, z));
+        holes.push(cyl(K * 0.9, 0.004, 'x', 26).translate(tail + 0.05, tipY, z));
+        continue;
+      }
       tips.push(new THREE.TubeGeometry(smooth([v3(x, yy, z), v3((x + tail) / 2, (yy + tipY) / 2, z), v3(tail + 0.07, tipY, z), v3(tail - 0.012, tipY, z)]), 24, R * 0.9, 18, false));
       tips.push(new THREE.TorusGeometry(R * 0.93, 0.0042, 10, 28).rotateY(Math.PI / 2).translate(tail - 0.012, tipY, z));
       holes.push(cyl(R * 0.86, 0.004, 'x', 22).translate(tail + 0.05, tipY, z));
-      this.tips.push([tail, tipY, z]);
     }
     const g = new THREE.Group();
-    const tm = new THREE.Mesh(setUV(merge(tips), 5), m.chrome);
-    tm.castShadow = true;
-    g.add(tm, new THREE.Mesh(merge(holes), new THREE.MeshBasicMaterial({ color: 0x050505 })));
+    if (tips.length) {
+      const tm = new THREE.Mesh(setUV(merge(tips), 5), kind === 'noirs' ? new THREE.MeshStandardMaterial({ color: 0x131417, roughness: 0.3, metalness: 0.7 }) : m.chrome);
+      tm.castShadow = true;
+      g.add(tm, new THREE.Mesh(merge(holes), new THREE.MeshBasicMaterial({ color: 0x050505 })));
+    }
     this.outer.push(g);
     at.exhaust = v3(...(ends[0] ?? [tail, y, 0]));
     return mat;

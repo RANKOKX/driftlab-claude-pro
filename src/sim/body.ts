@@ -341,28 +341,37 @@ export class CrashBody {
    * Un pas de choc. Retourne l'impulsion (N·s) et le moment d'impulsion (N·m·s) à appliquer à la voiture, ou `null` sans contact.
    * @param absent panneaux ouverts ou arrachés : leurs points ne touchent plus rien.
    */
-  private readonly grid = new Float64Array(49);
-  private gx = 0;
-  private gz = 0;
+  private readonly grid = new Float64Array(64);
+  private readonly old = new Float64Array(64);
+  private ix = NaN;
+  private iz = NaN;
+  private from: Terrain | null = null;
 
-  /** Relève le relief autour d'un point : 7 × 7 hauteurs espacées de 1,1 m. */
+  /** Relève le relief autour d'un point : 8 × 8 hauteurs espacées de 1,1 m, sur un quadrillage fixe : en roulant, seuls les nouveaux points sont calculés. */
   private sample(t: Terrain, x: number, z: number): true {
-    this.gx = x - 3.3;
-    this.gz = z - 3.3;
-    for (let j = 0; j < 7; j++) for (let i = 0; i < 7; i++) this.grid[7 * j + i] = t.height(this.gx + 1.1 * i, this.gz + 1.1 * j);
+    const [i0, j0] = [Math.floor(x / 1.1) - 3, Math.floor(z / 1.1) - 3];
+    if (t === this.from && i0 === this.ix && j0 === this.iz) return true;
+    const [di, dj] = t === this.from ? [i0 - this.ix, j0 - this.iz] : [99, 99];
+    this.old.set(this.grid);
+    for (let j = 0; j < 8; j++)
+      for (let i = 0; i < 8; i++) {
+        const [a, b] = [i + di, j + dj];
+        this.grid[8 * j + i] = a >= 0 && a < 8 && b >= 0 && b < 8 ? this.old[8 * b + a] : t.height((i0 + i) * 1.1, (j0 + j) * 1.1);
+      }
+    [this.ix, this.iz, this.from] = [i0, j0, t];
     return true;
   }
 
   private landHeight(x: number, z: number): number {
-    const u = Math.min(Math.max((x - this.gx) / 1.1, 0), 5.999);
-    const v = Math.min(Math.max((z - this.gz) / 1.1, 0), 5.999);
+    const u = Math.min(Math.max(x / 1.1 - this.ix, 0), 6.999);
+    const v = Math.min(Math.max(z / 1.1 - this.iz, 0), 6.999);
     const i = Math.floor(u);
     const j = Math.floor(v);
     const a = u - i;
     const b = v - j;
     const g = this.grid;
-    const k = 7 * j + i;
-    return (g[k] * (1 - a) + g[k + 1] * a) * (1 - b) + (g[k + 7] * (1 - a) + g[k + 8] * a) * b;
+    const k = 8 * j + i;
+    return (g[k] * (1 - a) + g[k + 1] * a) * (1 - b) + (g[k + 8] * (1 - a) + g[k + 9] * a) * b;
   }
 
   step(dt: number, ch: ChassisState, mass: number, inertia: { roll: number; yaw: number; pitch: number }, props: readonly Prop[], wheels: readonly WheelContact[], absent: (id: PanelId) => boolean, terrain: Terrain = FLAT): { J: Vector3; L: Vector3 } | null {
@@ -410,7 +419,7 @@ export class CrashBody {
     const relief = terrain.relief(ch.pos.x, ch.pos.z);
     const ground = ch.pos.y - low - floor < 0.02 + relief;
     // relief naturel : relevé une fois sur une petite grille, puis lu entre les mailles (des milliers de lectures par pas)
-    const land = ground && relief > 0.3 ? this.sample(terrain, ch.pos.x, ch.pos.z) : null;
+    const land = ground && (relief > 0.3 || terrain.slow?.(ch.pos.x, ch.pos.z)) ? this.sample(terrain, ch.pos.x, ch.pos.z) : null;
     if (!near.length && !ground) return null;
 
     const h = dt / SUB;

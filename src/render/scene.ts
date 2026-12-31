@@ -143,6 +143,10 @@ export class GameScene {
   private head: readonly [number, number, number] = [1.8, 0.2, 0.7];
   private drop = 0.5;
 
+  /** Couleur des phares choisie au garage. */
+  tintBeams(hex: string): void {
+    for (const s of this.beams) s.color.set(hex);
+  }
   updateBeams(v: Vehicle): void {
     this.beams.forEach((s, i) => {
       const b = i ? v.harness.beamR : v.harness.beamL;

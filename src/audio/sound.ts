@@ -2,6 +2,8 @@ import { RAD_TO_RPM, clamp, smoothstep } from '../sim/math';
 import { valveArea, valveLift } from '../sim/engine';
 import type { Vehicle } from '../sim/vehicle';
 import { SURFACES } from '../sim/surfaces';
+import type { CarConfig } from '../garage/config';
+import { EXHAUSTS, HORNS, byId } from '../garage/parts';
 import type { Settings } from '../ui/settings';
 import { CitySound } from './citySound';
 
@@ -64,9 +66,24 @@ export class Sound {
       this.node = node;
       this.gain = gain;
       this.city = new CitySound(ctx, gain);
+      if (this.tune) node.port.postMessage(this.tune);
     } catch (err) {
       console.warn('[son] indisponible :', err);
     }
+  }
+
+  /** Voix choisie au garage : volume de l'échappement, claquements, notes du klaxon. */
+  private loud = 1;
+  dress(c: CarConfig): void {
+    this.loud = byId(EXHAUSTS, c.exhaust).loud;
+    const h = byId(HORNS, c.horn);
+    this.tune = { type: 'horn', notes: h.notes, step: h.step ?? 0 };
+    this.node?.port.postMessage(this.tune);
+  }
+  private tune: { type: 'horn'; notes: number[]; step: number } | null = null;
+  /** Claquement dans l'échappement. */
+  bang(a: number): void {
+    this.play('petarade', a);
   }
 
   /** Bruits du garage : porte qui se lève, néon qui s'allume, voiture reposée sur ses roues. */
@@ -74,7 +91,7 @@ export class Sound {
     this.play(kind, a);
   }
 
-  private play(kind: 'choc' | 'verre' | 'pneu' | 'porte' | 'levier' | 'relais' | 'rideau' | 'neon' | 'pose', a: number): void {
+  private play(kind: 'choc' | 'verre' | 'pneu' | 'porte' | 'levier' | 'relais' | 'rideau' | 'neon' | 'pose' | 'petarade', a: number): void {
     this.node?.port.postMessage({ type: 'hit', kind, a: clamp(a, 0, 1.6) });
   }
 
@@ -196,6 +213,7 @@ export class Sound {
       grind,
       hiss: Math.min(hiss, 1),
       horn: clamp(v.harness.get('klaxon').I / 4, 0, 1),
+      loud: this.loud * (v.driveMode === 'sport' ? 1.2 : v.driveMode === 'eco' ? 0.82 : 1) * (v.nitroOn ? 1.25 : 1),
       abs: v.brakes.absActive.some(Boolean) && speed > 1.5 ? 1 : 0,
       whine: (g.gear === -1 ? 1 : 0.22) * smoothstep(40, 260, Math.abs(v.inputOmega)) * clamp(Math.abs(v.clutchTorque) / 160, 0.1, 1),
       whineHz: clamp((Math.abs(v.inputOmega) / 6.283) * g.spec.inputStage[0] * rate, 10, 4200),

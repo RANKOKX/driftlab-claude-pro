@@ -4,7 +4,7 @@ import type { Design, PartId } from './build';
 import type { BodySurface, Vtx } from './surface';
 
 /** Matières de l'habitacle. */
-export type InMat = 'cuir' | 'accent' | 'moquette' | 'plafond' | 'plastique' | 'bac';
+export type InMat = 'filet' | 'couture' | 'sangle' | 'coque' | 'cuir' | 'accent' | 'moquette' | 'plafond' | 'plastique' | 'bac';
 export interface InPiece {
   mat: InMat;
   part: PartId;
@@ -55,7 +55,7 @@ const mirror = (g: THREE.BufferGeometry): THREE.BufferGeometry => {
   const o = g.clone();
   const p = o.getAttribute('position') as THREE.BufferAttribute;
   for (let i = 0; i < p.count; i++) p.setZ(i, -p.getZ(i));
-  const ix = Array.from(o.index!.array);
+  const ix = o.index ? Array.from(o.index.array) : Array.from({ length: p.count }, (_, i) => i);
   for (let i = 0; i < ix.length; i += 3) [ix[i], ix[i + 1]] = [ix[i + 1], ix[i]];
   o.setIndex(ix);
   o.computeVertexNormals();
@@ -71,6 +71,12 @@ export interface InteriorInput {
   floor: number;
   /** Tunnel central : arbre de transmission ou batterie. */
   tunnel: boolean;
+  /** Baquets et harnais ; banquette arrière ; habitacle de course : tôle nue, un seul siège. */
+  bucket?: boolean;
+  /** Filets de LED le long des portières. */
+  led?: boolean;
+  rear?: boolean;
+  bare?: boolean;
 }
 
 /** Sièges, contre-portes, plancher, ciel de toit et bacs de coffre, taillés à la forme intérieure de cette carrosserie. */
@@ -110,13 +116,45 @@ export function buildInterior(o: InteriorInput): InPiece[] {
   const hip = eye[1] - 0.74;
   const seatY = Math.max(hip, floor + 0.04);
   const width = clamp(0.5 * (zs / 0.36), 0.44, 0.56);
-  for (const z of [-zs, zs]) seat(eye[0] - 0.06, seatY, z, width, 1, 0.24, true);
+  /** Siège baquet : une coque d'un seul tenant, joues hautes, passages de sangles, harnais à quatre points. */
+  const bucket = (x: number, y: number, z: number): void => {
+    const place = (g: THREE.BufferGeometry, m: InMat): void => add(m, g.translate(x, y, z));
+    const lean = 0.3;
+    const tilt = (g: THREE.BufferGeometry): THREE.BufferGeometry => g.rotateZ(lean).translate(-0.25, 0.07, 0);
+    place(pad(width * 0.98, 0.5, 0.06, 0.1).rotateZ(Math.PI / 2).rotateZ(0.2).translate(0.02, 0.05, 0), 'cuir');
+    place(pad(width * 0.5, 0.42, 0.02, 0).rotateZ(Math.PI / 2).rotateZ(0.2).translate(0.02, 0.108, 0), 'accent');
+    place(tilt(pad(width, 0.66, 0.05, 0.11, 0.94).translate(0, 0.33, 0)), 'cuir');
+    place(tilt(pad(width * 0.48, 0.5, 0.02, 0, 0.9).translate(0.05, 0.3, 0)), 'accent');
+    place(tilt(pad(width * 0.62, 0.3, 0.05, 0.05, 0.8).translate(0.0, 0.75, 0)), 'cuir');
+    place(tilt(pad(width * 1.05, 0.96, 0.03, 0.01, 0.72).translate(-0.045, 0.43, 0)), 'coque');
+    for (const e of [-1, 1]) {
+      place(tilt(new THREE.BoxGeometry(0.012, 0.1, 0.05).toNonIndexed().translate(0.045, 0.62, e * 0.085)), 'coque');
+      // bretelles, puis sangles ventrales
+      place(tilt(new THREE.BoxGeometry(0.006, 0.56, 0.046).toNonIndexed().rotateX(e * 0.06).translate(0.085, 0.36, e * 0.075)), 'sangle');
+      place(new THREE.BoxGeometry(0.05, 0.006, 0.24).toNonIndexed().rotateX(-e * 0.35).translate(-0.08, 0.17, e * 0.13), 'sangle');
+    }
+    place(new THREE.CylinderGeometry(0.032, 0.032, 0.014, 18).toNonIndexed().rotateZ(0.2).translate(-0.08, 0.19, 0), 'plastique');
+    for (const e of [-1, 1]) place(tilt(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V(0.03, 0.02, e * width * 0.27), V(0.056, 0.3, e * width * 0.25), V(0.05, 0.56, e * width * 0.22)]), 18, 0.0022, 5).toNonIndexed()), 'couture');
+    place(new THREE.BoxGeometry(0.42, Math.max(y - floor + 0.02, 0.03), width * 0.8).toNonIndexed().translate(0.02, -Math.max(y - floor + 0.02, 0.03) / 2 + 0.01, 0), 'plastique');
+  };
+  for (const z of o.bare ? [-zs] : [-zs, zs]) {
+    if (o.bucket || o.bare) bucket(eye[0] - 0.08, seatY, z);
+    else {
+      seat(eye[0] - 0.06, seatY, z, width, 1, 0.24, true);
+      // surpiqûres : deux coutures le long du dossier et de l'assise
+      for (const e of [-1, 1]) {
+        const w = width * 0.27;
+        add('couture', new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V(0.075, 0.05, e * w), V(0.09, 0.3, e * w), V(0.075, 0.56, e * w * 0.95)]), 18, 0.0021, 5).toNonIndexed().rotateZ(0.24).translate(-0.27, 0.1, 0).translate(eye[0] - 0.06, seatY, z));
+        add('couture', new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V(-0.2, 0.128, e * w), V(0.02, 0.158, e * w), V(0.23, 0.182, e * w)]), 14, 0.0021, 5).toNonIndexed().translate(eye[0] - 0.06, seatY, z));
+      }
+    }
+  }
   // places arrière : autant que la carrosserie en laisse
   const seatBack = eye[0] - 0.42;
   const rearLimit = mid ? 0 : bed ? s.back + 0.24 : Math.max(-s.wb + 0.42, (open ? s.back : s.roofEnd) + (d.rear === 'hayon' ? 0.62 : 0.36));
   const legs = seatBack - rearLimit;
   let lastRow = seatBack;
-  if (!mid && legs > 0.42) {
+  if (!mid && legs > 0.42 && o.rear !== false) {
     const rows = legs > 1.75 ? 2 : 1;
     for (let r = 0; r < rows; r++) {
       const x = rows === 2 && r === 0 ? seatBack - 0.95 : Math.max(rearLimit + 0.24, seatBack - (rows === 2 ? 9 : 0.98)) + 0.06;
@@ -175,8 +213,9 @@ export function buildInterior(o: InteriorInput): InPiece[] {
     const off = (t: number): number => 0.105 - 0.045 * Math.exp(-(((t - 0.52) / 0.16) ** 2)) - 0.03 * smoothstep(0.8, 1, t);
     const grid = (a: number, b: number, k: number): THREE.Vector3[][] => Array.from({ length: k + 1 }, (_, j) => row(lerp(a, b, j / k), off));
     both('plastique', sheet(grid(0, 0.36, 3)), part);
-    both('accent', sheet(grid(0.36, 0.72, 4)), part);
+    both(o.bare ? 'coque' : 'accent', sheet(grid(0.36, 0.72, 4)), part);
     both('cuir', sheet(grid(0.72, 1, 4)), part);
+    if (o.led && part !== 'caisse') both('filet', new THREE.TubeGeometry(new THREE.CatmullRomCurve3(row(0.725, (t) => off(t) + 0.004).filter((_, i) => i % 2 === 0)), 30, 0.0035, 6).toNonIndexed(), part);
     if (!door) return;
     // accoudoir et poignée
     const c = inner((x0 + x1) / 2, lerp(yb, S.shoulder(x0) - 0.03, 0.56), 0.13);
@@ -255,7 +294,7 @@ export function buildInterior(o: InteriorInput): InPiece[] {
       const q = g.p[j * g.cols + i];
       return V(q.x * 1 + (q.x > (s.header + s.roofEnd) / 2 ? -0.02 : 0.02) * (j === 0 ? 1 : 1), q.y - 0.034, Math.max(q.z - 0.02, 0));
     }));
-    const ceil = sheet(half, true);
+    const ceil = sheet(half); // tourné vers le bas : c'est de l'intérieur qu'on le regarde
     add('plafond', ceil);
     add('plafond', mirror(ceil));
   }

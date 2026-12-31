@@ -27,16 +27,29 @@ La physique est la même partout. La dernière version jouée est proposée en p
 
 ## Garage
 
-Une entrée au bord du boulevard, 60 m après le départ (ou bouton **Garage**) : la voiture entre, le rideau se ferme, l'atelier s'allume.
+Un bâtiment de 76 × 44 m au bord du boulevard, 60 m après le départ, avec quatre entrées (ou bouton **Garage**) : la voiture entre par celle qu'on choisit, le rideau se ferme, le hall s'allume.
 
 - **Créer mon véhicule** : 80 carrosseries en 8 types (citadines, berlines et breaks, sportives, supercars, SUV, 4×4, pick-up, limousines), dessinées par le jeu, avec portières, capot, vitres et tôle qui se froisse.
 - **Énergie** : essence, diesel, hybride, électrique. 21 moteurs thermiques (du 3 cylindres au W16), 13 moteurs électriques à poser devant, derrière, à l'entrée de la boîte ou au bout du vilebrequin, 13 batteries de traction, 5 batteries de bord.
 - **Transmission** : traction, propulsion, intégrale ou hybride série ; 11 boîtes (manuelles, séquentielle, double embrayage, automatiques, variation continue) ; 5 différentiels.
 - Pneus, jantes, freins, suspension, direction, réservoir, aides, aileron, feux, calandre, cuir, vitres, plaque.
+- **Préparation** : trois étages par moteur (63 moteurs préparés, tous relevés au banc virtuel), protoxyde d'azote, pont court ou long, allègement, arceau.
+- **Géométrie** : carrossage, voies, fermeté, équilibre avant/arrière, répartition de freinage, pression des pneus.
+- **Style** : kits carrosserie, capot et rétroviseurs à part, coffre, galerie, rampe de LED ou surfs sur le toit, sorties d'échappement, lettrage des pneus, fumée de couleur.
+- **Lumières et sons** : LED d'habitacle et sous la caisse, couleur des phares, feux fumés, lignes d'échappement, klaxons.
+- **Intérieur** : quatre volants, baquets et harnais, surpiqûres.
+- **Décor** : le hall aussi se change (sol, murs, lumière, enseigne au néon) ; les voitures enregistrées s'affichent au mur.
 - **Peinture** : 24 teintes ou couleur libre, 9 finitions, 28 motifs (bandes, flammes, camouflage, tigre, carbone forgé, bois, rouille, galaxie, néon…) avec deuxième couleur et taille réglable, numéro de course.
 - Chaque pièce porte ses vraies caractéristiques : la fiche de la voiture en est calculée, puis un essai est réellement conduit en arrière-plan (0 à 100, 400 mètres, freinage).
 
-Hybrides : bouton « Hybride : auto » en conduite (électrique, sport, recharge).
+## Écran de la voiture
+
+L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, ou touche `ù` (bouton **Écran**) pour l'avoir en grand. Contact coupé, il attend avec un bouton **Démarrer**.
+
+- **Conduite** : éco, confort ou sport, sur toutes les voitures (touche `*`). Le mode change la réponse de la pédale, les passages de rapports, l'assistance de direction, la récupération, les aides et le son ; les LED prennent sa couleur si la voiture en est équipée.
+- **Énergie** : une hybride choisit entre recharge, électrique ou les deux, avec les flux en direct ; les autres voient leur puissance et leur consommation.
+- **Roues** : couple reçu par chaque roue ; avec quatre roues motrices, répartition automatique, ponts bloqués ou deux roues.
+- **Carte**, **Voiture** (pneus, phares, portières, vitres, nitro) et **Lumière** (couleur et effet des LED).
 
 ## Connexion Google et sauvegarde (Firebase)
 
@@ -81,11 +94,14 @@ Dans la version de développement, le jeu s'ouvre sur la mécanique : carrosseri
 ### Direction, habitacle et coupe
 - Onglet **Direction** : volant, colonne, cardans, barre de torsion, pignon, crémaillère, biellettes, assistance. Le volant de l'habitacle et celui de la vue technique sont la même pièce.
 - **Voir à travers** (curseur en bas) : une coupe traverse la voiture de l'avant vers l'arrière et découvre la mécanique qui tourne dessous, en conduite, dans l'habitacle ou en vue technique.
-- Habitacle : aiguilles, voyants, pédales, levier, frein à main, écran central (carte, efforts sur les pneus, températures) lisent la simulation ; les trois rétroviseurs montrent vraiment ce qu'il y a derrière.
+- Frein de maintien : à l'arrêt, la voiture reste où elle est, même en pente, et repart dès que l'on accélère (dans l'atelier Experimental, seulement à l'arrivée quelque part).
+- Habitacle : aiguilles, voyants, pédales, levier, frein à main, écran central tactile lisent la simulation ; les trois rétroviseurs montrent vraiment ce qu'il y a derrière.
 - **Contrôle technique** : la voiture est essayée sur un banc pendant qu'on joue ; 23 mesures sont comparées aux valeurs de vraies voitures.
 
 ### Ville
-Boulevard de palmiers, centre-ville, plage et jetée, autoroute surélevée, rivière bétonnée, collines et observatoire, port, parking à étages, friches, et l'aire d'essai d'origine (rampes, crash-tests, herse à pneus). Bouton **Carte**, clic sur la mini-carte ou deuxième touche à droite du `0` : cliquer un lieu ou n'importe quelle rue. Circulation avec feux, voitures garées, poteaux et mobilier qui cèdent ; `0` pour la nuit.
+Boulevard de palmiers, centre-ville, plage et jetée, autoroute surélevée, rivière bétonnée, port, parking à étages, banlieues, et l'aire d'essai d'origine (rampes, crash-tests, herse à pneus). Les rues ondulent, aucune n'est droite.
+
+Autour, 27 km de routes de campagne : col et observatoire, lac et chalets, village et son église, corniche et phare, champs, fermes et éoliennes, voie rapide, piste de terre, circuit de 3,2 km et aérodrome. Bouton **Carte**, clic sur la mini-carte ou deuxième touche à droite du `0` : cliquer un lieu ou n'importe quelle rue. Circulation avec feux, voitures garées, poteaux et mobilier qui cèdent ; `0` pour la nuit.
 
 La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, montagnes à l'est et au sud. La voiture roule sur le relief qu'on voit.
 
@@ -113,8 +129,11 @@ Version de développement. En GENERAL, `K` montre les touches utiles pour jouer.
 | Réglages | Échap |
 | Réparer et revenir au dernier endroit choisi | R |
 | Klaxon | touche à gauche de Maj droite |
+| Écran de la voiture en grand | ù (à droite du M) |
+| Mode éco, confort, sport | * (à droite du ù) |
+| Nitro (maintenir) | Maj droite |
 | Automatique ⇄ manuel | T |
-| Manuel : embrayage | Maj (maintenir) |
+| Manuel : embrayage | Maj gauche (maintenir) |
 | Manuel : rapport | E / F (suivant / précédent) ou 1–6, N point mort, V marche arrière |
 | Direction assistée au clavier | H |
 | ABS marche / arrêt | B |
@@ -132,7 +151,7 @@ Version de développement. En GENERAL, `K` montre les touches utiles pour jouer.
 
 Caméra libre : clic droit maintenu + ZQSD/WASD, E/F monter-descendre, Maj accélère.
 
-Manette : gâchettes accélérateur et frein, stick gauche volant, A frein à main, B embrayage, gâchettes hautes rapports, X vue technique, Y caméra, Start réglages, Select carte, croix gauche/droite clignotants, croix haut contact, clic du stick gauche klaxon.
+Manette : gâchettes accélérateur et frein, stick gauche volant, A frein à main, B embrayage, gâchettes hautes rapports, X vue technique, Y caméra, Start réglages, Select carte, croix gauche/droite clignotants, croix haut contact, clic du stick gauche klaxon, clic du stick droit nitro.
 
 ## Déployer sur GitHub Pages
 1. Créer un dépôt et pousser ce projet sur `main`.

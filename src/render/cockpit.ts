@@ -3,6 +3,8 @@ import { clamp } from '../sim/math';
 import type { Cab } from '../sim/bodyPlan';
 import type { Vehicle } from '../sim/vehicle';
 import { SHIFT_TRAVEL, SHIFT_Z } from './shiftGate';
+import type { CarConfig } from '../garage/config';
+import { CarScreen, SCREEN } from '../ui/carScreen';
 import { DIAL_START, DIAL_SWEEP, FONT, ICONS, canvasTex, dialFace } from '../ui/cluster';
 import { box, cyl, merge, roundedBox, setUV, tubeBetween, v3 } from './geo';
 import type { Materials } from './materials';
@@ -168,11 +170,17 @@ export class Cockpit {
   private acc = 1;
   private t = 0;
   odometer = 0;
-  /** Dessin de l'écran central (carte de la ville) ; sinon, l'état des pneus. */
-  drawMap: ((c: CanvasRenderingContext2D, w: number, h: number, v: Vehicle) => void) | null = null;
+  /** Écran central tactile, et la dalle où il est dessiné. */
+  readonly tablet = new CarScreen();
+  panel!: THREE.Mesh;
+  /** Images par seconde de l'écran : davantage quand on le regarde. */
+  screenRate = 6;
+  private screenAcc = 1;
+  private readonly shiftLeds: THREE.MeshBasicMaterial[] = [];
+  private readonly dyes: { soft: THREE.MeshStandardMaterial; tan: THREE.MeshStandardMaterial; stitch: THREE.MeshStandardMaterial };
 
-  /** @param look cuirs choisis au garage ; `null` : ceux d'origine. */
-  constructor(m: Materials, v: Vehicle, desk: Station, look: { leather: string; accent: string } | null = null) {
+  /** @param look cuirs, volant et coutures choisis au garage ; `null` : ceux d'origine. @param strip matière des filets de LED. */
+  constructor(m: Materials, v: Vehicle, desk: Station, look: CarConfig | null = null, strip: THREE.Material | null = null) {
     this.eye = desk.eye.clone();
     const thermal = v.thermal;
     const p = v.power;
@@ -187,6 +195,8 @@ export class Cockpit {
     const hide = (color: number): THREE.MeshStandardMaterial => Object.assign(m.leather.clone(), { map: null, color: new THREE.Color(color), side: THREE.DoubleSide });
     const soft = hide(look ? new THREE.Color(look.leather).lerp(new THREE.Color(0x1c1d21), 0.45).getHex() : 0x26272b);
     const tan = hide(look ? new THREE.Color(look.accent).getHex() : 0x8a4f2c);
+    const stitch = new THREE.MeshStandardMaterial({ color: look?.stitch || '#3a3c42', roughness: 0.7 });
+    this.dyes = { soft, tan, stitch };
     const dark = new THREE.MeshStandardMaterial({ color: 0x1b1d21, roughness: 0.62, metalness: 0.05, side: THREE.DoubleSide });
     const piano = new THREE.MeshPhysicalMaterial({ color: 0x07080a, roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.05 });
     const alu = m.steel.clone();
@@ -208,6 +218,9 @@ export class Cockpit {
     put(dashSkin(0.64, 1, 12, nz), soft, this.trim);
     put(dashSkin(0.522, 0.534, 1, nz, -0.0025), alu, this.trim); // jonc
     put(dashSkin(0.636, 0.648, 1, nz, -0.0025), alu, this.trim);
+    put(dashSkin(0.508, 0.5105, 1, nz, -0.0016), stitch, this.trim);
+    // filet de LED sous le jonc, d'une portière à l'autre
+    if (strip && look && (look.glow === 'habitacle' || look.glow === 'tout')) put(dashSkin(0.652, 0.6575, 1, nz, -0.0034), strip, this.trim);
     // boîte à gants
     const glove = put(setUV(roundedBox(0.36, 0.12, 0.012, 0.012), 4), soft, this.trim);
     facing(glove, v3(0.343, 0.118, 0.44), -0.5);
@@ -356,11 +369,12 @@ export class Cockpit {
     lamp('porte', -0.19, 0.03, R, (q) => q.panels.some((p) => p.isOpen));
 
     // ------------------------------------------------------------ écran central et boutons
-    this.screen = paper(640, 368);
+    this.screen = paper(SCREEN.w, SCREEN.h);
     const sg = new THREE.Group();
     facing(sg, v3(0.246, 0.318, 0.0), 0.16, -0.16);
     put(roundedBox(0.262, 0.156, 0.014, 0.01).translate(0, 0, -0.008), piano, sg);
-    put(new THREE.PlaneGeometry(0.248, 0.1426).translate(0, 0, 0.0006), this.screen.m, sg);
+    this.panel = put(new THREE.PlaneGeometry(0.248, 0.1424).translate(0, 0, 0.0006), this.screen.m, sg);
+    this.panel.name = 'écran';
     this.controls.add(sg);
     const knob = (p: THREE.Vector3, r: number, tilt = 0.12): THREE.Group => {
       const g = new THREE.Group();
@@ -393,15 +407,43 @@ export class Cockpit {
     facing(this.wheel, WHEEL.hub, WHEEL.tilt);
     this.wheel.add(this.wheelSpin);
     const Rw = WHEEL.radius;
-    const rim = new THREE.TorusGeometry(Rw, 0.0152, 20, 110);
-    put(setUV(rim, 9), soft, this.wheelSpin, true);
+    const style = look?.wheel ?? 'rond';
+    const wood = style === 'bois' ? new THREE.MeshPhysicalMaterial({ color: 0x6d3d1c, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.08 }) : null;
+    // jante : ronde, à méplat, ou volant de course aplati en haut et en bas
+    const cut = style === 'meplat' ? [-0.8, 2] : style === 'course' ? [-0.7, 0.74] : null;
+    let rim: THREE.BufferGeometry;
+    if (cut) {
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i < 96; i++) {
+        const a = (i / 96) * 2 * Math.PI;
+        const s = Math.sin(a);
+        const soften = (y: number, lim: number, sign: number): number => (sign * y > sign * lim ? lim + (y - lim) * 0.12 : y);
+        pts.push(v3(Math.cos(a) * Rw, soften(soften(s, cut[0], -1), cut[1], 1) * Rw, 0));
+      }
+      rim = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 160, style === 'course' ? 0.0172 : 0.0158, 18, true);
+    } else rim = new THREE.TorusGeometry(Rw, wood ? 0.0128 : 0.0152, 20, 110);
+    put(setUV(rim, 9), wood ?? soft, this.wheelSpin, true);
     // méplats de cuir perforé et repère à midi
     const grip = (a: number, span: number, mat: THREE.Material, r = 0.0158): void => {
       put(setUV(new THREE.TorusGeometry(Rw, r, 18, 26, span).rotateZ(a - span / 2), 9), mat, this.wheelSpin);
     };
-    grip(Math.PI / 2, 0.09, new THREE.MeshStandardMaterial({ color: 0xd9291c, roughness: 0.6 }));
-    grip(0.1, 0.55, tan);
-    grip(Math.PI - 0.1, 0.55, tan);
+    if (!wood) {
+      if (style !== 'course') grip(Math.PI / 2, 0.09, new THREE.MeshStandardMaterial({ color: 0xd9291c, roughness: 0.6 }));
+      grip(0.1, 0.55, tan, style === 'course' ? 0.0181 : 0.0163);
+      grip(Math.PI - 0.1, 0.55, tan, style === 'course' ? 0.0181 : 0.0163);
+      // couture intérieure de la jante
+      for (const a of [-0.2, Math.PI - 0.38]) put(new THREE.TorusGeometry(Rw - 0.0158, 0.0011, 6, 30, 0.6).rotateZ(a).translate(0, 0, 0.003), stitch, this.wheelSpin);
+    }
+    if (style === 'course') {
+      // boutons de couleur et rampe de diodes qui annonce le changement de rapport
+      [[-0.052, 0.034, 0xe0301e], [0.052, 0.034, 0x2a7bff], [-0.056, 0.004, 0xe8b400], [0.056, 0.004, 0x2e9e4f], [-0.05, -0.027, 0xf0f0ee], [0.05, -0.027, 0xe2661a]].forEach(([x, y, hex]) => put(cyl(0.0068, 0.008, 'z', 18).translate(x, y, 0.014), new THREE.MeshStandardMaterial({ color: hex, roughness: 0.4 }), this.wheelSpin));
+      put(roundedBox(0.112, 0.014, 0.012, 0.004).translate(0, 0.058, 0.006), dark, this.wheelSpin);
+      for (let i = 0; i < 9; i++) {
+        const mat = new THREE.MeshBasicMaterial({ color: 0x111111, toneMapped: false });
+        this.shiftLeds.push(mat);
+        put(new THREE.CircleGeometry(0.0036, 14).translate(-0.048 + i * 0.012, 0.058, 0.0125), mat, this.wheelSpin);
+      }
+    }
     const spoke = (a: number, w0: number, w1: number): THREE.BufferGeometry => {
       const s = new THREE.Shape([new THREE.Vector2(0.03, -w0), new THREE.Vector2(Rw - 0.008, -w1), new THREE.Vector2(Rw - 0.008, w1), new THREE.Vector2(0.03, w0)]);
       const h = new THREE.Path([new THREE.Vector2(0.075, -w1 * 0.45), new THREE.Vector2(0.135, -w1 * 0.4), new THREE.Vector2(0.135, w1 * 0.4), new THREE.Vector2(0.075, w1 * 0.45)]);
@@ -519,12 +561,31 @@ export class Cockpit {
     this.lever.rotation.set(Math.asin((SHIFT_Z * shift.col) / SHIFT_ARM), 0, -Math.asin((SHIFT_TRAVEL * shift.row) / SHIFT_ARM));
     this.handbrake.rotation.z = 0.06 + 0.5 * v.handbrakeEff;
 
+    const top = v.spec.engine.limiterRpm;
+    const lit = power > 0 && v.thermal ? clamp((v.rpm / top - 0.62) / 0.35, 0, 1) * this.shiftLeds.length : 0;
+    this.shiftLeds.forEach((q, i) => q.color.setHex(i < 4 ? 0x20e060 : i < 7 ? 0xffb020 : 0xff2a1c).multiplyScalar(i < lit ? (lit >= this.shiftLeds.length && this.t % 0.12 < 0.05 ? 0.2 : 2.2) : 0.03));
+
     this.odometer += Math.abs(v.speed) * dt;
     this.acc += dt;
+    this.screenAcc += dt;
+    if (this.tablet.dirty || this.screenAcc > 1 / this.screenRate) {
+      this.tablet.draw(this.screen.c, v, power, Math.min(this.screenAcc, 0.4));
+      this.screenAcc = 0;
+      this.screen.t.needsUpdate = true;
+      this.onDraw?.();
+    }
     if (this.acc < 0.125) return;
     this.acc = 0;
     this.drawLcd(v, power);
-    this.drawScreen(v, power);
+  }
+  /** Prévenu à chaque nouveau dessin (copie agrandie de l'écran). */
+  onDraw: (() => void) | null = null;
+
+  /** Cuirs et coutures changés au garage, sans rien reconstruire. */
+  dress(c: CarConfig): void {
+    this.dyes.soft.color.set(c.leather).lerp(new THREE.Color(0x1c1d21), 0.45);
+    this.dyes.tan.color.set(c.accent);
+    this.dyes.stitch.color.set(c.stitch || '#3a3c42');
   }
   private selfTest = 0;
 
@@ -544,55 +605,6 @@ export class Cockpit {
       c.textAlign = 'right';
       c.fillText(`${(this.odometer / 1000).toFixed(1).replace('.', ',')} km`, 306, 34);
       c.fillText(`${Math.round(Math.abs(v.speed) * 3.6)} km/h`, 306, 82);
-    }
-    t.needsUpdate = true;
-  }
-
-  /** Écran central : carte si une ville est chargée, et toujours l'état des quatre pneus. */
-  private drawScreen(v: Vehicle, power: number): void {
-    const { c, t } = this.screen;
-    const W = 640;
-    const H = 368;
-    c.fillStyle = power ? '#0f141b' : '#040506';
-    c.fillRect(0, 0, W, H);
-    if (power) {
-      const mapW = this.drawMap ? 420 : 0;
-      if (this.drawMap) {
-        c.save();
-        c.beginPath();
-        c.rect(0, 0, mapW, H);
-        c.clip();
-        this.drawMap(c, mapW, H, v);
-        c.restore();
-      }
-      const x0 = mapW + (W - mapW) / 2;
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.fillStyle = '#9aa4b2';
-      c.font = `600 19px ${FONT}`;
-      c.fillText('Pneus (bar)', x0, 24);
-      c.strokeStyle = '#5b6675';
-      c.lineWidth = 3;
-      c.beginPath();
-      c.roundRect(x0 - 34, 62, 68, 236, 26);
-      c.stroke();
-      v.tires.forEach((p, i) => {
-        const x = x0 + (i % 2 ? 44 : -44);
-        const y = i < 2 ? 112 : 252;
-        const lost = v.corners[i].lost;
-        const bad = lost || p.pressureBar < 1.2;
-        const warn = p.pressureBar < 1.8;
-        c.fillStyle = bad ? '#ff4b3e' : warn ? '#ffb020' : '#2fbf7a';
-        c.fillRect(x - 9, y - 26, 18, 52);
-        c.font = `700 25px ${FONT}`;
-        c.textAlign = i % 2 ? 'left' : 'right';
-        c.fillStyle = bad ? '#ff8a80' : '#eef2f7';
-        c.fillText(lost ? '—' : p.pressureBar.toFixed(1).replace('.', ','), x + (i % 2 ? 16 : -16), y);
-      });
-      c.textAlign = 'center';
-      c.fillStyle = '#9aa4b2';
-      c.font = `500 18px ${FONT}`;
-      c.fillText(`${v.cooling.water.toFixed(0)} °C · ${[v.thermal ? `${v.fuel.volumeL.toFixed(0)} L` : '', v.power ? `${(100 * v.power.battery.soc).toFixed(0)} %` : ''].filter(Boolean).join(' · ')}`, x0, 334);
     }
     t.needsUpdate = true;
   }

@@ -12,6 +12,7 @@ import { BodyPanels } from './bodyPanels';
 import { BodyTech } from './bodyTech';
 import { Deformer } from './deform';
 import { GenBody, dress } from './genBody';
+import { Glow } from './glow';
 import { Linkages } from './linkages';
 import { buildBody, buildCabin } from './parts/bodyParts';
 import {
@@ -137,6 +138,9 @@ export class CarView {
   readonly mech: MechView;
   readonly deform: Deformer;
   readonly bodyTech: BodyTech;
+  /** LED d'ambiance, dedans et dessous. */
+  readonly glow: Glow;
+  private lampTint = new THREE.Color(1, 0.93, 0.78);
   /** Position des commandes et du conducteur dans cette carrosserie. */
   readonly desk: Station;
   /** Caisse fabriquée d'après la configuration du garage ; `null` : modèle 3D d'origine. */
@@ -159,7 +163,9 @@ export class CarView {
     const made = !!config && config.body !== 'origine';
     this.see = new SeeThrough(vehicle.plan.reach);
     this.desk = stationOf(vehicle.plan.cab);
-    this.cockpit = new Cockpit(materials, vehicle, this.desk, made ? config : null);
+    this.glow = new Glow(config, vehicle);
+    this.root.add(this.glow.tubes);
+    this.cockpit = new Cockpit(materials, vehicle, this.desk, config, this.glow.strip);
     this.eye = this.cockpit.eye.clone();
     this.mirrors = new Mirrors(this.root, this.eye, (mesh, mat) => {
       const skin = this.skins.find((q) => q.mesh === mesh);
@@ -174,7 +180,7 @@ export class CarView {
     }
     this.tech = createTechMaterials(materials);
     this.focus = new Focus(this.tech.dim);
-    this.mech = vehicle.spec.layout ? new ModularMechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup, this.desk) : new Mechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup);
+    this.mech = vehicle.spec.layout ? new ModularMechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup, this.desk, config?.tips) : new Mechanics(vehicle, materials, this.tech, this.focus, this.drivelineGroup);
     for (const o of this.mech.outer) this.root.add(o);
     this.deform = new Deformer(vehicle.crash, vehicle.plan);
     this.links = new Linkages(vehicle, materials, this.tech, this.focus, this.drivelineGroup, this.mech, this.desk);
@@ -191,6 +197,10 @@ export class CarView {
     for (const o of meshes(this.cockpit.trim)) this.addSkin(o, true, true);
     for (const o of meshes(this.cabinGroup)) this.addInterior(o);
     if (made) this.attachMade(config);
+    if (config) {
+      this.dressLamps(config);
+      this.letter(config.letters);
+    }
     this.applyBody();
   }
 
@@ -327,7 +337,7 @@ export class CarView {
     if (Math.abs(c - this.lastChar) < 0.005) return;
     this.lastChar = c;
     const mats: THREE.Material[] = [this.m.paint];
-    if (this.gen) mats.push(this.gen.coats.paint, this.gen.coats.roof);
+    if (this.gen) mats.push(this.gen.coats.paint, this.gen.coats.roof, this.gen.coats.hood, this.gen.coats.shell, this.gen.coats.kit);
     if (this.modelRes) for (const mat of this.modelRes.materials) if (mat.name.endsWith('-paint')) mats.push(mat);
     for (const mat of mats) {
       const pm = mat as THREE.MeshPhysicalMaterial;
@@ -547,9 +557,57 @@ export class CarView {
   recolor(c: CarConfig): void {
     this.dressWheels(c);
     this.gen?.recolor(c, this.m);
+    this.glow.config = c;
+    this.dressLamps(c);
+    this.letter(c.letters);
+    this.cockpit.dress(c);
     this.paintModel(c);
     this.baseColors.clear();
     this.lastChar = -1;
+  }
+
+  /** Couleur des phares. */
+  private dressLamps(c: CarConfig): void {
+    if (c.beam === '#ffe9c6') this.lampTint.setRGB(1, 0.93, 0.78);
+    else this.lampTint.set(c.beam);
+  }
+  /** Couleur des faisceaux sur la route. */
+  get beamColor(): string {
+    return this.config?.beam ?? '#ffe9c6';
+  }
+
+  /** Lettrage des pneus : une couronne de texte posée sur chaque flanc extérieur. */
+  private readonly rings: THREE.Mesh[] = [];
+  private ringMat: THREE.MeshStandardMaterial | null = null;
+  private letter(color: string): void {
+    if (!color) {
+      for (const r of this.rings) r.visible = false;
+      return;
+    }
+    this.ringMat ??= new THREE.MeshStandardMaterial({ map: letterTexture(), transparent: true, alphaTest: 0.35, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.ringMat.color.set(color);
+    if (!this.rings.length)
+      for (const cv of this.corners) {
+        const t = cv.c.axle.tire;
+        const r = (t.rimDiameter * 0.0254) / 2;
+        const g = new THREE.RingGeometry(r + 0.22 * (t.radius - r), r + 0.86 * (t.radius - r), 72, 5);
+        const p = g.getAttribute('position') as THREE.BufferAttribute;
+        const uv = g.getAttribute('uv') as THREE.BufferAttribute;
+        for (let i = 0; i < p.count; i++) {
+          const k = Math.hypot(p.getX(i), p.getY(i));
+          const u = (k - r) / (t.radius - r);
+          uv.setXY(i, 0.5 + (0.5 * p.getX(i)) / t.radius, 0.5 + (0.5 * p.getY(i)) / t.radius);
+          // le flanc est bombé : la couronne en suit la courbe
+          p.setZ(i, (t.width / 2) * (1.0 - 0.32 * (u - 0.56) ** 2) + 0.0018);
+        }
+        g.computeVertexNormals();
+        const q = new THREE.Mesh(g, this.ringMat);
+        q.receiveShadow = true;
+        cv.wheel.add(q);
+        this.focus.tag(q, ['chassis']);
+        this.rings.push(q);
+      }
+    for (const r of this.rings) r.visible = true;
   }
 
   /** Peinture du modèle 3D d'origine : sa teinte de naissance, ou celle choisie au garage. */
@@ -745,11 +803,15 @@ export class CarView {
         const turn = (i ? hs.turnR : hs.turnL)[0].flux / 280;
         lm.jour[i]?.emissive.setRGB(0.95, 0.97, 1);
         if (lm.jour[i]) lm.jour[i].emissiveIntensity = beam.ok ? 2.6 * clamp(hs.get('jour').V / 13, 0, 1.1) : 0;
-        lm.phare[i]?.emissive.setRGB(1, 0.93, 0.78);
+        lm.phare[i]?.emissive.copy(this.lampTint);
         if (lm.phare[i]) lm.phare[i].emissiveIntensity = (6 * beam.flux) / 1500;
         lm.cligno[i]?.emissive.setRGB(1, 0.42, 0.02);
         if (lm.cligno[i]) lm.cligno[i].emissiveIntensity = 5 * turn;
       }
+    if (this.gen?.bar) {
+      this.gen.bar.emissive.copy(this.lampTint);
+      this.gen.bar.emissiveIntensity = 0.05 + (9 * (hs.beamL.flux + hs.beamR.flux)) / 3000;
+    }
     this.m.lampRear.emissiveIntensity = braking ? 3 : 0.55;
     this.m.lampFront.emissiveIntensity = v.electrical.headlights && v.electrical.voltage > 9 ? 2.4 : 0.25;
   }
@@ -860,7 +922,7 @@ export class CarView {
 
   /** Carrosserie et habitacle fabriqués d'après la configuration : mêmes panneaux mobiles, même tôle déformable que le modèle d'origine. */
   private attachMade(config: CarConfig): void {
-    const g = (this.gen = new GenBody(config, this.v, this.deform, this.m));
+    const g = (this.gen = new GenBody(config, this.v, this.deform, this.m, this.glow.inside ? this.glow.strip : null));
     this.panels = g;
     this.root.add(g.root);
     for (const q of g.exterior) {
@@ -869,7 +931,7 @@ export class CarView {
     }
     for (const q of g.inside) this.addInterior(q);
     this.brakeLamps.push(...g.brakeLamps);
-    [g.coats.paint, g.coats.roof].forEach(wetPaint);
+    [g.coats.paint, g.coats.roof, g.coats.hood, g.coats.shell, g.coats.kit].forEach(wetPaint);
     this.buildMirrors();
   }
 
@@ -992,9 +1054,44 @@ export class CarView {
     for (const x of Object.values(this.tech)) if (!shared.has(x)) mats.add(x as THREE.Material);
     mats.forEach((x) => x.dispose());
     this.gen?.dispose();
+    this.glow.dispose();
     this.root.removeFromParent();
     this.looseWheels.removeFromParent();
   }
+}
+
+let letters: THREE.CanvasTexture | null = null;
+/** « DRIFTLAB » écrit deux fois en couronne, comme sur les pneus de course. */
+function letterTexture(): THREE.CanvasTexture {
+  if (letters) return letters;
+  const S = 1024;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d')!;
+  g.translate(S / 2, S / 2);
+  g.fillStyle = '#fff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = 'italic 900 62px "Arial Black", "Roboto Condensed", Arial, sans-serif';
+  const word = 'DRIFTLAB';
+  for (const half of [0, Math.PI])
+    [...word].forEach((ch, i) => {
+      g.save();
+      g.rotate(half + (i - (word.length - 1) / 2) * 0.135);
+      g.fillText(ch, 0, -S * 0.42);
+      g.restore();
+    });
+  for (const a of [Math.PI / 2, -Math.PI / 2]) {
+    g.beginPath();
+    g.lineWidth = 9;
+    g.strokeStyle = '#fff';
+    g.arc(0, 0, S * 0.42, a - 0.42 - Math.PI / 2 + Math.PI / 2, a + 0.42);
+    g.stroke();
+  }
+  letters = new THREE.CanvasTexture(c);
+  letters.colorSpace = THREE.SRGBColorSpace;
+  letters.anisotropy = 8;
+  return letters;
 }
 
 /** Couleur de température de gomme (°C). */

@@ -1,30 +1,55 @@
 import * as THREE from 'three';
 import type { City } from '../city/city';
 import { Kit, kitMaterial } from '../city/kit';
-import type { Place } from '../city/layout';
+import { CURB, GARAGE_FRAME, type Place } from '../city/layout';
+import { lift } from '../city/relief';
+import { through, throughYaw } from '../city/warp';
 import type { PhysicsWorld } from '../sim/world';
 
 /**
- * Le garage vu de la rue : un petit bâtiment posé sur la pelouse libre au bord du boulevard des Palmiers, à une soixantaine de mètres du point de
- * départ. Rien de la ville n'est déplacé : une dalle, quatre murs, une porte sectionnelle, et un cercle lumineux devant.
+ * Le garage vu de la rue : un vrai bâtiment de 76 × 44 m au milieu de son pâté, au bord du boulevard des Palmiers, à une cinquantaine de mètres du
+ * point de départ. Quatre entrées : deux sur le boulevard, de part et d'autre de la vitrine, une à l'ouest et une à l'est. Il est construit
+ * d'équerre dans son propre repère (x vers l'est, z vers le sud), tourné comme la ville l'est à cet endroit.
  */
-const X = 57;
-const FLOOR = 1.66;
-const FRONT = -276;
-const BACK = -265.4;
-const HALF = 4.6;
-const TOP = 4.7; // hauteur des murs au-dessus du sol fini
-const GATE = { w: 4.7, h: 3.08, panels: 5 };
-/** Allée : du bord de la chaussée à la porte. */
-const DRIVE = { z0: -286, half: 3.0, ramp: 1.35, low: 1.5 };
+const F = GARAGE_FRAME;
+const FLOOR = lift(F.x, F.z) + CURB + 0.02;
+const HX = 38;
+const [Z0, Z1] = [-38, 6];
+const TOP = 9.4; // hauteur des murs au-dessus du sol fini
+const GATE = { w: 6.6, h: 4.3, panels: 6 };
+const T = 0.35;
 
-export const RING = { x: X, y: FLOOR, z: -281.3, r: 2.45 };
-/** Cap d'une voiture qui entre (vers le sud) et de celle qui sort. */
-export const IN = -Math.PI / 2;
-export const OUT = Math.PI / 2;
+/** Une entrée : milieu de la porte, et cap (dans le repère du bâtiment) d'une voiture qui entre. */
+export interface Gate {
+  name: string;
+  x: number;
+  z: number;
+  yaw: number;
+}
+export const GATES: Gate[] = [
+  { name: 'boulevard, à gauche', x: -22, z: Z1, yaw: Math.PI / 2 },
+  { name: 'boulevard, à droite', x: 22, z: Z1, yaw: Math.PI / 2 },
+  { name: 'ouest', x: -HX, z: -15, yaw: 0 },
+  { name: 'est', x: HX, z: -15, yaw: Math.PI },
+];
+/** Point du monde à `d` mètres de la porte (positif vers l'intérieur) et à `o` mètres vers la droite de qui entre. */
+export function gateAt(g: Gate, d: number, o = 0): { x: number; z: number } {
+  const [c, s] = [Math.cos(g.yaw), -Math.sin(g.yaw)];
+  const [x, z] = through(F, F.x + g.x + c * d - s * o, F.z + g.z + s * d + c * o);
+  return { x, z };
+}
+/** Distance d'un point du monde au seuil, vers l'intérieur. */
+export function gateDepth(g: Gate, p: { x: number; z: number }): number {
+  const a = gateAt(g, 0);
+  const y = gateYaw(g);
+  return (p.x - a.x) * Math.cos(y) - (p.z - a.z) * Math.sin(y);
+}
+/** Cap, dans le monde, d'une voiture qui entre. */
+export const gateYaw = (g: Gate): number => throughYaw(F, g.yaw);
+export const RING = { y: FLOOR, r: 2.75, out: -6.2 };
 
-/** Lieu affiché sur la carte : devant la porte, nez vers le garage. */
-export const GARAGE_PLACE: Place = { id: 'garage', name: 'Garage', x: X, z: -283.4, y: FLOOR, yaw: IN };
+/** Lieu affiché sur la carte : devant l'entrée de droite, nez vers le garage. */
+export const GARAGE_PLACE: Place = { id: 'garage', name: 'Garage', ...gateAt(GATES[1], -15), y: FLOOR, yaw: gateYaw(GATES[1]) };
 
 const smooth = (t: number): number => t * t * (3 - 2 * t);
 
@@ -114,76 +139,124 @@ export function signTexture(title: string, sub: string, w = 1024, h = 176): THRE
 
 export class GarageSite {
   readonly group = new THREE.Group();
-  readonly door: SectionalDoor;
+  readonly doors: SectionalDoor[] = [];
+  /** Entrée utilisée : celle devant laquelle se trouve la voiture, ou celle de l'animation en cours. */
+  gate = 1;
   private readonly glow: { m: THREE.MeshBasicMaterial; k: number }[] = [];
-  private readonly ring = new THREE.Group();
+  private readonly rings: THREE.Group[] = [];
   private t = 0;
-  /** Le portail obéit à l'animation (entrée, sortie) plutôt qu'à la présence de la voiture. */
+  /** Les portails obéissent à l'animation (entrée, sortie) plutôt qu'à la présence de la voiture. */
   driven = false;
 
   constructor(city: City, physics: PhysicsWorld) {
+    const { group } = this;
+    group.position.set(F.X, FLOOR, F.Z);
+    group.rotation.y = throughYaw(F, 0);
+    group.updateMatrixWorld(true);
     const mat = kitMaterial(city.uniforms);
     const k = new Kit();
-    const wall = 0x59626d;
-    const dark = 0x1b1e22;
-    const t = 0.24;
-    const [z0, z1] = [FRONT, BACK];
-    const depth = z1 - z0;
-    const mid = (z0 + z1) / 2;
-    const y = FLOOR;
-    // dalle, soubassement et allée
-    k.mt(0x8b8c8a, 0.82).box(2 * HALF, 0.3, depth, X, y - 0.15, mid);
-    k.mt(0x5d5f60, 0.95).box(2 * HALF + 0.12, 1.3, depth + 0.12, X, y - 0.31 - 0.65, mid);
-    const drive = z0 - DRIVE.z0;
-    k.mt(0xa3a29c, 0.9).box(2 * DRIVE.half, 0.5, drive - 0.02, X, y - 0.25, DRIVE.z0 + drive / 2);
-    for (let i = 1; i < 4; i++) k.mt(0x77766f, 1).box(2 * DRIVE.half, 0.004, 0.02, X, y + 0.001, DRIVE.z0 + (drive * i) / 4); // joints de la dalle
-    // rampe : de la chaussée au trottoir
-    const rise = y - DRIVE.low;
-    const slope = Math.atan2(rise, DRIVE.ramp);
-    const len = Math.hypot(rise, DRIVE.ramp);
-    const ramp = (w: number, h: number, d: number, yy: number, color: number, rough: number, zz = 0): void => {
-      k.move(X, (y + DRIVE.low) / 2, DRIVE.z0 - DRIVE.ramp / 2, -slope).mt(color, rough).box(w, h, d, 0, yy, zz).move();
-    };
-    ramp(2 * DRIVE.half, 0.2, len, -0.1, 0x8f8e88, 0.92);
-    for (let i = 0; i < 12; i++) k.move(X + (i - 5.5) * 0.5, (y + DRIVE.low) / 2, DRIVE.z0 - DRIVE.ramp / 2, -slope).mt(i % 2 ? 0xe9b21d : 0x222529, 0.8).box(0.42, 0.012, 0.13, 0, 0.002, -len / 2 + 0.14).move();
-    // murs : panneaux d'acier nervurés
-    const side = (sx: number): void => {
-      k.mt(wall, 0.55).box(t, TOP, depth, X + sx * (HALF - t / 2), y + TOP / 2, mid);
-      for (let i = 0; i < 26; i++) k.mt(wall, 0.5).box(0.05, TOP - 0.1, 0.13, X + sx * (HALF + 0.02), y + TOP / 2, z0 + 0.2 + (i * (depth - 0.4)) / 25);
-      // bandeau vitré en hauteur
-      k.mt(dark, 0.5).box(0.12, 0.72, depth - 2.4, X + sx * (HALF + 0.03), y + 3.7, mid).mt(0xbfd4e2, 0.08, 0, 0.35).box(0.14, 0.56, depth - 2.6, X + sx * (HALF + 0.03), y + 3.7, mid);
-    };
-    side(-1);
-    side(1);
-    k.mt(wall, 0.55).box(2 * HALF, TOP, t, X, y + TOP / 2, z1 - t / 2);
-    const leg = HALF - GATE.w / 2;
-    for (const s of [-1, 1]) {
-      k.mt(0x4a525c, 0.5).box(leg, TOP, t, X + s * (GATE.w / 2 + leg / 2), y + TOP / 2, z0 + t / 2);
-      for (let i = 0; i < 9; i++) k.mt(0x525b66, 0.45).box(0.1, TOP - 1.6, 0.05, X + s * (GATE.w / 2 + 0.26 + i * 0.235), y + (TOP - 1.6) / 2, z0 - 0.02);
-      // jambage jaune, bornes de protection et appliques
-      k.mt(0xe9b21d, 0.55).box(0.1, GATE.h, 0.1, X + s * (GATE.w / 2 + 0.05), y + GATE.h / 2, z0 - 0.02);
-      k.mt(0xe9b21d, 0.6).cyl(0.075, 0.075, 0.85, 14, X + s * (GATE.w / 2 + 0.42), y, z0 - 0.42).mt(0x22262b, 0.6).cyl(0.078, 0.078, 0.14, 14, X + s * (GATE.w / 2 + 0.42), y + 0.5, z0 - 0.42);
-      k.mt(dark, 0.4).box(0.16, 0.34, 0.16, X + s * (GATE.w / 2 + 0.95), y + 2.5, z0 - 0.08).mt(0xffe2b0, 0.3, 0, 1).box(0.12, 0.05, 0.12, X + s * (GATE.w / 2 + 0.95), y + 2.31, z0 - 0.08);
+    const steel = 0x3b434c;
+    const pale = 0xb9bec3;
+    const amber = 0xe9a21d;
+    const zm = (Z0 + Z1) / 2;
+    const depth = Z1 - Z0;
+
+    // ------------------------------------------------------------ dalle et soubassement
+    k.mt(0x74777a, 0.42).box(2 * HX, 0.3, depth, 0, -0.15, zm);
+    k.mt(0x55585b, 0.95).box(2 * HX + 0.16, 1.2, depth + 0.16, 0, -0.62, zm);
+
+    // ------------------------------------------------------------ murs : une peau d'acier nervurée, un bandeau vitré, des ouvertures aux quatre entrées
+    interface Hole {
+      at: number;
+      w: number;
+      h: number;
     }
-    k.mt(0x4a525c, 0.5).box(GATE.w, TOP - GATE.h, t, X, y + (TOP + GATE.h) / 2, z0 + t / 2);
-    // toit, acrotère, climatiseur
-    k.mt(0x4a4f55, 0.9).box(2 * HALF, 0.16, depth, X, y + TOP - 0.2, mid);
-    for (const [w, d, dx, dz] of [[2 * HALF + 0.2, 0.3, 0, z0 - mid + 0.08], [2 * HALF + 0.2, 0.3, 0, z1 - mid - 0.08], [0.3, depth, -HALF + 0.08, 0], [0.3, depth, HALF - 0.08, 0]] as const) k.mt(0x23272c, 0.5).box(w, 0.26, d, X + dx, y + TOP + 0.05, mid + dz);
-    k.mt(0xb9bdc0, 0.7).box(1.5, 0.9, 1.2, X + 2.4, y + TOP + 0.36, mid + 1.6).mt(0x30353a, 0.6).cyl(0.42, 0.42, 0.06, 20, X + 2.4, y + TOP + 0.81, mid + 1.6);
-    // intérieur visible porte ouverte : murs clairs, établi, armoires rouges, pneus
-    k.mt(0xcfd3d6, 0.8).box(2 * HALF - 2 * t, TOP - 0.4, 0.04, X, y + TOP / 2 - 0.2, z1 - t - 0.02);
-    for (const s of [-1, 1]) k.mt(0xc3c8cc, 0.8).box(0.04, TOP - 0.4, depth - 2 * t, X + s * (HALF - t - 0.02), y + TOP / 2 - 0.2, mid);
-    k.mt(0x2f343a, 0.35).box(2 * HALF - 2 * t, 0.012, depth - t, X, y + 0.006, mid + 0.1);
-    for (const s of [-1, 1]) k.mt(0xe9b21d, 0.5).box(0.1, 0.014, depth - 1.4, X + s * 1.75, y + 0.008, mid + 0.1);
-    for (let i = 0; i < 3; i++) k.mt(0xb3202a, 0.35).box(1.1, 1.7, 0.5, X - 2.6 + i * 1.16, y + 0.85, z1 - 0.52).mt(0x15171a, 0.4).box(0.9, 0.03, 0.52, X - 2.6 + i * 1.16, y + 1.2, z1 - 0.53);
-    for (let i = 0; i < 4; i++) k.move(X + 3.4, y + 0.12 + i * 0.235, z1 - 0.8).mt(0x131416, 0.95).add(new THREE.TorusGeometry(0.25, 0.115, 10, 22).rotateX(Math.PI / 2)).move();
-    k.mt(0x6b4a2f, 0.7).box(0.62, 0.06, 2.6, X - 3.9, y + 0.92, mid + 0.8).mt(0x2a2e33, 0.5).box(0.56, 0.86, 2.4, X - 3.9, y + 0.44, mid + 0.8);
+    const solid: { c: [number, number, number]; h: [number, number, number] }[] = [];
+    /** Façade le long de l'axe `u` ; `out` : sens de la normale ; `put` place une boîte (le long, hauteur, épaisseur). */
+    const wall = (len: number, holes: Hole[], put: (a: number, y: number, o: number, w: number, h: number, d: number) => void, physical: (a: number, y: number, w: number, h: number) => void): void => {
+      const cuts = [...holes].sort((p, q) => p.at - q.at);
+      let u = -len / 2;
+      const panel = (a: number, b: number, y0: number, y1: number): void => {
+        if (b - a < 0.05) return;
+        k.mt(steel, 0.5);
+        put((a + b) / 2, (y0 + y1) / 2, -T / 2, b - a, y1 - y0, T);
+        physical((a + b) / 2, (y0 + y1) / 2, b - a, y1 - y0);
+        const n = Math.max(1, Math.round((b - a) / 0.62));
+        k.mt(0x434c56, 0.46);
+        for (let i = 0; i < n; i++) put(a + ((i + 0.5) * (b - a)) / n, (y0 + y1) / 2, 0.03, 0.16, y1 - y0 - 0.05, 0.07);
+      };
+      for (const c of cuts) {
+        panel(u, c.at - c.w / 2, 0, TOP);
+        panel(c.at - c.w / 2, c.at + c.w / 2, c.h, TOP);
+        // encadrement ambré, bornes de protection, appliques
+        for (const s of [-1, 1]) {
+          k.mt(amber, 0.5);
+          put(c.at + s * (c.w / 2 + 0.09), c.h / 2, 0.06, 0.18, c.h, 0.2);
+          k.mt(0x15181b, 0.4);
+          put(c.at + s * (c.w / 2 + 0.8), 3.4, 0.16, 0.22, 0.5, 0.22);
+          k.mt(0xffe2b0, 0.3, 0, 1.4);
+          put(c.at + s * (c.w / 2 + 0.8), 3.12, 0.16, 0.17, 0.06, 0.17);
+        }
+        k.mt(amber, 0.5);
+        put(c.at, c.h + 0.09, 0.06, c.w + 0.36, 0.18, 0.2);
+        u = c.at + c.w / 2;
+      }
+      panel(u, len / 2, 0, TOP);
+      // bandeau lumineux ambré et acrotère
+      k.mt(amber, 0.4, 0, 0.55);
+      put(0, TOP - 0.62, 0.075, len, 0.14, 0.05);
+      k.mt(0x1f2327, 0.5);
+      put(0, TOP + 0.18, 0, len + 0.3, 0.5, 0.36);
+    };
+    const gates = (yaw: (g: Gate) => boolean, u: (g: Gate) => number): Hole[] => GATES.filter(yaw).map((g) => ({ at: u(g), w: GATE.w, h: GATE.h }));
+    const show = { w: 25, h: 6.4 };
+    wall(2 * HX, [...gates((g) => g.z === Z1, (g) => g.x), { at: 0, w: show.w, h: show.h }], (a, y, o, w, h, d) => k.box(w, h, d, a, y, Z1 + o), (a, y, w, h) => solid.push({ c: [a, y, Z1 - T / 2], h: [w / 2, h / 2, T / 2] }));
+    wall(2 * HX, [], (a, y, o, w, h, d) => k.box(w, h, d, a, y, Z0 - o), (a, y, w, h) => solid.push({ c: [a, y, Z0 + T / 2], h: [w / 2, h / 2, T / 2] }));
+    for (const s of [-1, 1]) wall(depth, gates((g) => g.x === s * HX, (g) => g.z - zm), (a, y, o, w, h, d) => k.box(d, h, w, s * (HX + o), y, zm + a), (a, y, w, h) => solid.push({ c: [s * (HX - T / 2), y, zm + a], h: [T / 2, h / 2, w / 2] }));
+
+    // ------------------------------------------------------------ vitrine : montants, soubassement, portes vitrées
+    k.mt(0x23282d, 0.35);
+    for (let i = 0; i <= 8; i++) k.box(0.12, show.h, 0.2, -show.w / 2 + (i * show.w) / 8, show.h / 2, Z1 - 0.1);
+    for (const y of [0.18, 3.1, show.h - 0.08]) k.box(show.w, y < 1 ? 0.36 : 0.12, 0.2, 0, y, Z1 - 0.1);
+    k.mt(0xe7e4db, 0.35).box(show.w + 4, 0.16, 11, 0, 0.09, Z1 - 5.9); // podium d'exposition
+    k.mt(amber, 0.4, 0, 1.1).box(show.w + 4, 0.05, 0.05, 0, 0.13, Z1 - 11.42);
+    k.mt(0xd5d9dc, 0.7).box(show.w + 4, 5.2, 0.2, 0, 2.6, Z1 - 12.5); // cloison derrière les voitures exposées
+    solid.push({ c: [0, 1, Z1 - 0.1], h: [show.w / 2, 1, 0.12] }, { c: [0, 2.6, Z1 - 12.5], h: [show.w / 2 + 2, 2.6, 0.1] });
+
+    // ------------------------------------------------------------ toit : poutres, sheds vitrés, climatisation
+    k.mt(0x34393f, 0.85).box(2 * HX - 0.4, 0.3, depth - 0.4, 0, TOP - 0.15, zm);
+    for (let i = 0; i < 4; i++) {
+      const z = Z0 + 6 + i * 10.6;
+      k.move(0, TOP + 1.05, z, -0.52).mt(0x444b53, 0.6).box(2 * HX - 6, 0.16, 5.2).move();
+      k.mt(0xc9dbe6, 0.1, 0, 0.5).box(2 * HX - 6.2, 2.1, 0.12, 0, TOP + 1.1, z + 2.2);
+      for (let q = 0; q < 19; q++) k.mt(0x23282d, 0.5).box(0.1, 2.2, 0.2, -34 + q * 3.78, TOP + 1.1, z + 2.24);
+      for (const s of [-1, 1]) k.mt(0x3b434c, 0.6).box(0.14, 1.5, 3.6, s * (HX - 3), TOP + 0.75, z + 0.6);
+    }
+    for (const [x, z] of [[-30, -1], [30, -1], [12, -1]]) k.mt(0xb9bdc0, 0.7).box(3.2, 1.6, 2.2, x, TOP + 0.95, z).mt(0x30353a, 0.6).cyl(0.75, 0.75, 0.08, 22, x, TOP + 1.76, z);
+
+    // ------------------------------------------------------------ intérieur vu par les portes et la vitrine : sol, poteaux, ponts, rayonnages
+    k.mt(0x2f343a, 0.22).box(2 * HX - 2 * T, 0.012, depth - 2 * T, 0, 0.006, zm);
+    for (const x of [-22, 22]) for (const e of [-1, 1]) k.mt(amber, 0.5).box(0.12, 0.014, 20, x + e * 2.6, 0.008, Z1 - 12);
+    for (const x of [-34, -12.6, 12.6, 34]) for (const z of [Z0 + 6, Z0 + 17]) (k.mt(0xd6d9dc, 0.6).box(0.4, TOP - 0.3, 0.4, x, (TOP - 0.3) / 2, z).mt(amber, 0.5).box(0.44, 1.1, 0.44, x, 0.56, z), solid.push({ c: [x, 2, z], h: [0.22, 2, 0.22] }));
+    k.mt(0xcfd3d6, 0.8).box(2 * HX - 2 * T, TOP - 0.4, 0.06, 0, TOP / 2 - 0.2, Z0 + T + 0.03);
+    for (let i = 0; i < 12; i++) {
+      const x = -33 + i * 6;
+      k.mt(i % 3 === 1 ? 0xb3202a : 0x24507f, 0.4);
+      for (const y of [0.1, 1.2, 2.3, 3.4]) k.box(4.6, 0.09, 0.9, x, y, Z0 + 1.1);
+      for (const e of [-1, 1]) k.box(0.09, 3.5, 0.9, x + e * 2.3, 1.75, Z0 + 1.1);
+      for (let q = 0; q < 5; q++) k.mt([0x8b6a44, 0x2c2f33, 0xc9b28a][(i + q) % 3], 0.85).box(0.7, 0.55 + 0.14 * ((i * q) % 3), 0.7, x - 1.8 + q * 0.9, 1.55 + 1.1 * (q % 2), Z0 + 1.1);
+    }
+    for (const x of [-30, -24, 24, 30]) for (const e of [-1, 1]) k.mt(0xb3202a, 0.4).box(0.32, 3.4, 0.3, x + e * 1.35, 1.7, Z0 + 11);
     const body = new THREE.Mesh(k.build(), mat);
     body.receiveShadow = true;
-    body.matrixAutoUpdate = false;
-    this.group.add(body);
+    group.add(body);
 
-    // néons du plafond, enseigne, cercle
+    // vitres de la vitrine
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(show.w, show.h).translate(0, show.h / 2, Z1 - 0.06), new THREE.MeshStandardMaterial({ color: 0x9fc0cf, roughness: 0.04, metalness: 0.1, transparent: true, opacity: 0.24, depthWrite: false }));
+    glass.renderOrder = 2;
+    group.add(glass);
+
+    // ------------------------------------------------------------ lumières : néons, enseignes, totem
     const lamp = (hex: number, power: number): THREE.MeshBasicMaterial => {
       const m = new THREE.MeshBasicMaterial({ color: hex });
       this.glow.push({ m, k: power });
@@ -191,89 +264,130 @@ export class GarageSite {
       return m;
     };
     const tubes = new Kit();
-    for (const s of [-1, 1]) for (const q of [0.28, 0.72]) tubes.box(0.12, 0.05, 2.4, X + s * 1.6, y + TOP - 0.36, z0 + depth * q);
-    this.group.add(new THREE.Mesh(tubes.build(), lamp(0xfff4e0, 5)));
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 1.1).rotateY(Math.PI), new THREE.MeshBasicMaterial({ map: signTexture('GARAGE', 'DRIFTLAB'), toneMapped: false }));
-    sign.position.set(X, y + 3.93, z0 - 0.09);
-    this.glow.push({ m: sign.material, k: 1 });
-    this.group.add(sign);
+    for (let i = 0; i < 9; i++) for (let j = 0; j < 4; j++) tubes.box(0.16, 0.06, 5, -32 + i * 8, TOP - 0.42, Z0 + 6 + j * 10.5);
+    group.add(new THREE.Mesh(tubes.build(), lamp(0xfff4e0, 5)));
+    const sign = (title: string, sub: string, w: number, h: number, place: (g: THREE.PlaneGeometry) => THREE.BufferGeometry): void => {
+      const m = new THREE.MeshBasicMaterial({ map: signTexture(title, sub, 1024, Math.round((1024 * h) / w)), toneMapped: false });
+      this.glow.push({ m, k: 1.15 });
+      group.add(new THREE.Mesh(place(new THREE.PlaneGeometry(w, h)), m));
+    };
+    sign('GARAGE', 'DRIFTLAB', 15, 2.1, (g) => g.translate(0, 7.62, Z1 + 0.14));
+    for (const g of GATES.slice(0, 2)) sign(g.x < 0 ? 'ENTRÉE 1' : 'ENTRÉE 2', '', 5.4, 0.95, (q) => q.translate(g.x, 5.35, Z1 + 0.14));
+    sign('ENTRÉE 3', '', 5.4, 0.95, (g) => g.rotateY(-Math.PI / 2).translate(-HX - 0.14, 5.35, GATES[2].z));
+    sign('ENTRÉE 4', '', 5.4, 0.95, (g) => g.rotateY(Math.PI / 2).translate(HX + 0.14, 5.35, GATES[3].z));
+    // totem au bord du boulevard
+    const totem = new Kit();
+    totem.mt(0x23282d, 0.45).box(3.4, 11, 0.7, 0, 5.5, 34.5).mt(amber, 0.4, 0, 1).box(3.5, 0.16, 0.76, 0, 10.9, 34.5).box(3.5, 0.16, 0.76, 0, 7.2, 34.5);
+    group.add(new THREE.Mesh(totem.build(), mat));
+    for (const e of [-1, 1]) sign('GARAGE', '', 3.2, 0.9, (g) => g.rotateY(e < 0 ? Math.PI : 0).translate(0, 9.9, 34.5 + e * 0.37));
+    for (const e of [-1, 1]) sign('4 ENTRÉES', '', 3.2, 0.7, (g) => g.rotateY(e < 0 ? Math.PI : 0).translate(0, 8.6, 34.5 + e * 0.37));
+    solid.push({ c: [0, 5.5, 34.5], h: [1.7, 5.5, 0.35] });
 
-    this.door = new SectionalDoor(GATE.w, GATE.h, GATE.panels, mat);
-    this.door.group.position.set(X, y, z0 + t + 0.05);
-    this.group.add(this.door.group);
-
-    // repère au sol : anneau et voile de lumière qui respire
-    const amber = new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
-    const flat = new THREE.Mesh(new THREE.RingGeometry(RING.r - 0.13, RING.r, 72).rotateX(-Math.PI / 2), amber);
-    const thin = new THREE.Mesh(new THREE.RingGeometry(RING.r - 0.34, RING.r - 0.28, 72, 1, 0, 5.4).rotateX(-Math.PI / 2), amber);
+    // ------------------------------------------------------------ portails et repères au sol
+    const lit = new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
     const fade = document.createElement('canvas');
     fade.width = 4;
     fade.height = 64;
-    const g = fade.getContext('2d')!;
-    const lg = g.createLinearGradient(0, 0, 0, 64);
+    const g2 = fade.getContext('2d')!;
+    const lg = g2.createLinearGradient(0, 0, 0, 64);
     lg.addColorStop(0, '#000');
     lg.addColorStop(0.5, '#2a2a2a');
     lg.addColorStop(1, '#fff');
-    g.fillStyle = lg;
-    g.fillRect(0, 0, 4, 64);
-    const veil = new THREE.Mesh(
-      new THREE.CylinderGeometry(RING.r - 0.05, RING.r - 0.05, 0.75, 56, 1, true).translate(0, 0.375, 0),
-      new THREE.MeshBasicMaterial({ color: 0xffb020, alphaMap: new THREE.CanvasTexture(fade), transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
-    );
-    this.ring.add(flat, thin, veil);
-    this.ring.position.set(RING.x, y + 0.012, RING.z);
-    this.group.add(this.ring);
-    this.pulse = [amber, veil.material];
-    this.spin = thin;
-    city.group.add(this.group);
+    g2.fillStyle = lg;
+    g2.fillRect(0, 0, 4, 64);
+    const veilMat = new THREE.MeshBasicMaterial({ color: 0xffb020, alphaMap: new THREE.CanvasTexture(fade), transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    for (const g of GATES) {
+      const door = new SectionalDoor(GATE.w, GATE.h, GATE.panels, mat);
+      const [ix, iz] = [Math.cos(g.yaw), -Math.sin(g.yaw)];
+      door.group.position.set(g.x + ix * (T + 0.05), 0, g.z + iz * (T + 0.05));
+      door.group.rotation.y = g.yaw + Math.PI / 2; // l'intérieur du bâtiment est vers le +z de la porte
+      group.add(door.group);
+      this.doors.push(door);
+      const ring = new THREE.Group();
+      ring.add(
+        new THREE.Mesh(new THREE.RingGeometry(RING.r - 0.14, RING.r, 72).rotateX(-Math.PI / 2), lit),
+        new THREE.Mesh(new THREE.RingGeometry(RING.r - 0.38, RING.r - 0.3, 72, 1, 0, 5.4).rotateX(-Math.PI / 2), lit),
+        new THREE.Mesh(new THREE.CylinderGeometry(RING.r - 0.05, RING.r - 0.05, 0.8, 56, 1, true).translate(0, 0.4, 0), veilMat),
+      );
+      ring.position.set(g.x + ix * RING.out, 0.012, g.z + iz * RING.out);
+      group.add(ring);
+      this.rings.push(ring);
+    }
+    this.pulse = [lit, veilMat];
+    city.group.add(group);
 
-    // ombre portée du bâtiment dans les cartes de la ville
+    // ------------------------------------------------------------ ombre portée dans les cartes de la ville
     const shell = new Kit();
-    shell.box(t, TOP, depth, X - HALF + t / 2, y + TOP / 2, mid).box(t, TOP, depth, X + HALF - t / 2, y + TOP / 2, mid).box(2 * HALF, TOP, t, X, y + TOP / 2, z1 - t / 2).box(2 * HALF, 0.2, depth, X, y + TOP - 0.1, mid).box(GATE.w, TOP - GATE.h, t, X, y + (TOP + GATE.h) / 2, z0 + t / 2);
-    for (const s of [-1, 1]) shell.box(leg, TOP, t, X + s * (GATE.w / 2 + leg / 2), y + TOP / 2, z0 + t / 2);
-    const cast = shell.build();
+    for (const { c, h } of solid) shell.box(2 * h[0], 2 * h[1], 2 * h[2], c[0], c[1], c[2]);
+    shell.box(2 * HX, 0.3, depth, 0, TOP - 0.15, zm);
+    for (let i = 0; i < 4; i++) shell.move(0, TOP + 1.05, Z0 + 6 + i * 10.6, -0.52).box(2 * HX - 6, 0.16, 5.2).move();
+    const cast = shell.build().applyMatrix4(group.matrixWorld);
     city.shadow.addStatic(cast);
     city.shadow.addNear(cast);
 
-    // le même bâtiment pour la physique
-    physics.addSlab(new THREE.Vector3(X, y - 0.5, mid), new THREE.Vector3(HALF, 0.5, depth / 2), 'beton');
-    physics.addSlab(new THREE.Vector3(X, y - 0.5, DRIVE.z0 + drive / 2), new THREE.Vector3(DRIVE.half, 0.5, drive / 2), 'beton');
-    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -slope);
-    const c = new THREE.Vector3(0, -0.2, 0).applyQuaternion(q).add(new THREE.Vector3(X, (y + DRIVE.low) / 2, DRIVE.z0 - DRIVE.ramp / 2));
-    physics.addSlab(c, new THREE.Vector3(DRIVE.half, 0.2, len / 2 + 0.02), 'beton', { x: q.x, y: q.y, z: q.z, w: q.w });
-    for (const s of [-1, 1]) {
-      physics.addStaticBox([X + s * (HALF - t / 2), y + TOP / 2, mid], [t / 2, TOP / 2, depth / 2]);
-      physics.addStaticBox([X + s * (GATE.w / 2 + leg / 2), y + TOP / 2, z0 + t / 2], [leg / 2, TOP / 2, t / 2]);
-      physics.addStaticPole(X + s * (GATE.w / 2 + 0.42), z0 - 0.42, 0.075, 0.85, undefined, y);
+    // ------------------------------------------------------------ le même bâtiment pour la physique
+    const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), group.rotation.y);
+    const q = { x: turn.x, y: turn.y, z: turn.z, w: turn.w };
+    const at = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z).applyMatrix4(group.matrixWorld);
+    physics.addSlab(at(0, -0.5, zm), new THREE.Vector3(HX, 0.5, depth / 2), 'beton', q);
+    for (const { c, h } of solid) {
+      const p = at(...c);
+      physics.addStaticBox([p.x, p.y, p.z], h, q);
     }
-    physics.addStaticBox([X, y + TOP / 2, z1 - t / 2], [HALF, TOP / 2, t / 2]);
-    physics.addStaticBox([X, y + (TOP + GATE.h) / 2, z0 + t / 2], [GATE.w / 2, (TOP - GATE.h) / 2, t / 2]);
   }
   private readonly pulse: THREE.MeshBasicMaterial[];
-  private readonly spin: THREE.Object3D;
 
-  /** La voiture est-elle devant la porte, assez lentement pour entrer ? */
-  offers(p: THREE.Vector3, speed: number): boolean {
-    return Math.hypot(p.x - RING.x, p.z - RING.z) < 6.2 && Math.abs(p.y - FLOOR) < 2 && Math.abs(speed) < 9;
+  /** Entrée la plus proche d'un point. */
+  nearest(p: THREE.Vector3): number {
+    let best = 0;
+    let d = 1e9;
+    GATES.forEach((g, i) => {
+      const c = gateAt(g, RING.out);
+      const q = Math.hypot(p.x - c.x, p.z - c.z);
+      if (q < d) (d = q), (best = i);
+    });
+    return best;
   }
-  /** A-t-elle franchi la porte d'elle-même ? */
+  private away(i: number, p: THREE.Vector3): number {
+    const c = gateAt(GATES[i], RING.out);
+    return Math.hypot(p.x - c.x, p.z - c.z);
+  }
+  /** La voiture est-elle devant une porte, assez lentement pour entrer ? */
+  offers(p: THREE.Vector3, speed: number): boolean {
+    if (Math.abs(p.y - FLOOR) > 2 || Math.abs(speed) > 9) return false;
+    const i = this.nearest(p);
+    if (this.away(i, p) > 7) return false;
+    if (!this.driven) this.gate = i;
+    return true;
+  }
+  /** A-t-elle franchi une porte d'elle-même ? */
   holds(p: THREE.Vector3): boolean {
-    return Math.abs(p.x - X) < HALF && p.z > FRONT + 2.2 && p.z < BACK && Math.abs(p.y - FLOOR) < 2;
+    if (Math.abs(p.y - FLOOR) > 2) return false;
+    const [dx, dz] = [p.x - F.X, p.z - F.Z];
+    const [x, z] = [dx * F.c + dz * F.s, -dx * F.s + dz * F.c];
+    if (Math.abs(x) > HX - 2.4 || z > Z1 - 2.4 || z < Z0) return false;
+    if (!this.driven) this.gate = this.nearest(p);
+    return true;
   }
 
   /** @param dim vue technique : tout s'assombrit autour de la voiture. */
   update(dt: number, p: THREE.Vector3, dim: number): void {
     this.t += dt;
-    const far = Math.hypot(p.x - RING.x, p.z - RING.z);
-    this.group.visible = far < 900;
+    const far = Math.hypot(p.x - F.X, p.z - F.Z);
+    this.group.visible = far < 1500;
     if (!this.group.visible) return;
-    if (!this.driven) this.door.target = far < 9 || (Math.abs(p.x - X) < HALF && p.z > FRONT - 6 && p.z < BACK) ? 1 : 0;
-    this.door.update(dt);
     const b = 0.72 + 0.28 * Math.sin(this.t * 2.6);
+    this.doors.forEach((door, i) => {
+      if (!this.driven) {
+        const d = gateDepth(GATES[i], p);
+        door.target = this.away(i, p) < 13 || (Math.abs(d) < 12 && Math.hypot(...Object.values(gateAt(GATES[i], d)).map((v, q) => v - (q ? p.z : p.x))) < 4) ? 1 : 0;
+      }
+      door.update(dt, 1.9);
+      this.rings[i].visible = !this.driven && far < 260;
+      this.rings[i].children[1].rotation.y = this.t * 0.7;
+    });
     this.pulse[0].opacity = 0.85 * b * (1 - 0.8 * dim);
     this.pulse[1].opacity = 0.38 * b * (1 - 0.9 * dim);
-    this.spin.rotation.y = this.t * 0.7;
-    this.ring.visible = !this.driven;
     for (const { m, k } of this.glow) {
       const s = k * (1 - 0.75 * dim);
       if (m.map) m.color.setScalar(s);

@@ -216,6 +216,9 @@ export class Engine {
   crankAid = 0;
   /** Part du couple que l'antipatinage veut effacer tout de suite (0..1) : étincelle retardée, puis injection coupée. */
   calm = 0;
+  /** Protoxyde d'azote : part d'air équivalente ajoutée à chaque cylindrée (0 : fermé), et masse consommée (kg). */
+  nitro = 0;
+  nitroUsed = 0;
   /** Arrêt demandé par le calculateur d'une hybride : contact mis, mais ni carburant ni étincelle. */
   parked = false;
   /** Calculateur alimenté (tension batterie suffisante). */
@@ -357,7 +360,7 @@ export class Engine {
     const sp = this.spec.thermo.spark;
     if (!this.running) return 6; // avance faible au lancement
     const light = clamp((rpm - 1000) / 800, 0, 1) * sp.lightLoadGain * (1 - clamp(load, 0, 1));
-    return clamp(interp(sp.map, rpm) + light + this.idleSpark - this.knockRetard, this.boost ? -12 : 0, 48);
+    return clamp(interp(sp.map, rpm) + light + this.idleSpark - this.knockRetard - 16 * this.nitro, this.boost ? -12 : 0, 48);
   }
 
   get exhaustTempC(): number {
@@ -478,6 +481,16 @@ export class Engine {
     if (phi < ivc && phi + dphi >= ivc) {
       cy.air = cy.uA;
       cy.airPm = this.pm;
+      if (this.nitro > 0 && this.running && !this.fuelCut) {
+        // protoxyde et supplément d'essence, injectés glacés dans le conduit : plus d'oxygène, donc plus de carburant brûlé
+        const add = cy.uA * this.nitro;
+        const more = this.diesel ? 0 : add / (AFR_STOICH * 0.92);
+        cy.uA += add;
+        cy.uF += more;
+        cy.U += energy(add, 0, more, 258, cy.p);
+        if (this.diesel) cy.air += add;
+        this.nitroUsed += 0.65 * add;
+      }
       cy.knock = cy.sprayed = cy.burnt = 0;
       m = Engine.mass(cy);
       cy.rho0 = m / V0;
@@ -597,7 +610,7 @@ export class Engine {
     const soi = 720 - interp(d.timing, rpm);
     const hc = this.spec.thermo.combustion;
     // calculateur : une petite injection pilote, puis la principale ; la durée d'ouverture suppose la pression du moment
-    const q = Math.min(this.dose, cy.air / (AFR_D * d.smokeLambda));
+    const q = Math.min(this.dose * (1 + this.nitro), cy.air / (AFR_D * d.smokeLambda));
     const rate = (): number => Math.max(this.rail.injectorFlow(cy.p), 1e-6);
     if (at(soi - 9) && q > 0 && this.plugs[i]) cy.injLeft = (q * d.pilot) / rate();
     if (at(soi) && q > 0 && this.plugs[i]) {

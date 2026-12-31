@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FACADES as F, FREEWAY, HILLS_Z, RIVER, groundHeight, type CityPlan, type PropAt } from './layout';
 import { Kit } from './kit';
 import type { Soup, SoupGrid } from './soup';
+import { placed, rigid } from './warp';
 
 type V3 = [number, number, number];
 
@@ -53,6 +54,11 @@ export interface Machines {
   beams: THREE.InstancedMesh | null;
   derricks: PropAt[];
   wheel: THREE.Group;
+  /** Rotors des éoliennes. */
+  rotors: THREE.InstancedMesh;
+  mills: PropAt[];
+  /** Faisceau du phare (la nuit). */
+  beacon: THREE.Group;
 }
 
 /** Équipements fixes, fondus avec les bâtiments : toitures, cuves, cheminées, pylônes, grues, jetée, observatoire, lettres sur la colline. */
@@ -60,6 +66,8 @@ export function buildFixtures(plan: CityPlan, grid: SoupGrid): void {
   for (const p of plan.props) {
     const s = grid.at(p.x, p.z);
     const { x, y, z } = p;
+    // un objet garde ses angles droits, tourné comme le sol qui le porte
+    s.frame = p.kind === 'lettres' ? null : rigid(x, z);
     switch (p.kind) {
       case 'clim': {
         const w = 1.1 * p.s;
@@ -114,8 +122,29 @@ export function buildFixtures(plan: CityPlan, grid: SoupGrid): void {
       case 'lettres':
         letters(grid, x, z);
         break;
+      case 'silo':
+        cyl(mat(s, 0xcfd4d6, 1, F.ondulee), x, y - 1.5, z, 3, 3, 14.5, 22, false, 0.4);
+        dome(mat(s, 0xb7bdc0), x, y + 13, z, 3.05, 22);
+        break;
+      case 'eolienne':
+        cyl(mat(s, 0xf1f3f3), x, y - 2, z, 2.1, 1.1, 62, 20, true);
+        break;
+      case 'phare': {
+        for (let q = 0; q < 6; q++) cyl(mat(s, q % 2 ? 0xc8352a : 0xf6f3ea), x, y + q * 4 - (q ? 0 : 2), z, 3.6 - q * 0.22, 3.6 - (q + 1) * 0.22, q ? 4 : 6, 26, q === 5);
+        cyl(mat(s, 0x3a3f44), x, y + 24, z, 3.1, 3.1, 0.35, 26);
+        cyl(mat(s, 0x3a3f44), x, y + 24.35, z, 1.75, 1.75, 0.5, 20);
+        cyl(mat(s, 0xffffff, 1, F.verreBleu), x, y + 24.85, z, 1.6, 1.6, 2.2, 20, false, 0.9);
+        cyl(mat(s, 0xc8352a), x, y + 27.05, z, 2, 0.2, 1.6, 20, false);
+        for (let q = 0; q < 20; q++) {
+          const a = (q / 20) * 6.283;
+          beam(mat(s, 0xe8e4da), [x + Math.cos(a) * 3, y + 24.3, z + Math.sin(a) * 3], [x + Math.cos(a) * 3, y + 25.4, z + Math.sin(a) * 3], 0.06);
+        }
+        cyl(mat(s, 0xe8e4da), x, y + 25.36, z, 3.02, 3.02, 0.08, 26, false);
+        break;
+      }
       default:
     }
+    s.frame = null;
   }
   wires(plan, grid);
   // portiques de signalisation au-dessus de l'autoroute
@@ -167,7 +196,17 @@ function derrick(s: Soup, p: PropAt): void {
 }
 
 export function buildMachines(plan: CityPlan, material: THREE.Material): Machines {
-  const derricks = plan.props.filter((p) => p.kind === 'derrick');
+  const derricks = plan.props.filter((p) => p.kind === 'derrick').map(placed);
+  const mills = plan.props.filter((p) => p.kind === 'eolienne').map(placed);
+  // rotor : moyeu et trois pales vrillées ; nacelle à part, qui ne tourne pas
+  const r3 = new Kit();
+  r3.mt(0xf1f3f3, 0.45).add(new THREE.SphereGeometry(1.5, 18, 12));
+  for (let q = 0; q < 3; q++) {
+    const blade = new THREE.CylinderGeometry(0.16, 1.05, 29, 8, 5).scale(1, 1, 0.24).translate(0, 15.4, 0);
+    r3.move(0, 0, 0.4, 0, 0, (q * 2 * Math.PI) / 3).mt(0xf4f6f6, 0.42).add(blade).move();
+  }
+  const rotors = new THREE.InstancedMesh(r3.build(), material, Math.max(1, mills.length));
+  rotors.frustumCulled = false;
   const k = new Kit();
   // balancier : poutre, tête de cheval, contrepoids
   k.mt(0xd3a02a, 0.55).box(9.6, 0.45, 0.35, 0, 0.1, 0);
@@ -215,7 +254,27 @@ export function buildMachines(plan: CityPlan, material: THREE.Material): Machine
   wheel.add(cabins);
   wheel.position.set(-832, 18.2, -740);
   rim.castShadow = rim.receiveShadow = false;
-  return { beams, derricks, wheel };
+  // phare : deux pinceaux de lumière opposés, qui s'effacent en s'éloignant
+  const beacon = new THREE.Group();
+  const lamp = plan.props.find((p) => p.kind === 'phare');
+  if (lamp) {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 32;
+    const g2 = c.getContext('2d')!;
+    const im = g2.createImageData(128, 32);
+    for (let j = 0; j < 32; j++) for (let i = 0; i < 128; i++) {
+      const [u, v] = [i / 127, (j / 31 - 0.5) / (0.06 + 0.44 * (i / 127))];
+      const a = (1 - u) ** 1.7 * Math.exp(-v * v * 3) * Math.min(1, u * 40);
+      im.data.set([255 * a, 246 * a, 214 * a, 255], 4 * (j * 128 + i));
+    }
+    g2.putImageData(im, 0, 0);
+    const m = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), blending: THREE.AdditiveBlending, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    for (const a of [0, Math.PI]) for (const t of [0, Math.PI / 2]) beacon.add(new THREE.Mesh(new THREE.PlaneGeometry(420, 90).translate(211, 0, 0).rotateX(t).rotateY(a), m));
+    beacon.position.set(lamp.x, lamp.y + 26, lamp.z);
+    beacon.visible = false;
+  }
+  return { beams, derricks, wheel, rotors, mills, beacon };
 }
 
 const M = new THREE.Matrix4();
@@ -228,6 +287,12 @@ export function animateMachines(m: Machines, t: number): void {
     m.beams!.setMatrixAt(i, M.multiply(M2));
   });
   m.beams!.instanceMatrix.needsUpdate = true;
+  m.mills.forEach((p, i) => {
+    M.makeRotationY(p.rot).setPosition(p.x + 3.2 * Math.sin(p.rot), p.y + 60.6, p.z + 3.2 * Math.cos(p.rot));
+    m.rotors.setMatrixAt(i, M.multiply(M2.makeRotationZ(-t * (0.95 + 0.07 * (i % 4)) - i * 1.7)));
+  });
+  m.rotors.instanceMatrix.needsUpdate = true;
+  m.beacon.rotation.y = -t * 0.75;
   const a = t * 0.13;
   m.wheel.children[0].rotation.z = a;
   const cab = m.wheel.children[1] as THREE.InstancedMesh;

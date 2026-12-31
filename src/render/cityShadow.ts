@@ -50,7 +50,28 @@ export class CityShadow {
 
   private readonly sun = new THREE.Vector3();
 
-  constructor(private readonly renderer: THREE.WebGLRenderer, sun: THREE.Vector3, private readonly box: { x0: number; x1: number; z0: number; z1: number; top: number }, leaf: THREE.Texture, size = 4096) {
+  /** Emprise de la carte lointaine : la ville tant qu'on y roule ; à la campagne, une fenêtre qui suit la voiture. */
+  private box: { x0: number; x1: number; z0: number; z1: number; top: number };
+  private readonly town: { x0: number; x1: number; z0: number; z1: number; top: number };
+  private low = -8;
+  private follow(p: THREE.Vector3): void {
+    const { town: t, box: b } = this;
+    const m = 260;
+    if (p.x > t.x0 + m && p.x < t.x1 - m && p.z > t.z0 + m && p.z < t.z1 - m) {
+      if (b !== t) (this.box = t), (this.low = -8), (this.farReady = false);
+      return;
+    }
+    const R = 1050;
+    // hystérésis : la fenêtre n'est refaite qu'après un demi-kilomètre
+    if (b !== t && Math.hypot(p.x - (b.x0 + b.x1) / 2, p.z - (b.z0 + b.z1) / 2) < 520) return;
+    if (b === t && p.x > t.x0 + 60 && p.x < t.x1 - 60 && p.z > t.z0 + 60 && p.z < t.z1 - 60) return;
+    this.box = { x0: p.x - R, x1: p.x + R, z0: p.z - R, z1: p.z + R, top: p.y + 190 };
+    this.low = p.y - 110;
+    this.farReady = false;
+  }
+
+  constructor(private readonly renderer: THREE.WebGLRenderer, sun: THREE.Vector3, box: { x0: number; x1: number; z0: number; z1: number; top: number }, leaf: THREE.Texture, size = 4096) {
+    this.town = this.box = box;
     const cap = renderer.capabilities.maxTextureSize;
     this.far = this.target(Math.min(size, cap), false);
     this.near = this.target(2048, true);
@@ -177,19 +198,20 @@ export class CityShadow {
     u.uCityOn.value = this.level > 0 && !this.muted ? 1 : 0;
     if (!u.uCityOn.value) return;
     const v = new THREE.Vector3();
+    this.follow(p);
     if (!this.farReady) {
       this.farReady = true;
       const b = this.box;
       const lo = new THREE.Vector3(1e9, 1e9, 1e9);
       const hi = new THREE.Vector3(-1e9, -1e9, -1e9);
-      for (const x of [b.x0, b.x1]) for (const y of [-8, b.top]) for (const z of [b.z0, b.z1]) {
+      for (const x of [b.x0, b.x1]) for (const y of [this.low, b.top]) for (const z of [b.z0, b.z1]) {
         v.set(x, y, z).applyMatrix4(this.basis);
         lo.min(v);
         hi.max(v);
       }
       // en hauteur, seul le sol compte pour le cadrage du bas
-      this.frame(this.camFar, lo.x, hi.x, lo.y, hi.y, lo.z - 5, hi.z + 5, u.uCityA.value);
-      this.depthFar = [lo.z - 5, hi.z + 5];
+      this.frame(this.camFar, lo.x, hi.x, lo.y, hi.y, lo.z - 5, hi.z + 5 + (b === this.town ? 0 : 500), u.uCityA.value);
+      this.depthFar = [lo.z - 5, hi.z + 5 + (b === this.town ? 0 : 500)];
       this.shoot(this.staticScene, this.camFar, this.far);
       u.uCityFar.value = this.far.depthTexture;
     }

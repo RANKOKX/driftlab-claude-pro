@@ -70,7 +70,7 @@ export interface Design {
 }
 
 export type PartId = 'caisse' | 'capot' | 'coffre' | 'porte' | 'porteAR' | 'bouclierAV' | 'bouclierAR';
-export type MatId = 'paint' | 'roof' | 'black' | 'trim' | 'glass' | 'lens' | 'lensR' | 'housing' | 'led' | 'ledR' | 'amber' | 'projector' | 'mesh' | 'nid' | 'chrome' | 'well' | 'under' | 'gap' | 'mirror' | 'carbon' | 'none';
+export type MatId = 'paint' | 'roof' | 'black' | 'trim' | 'glass' | 'lens' | 'lensR' | 'housing' | 'led' | 'ledR' | 'amber' | 'projector' | 'mesh' | 'nid' | 'chrome' | 'well' | 'under' | 'gap' | 'mirror' | 'shell' | 'carbon' | 'none';
 
 export interface Piece {
   part: PartId;
@@ -677,7 +677,7 @@ export class BodyMesh {
     const pp = pod.getAttribute('position');
     for (let i = 0; i < pp.count; i++) if (pp.getX(i) < mx + 0.005) pp.setX(i, mx + 0.005);
     pod.computeVertexNormals();
-    this.both('porte', 'paint', pod);
+    this.both('porte', 'shell', pod);
     this.both('porte', 'mirror', new THREE.CircleGeometry(1, 28).scale(0.093 * k, 0.05 * k, 1).rotateY(-Math.PI / 2).translate(mx + 0.002, my, base.z + 0.115 * k));
     // pied : du haut de la portière jusqu'à la coque
     const foot = [new THREE.Vector3(mx + 0.04, s.sh[2] - 0.05, S.onSide(mx + 0.04, s.sh[2] - 0.05).z - 0.012), new THREE.Vector3(mx + 0.034, s.sh[2] + 0.015, base.z + 0.012), new THREE.Vector3(mx + 0.022, my - 0.02, base.z + 0.075)];

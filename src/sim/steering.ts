@@ -147,6 +147,8 @@ export class Steering {
     return this.spec.rackTravel / this.spec.pinionRadius;
   }
 
+  /** Assistance selon le mode de conduite (1 : normale ; moins : volant plus ferme). */
+  help = 1;
   /** Avance un pas et retourne les angles des deux roues (rad, + = gauche). */
   step(dt: number, inp: SteeringInputs, l: SteerWheelInput, r: SteerWheelInput): [number, number] {
     const s = this.spec;
@@ -161,7 +163,7 @@ export class Steering {
     const mass = s.rackMass + s.wheelYawInertia * (kL * kL + kR * kR);
     const dry = s.rackFriction + l.scrub * Math.abs(kL) + r.scrub * Math.abs(kR);
     const powered = clamp((inp.volts - 8) / 3, 0, 1);
-    const gain = (s.assistGain / (1 + Math.abs(inp.speed) / s.assistFade)) * powered;
+    const gain = (this.help * s.assistGain / (1 + Math.abs(inp.speed) / s.assistFade)) * powered;
     const maxRate = inp.direct ? 40 : 17; // rad/s : un conducteur ne tourne pas le volant plus vite
     const follow = inp.direct ? 45 : 14;
     let hand = 0;

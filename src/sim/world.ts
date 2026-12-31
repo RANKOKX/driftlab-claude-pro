@@ -38,6 +38,8 @@ export interface Terrain {
   surface(x: number, z: number): Surface;
   /** Dénivelé autour d'un point (m, à 2,5 m près) : 0 sur le plat, où la caisse ne peut pas toucher le sol. */
   relief(x: number, z: number): number;
+  /** Hauteurs coûteuses à calculer ici (routes de campagne) : la caisse lit alors un relevé fait une fois. */
+  slow?(x: number, z: number): boolean;
 }
 
 export const FLAT: Terrain = {
@@ -51,6 +53,9 @@ const CELL = 24; // m, case de la grille des obstacles fixes
 /** Obstacles fixes présents dans Rapier : à moins de `LIVE` mètres du point suivi, retirés au-delà de `DEAD`. */
 const LIVE = 70;
 const DEAD = 105;
+/** Tuiles de campagne : créées à cette distance de leur bord, retirées au-delà de la seconde. */
+const TILE_IN = 130;
+const TILE_OUT = 420;
 const IDENT: Q4 = { x: 0, y: 0, z: 0, w: 1 };
 /** Groupes de collision de Rapier (appartenance << 16 | filtre) : le sol forme un groupe à part, qu'un corps porté par ses roues peut ignorer. */
 const SOIL = ((0x0002 << 16) | 0xffff) >>> 0;
@@ -127,6 +132,25 @@ export class PhysicsWorld {
     if (surface) this.surfaces.set(c.handle, surface);
   }
 
+  /** Morceau de terrain lointain : son maillage n'entre dans le moteur que lorsque la voiture approche de cette emprise. */
+  addTile(box: { x0: number; x1: number; z0: number; z1: number }, make: () => { pos: Float32Array; idx: Uint32Array }): void {
+    const t = { ...box, make, c: null as RAPIER.Collider | null };
+    this.tiles.push(t);
+    this.tend(t);
+  }
+  private readonly tiles: { x0: number; x1: number; z0: number; z1: number; make: () => { pos: Float32Array; idx: Uint32Array }; c: RAPIER.Collider | null }[] = [];
+  private tend(t: (typeof this.tiles)[number]): void {
+    const { x, z } = this.focus;
+    const d = Math.max(t.x0 - x, x - t.x1, t.z0 - z, z - t.z1);
+    if (!t.c && d < TILE_IN) {
+      const { pos, idx } = t.make();
+      t.c = this.world.createCollider(RAPIER.ColliderDesc.trimesh(pos, idx).setFriction(1).setCollisionGroups(SOIL));
+    } else if (t.c && d > TILE_OUT) {
+      this.world.removeCollider(t.c, false);
+      t.c = null;
+    }
+  }
+
   /** Déclare un collider du châssis : ses contacts forts sont remontés dans `impactForce`. */
   registerChassisCollider(c: RAPIER.Collider): void {
     c.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
@@ -193,6 +217,7 @@ export class PhysicsWorld {
   follow(x: number, z: number, force = false): void {
     if (!force && Math.hypot(x - this.focus.x, z - this.focus.z) < 14) return;
     this.focus = { x, z };
+    for (const t of this.tiles) this.tend(t);
     for (const p of this.near(x, z, LIVE)) if (!p.dynamic) this.wake(p);
     for (const p of this.live) {
       if (Math.hypot(p.pos.x - x, p.pos.z - z) < DEAD + Math.hypot(p.half[0], p.half[2])) continue;

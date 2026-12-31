@@ -2,9 +2,10 @@ import './garage.css';
 import { BODIES, FAMILIES, bodyOf, type FamilyId } from '../bodies/catalog';
 import { buildSpec, figures, peak, rimRange, type Figures } from '../garage/build';
 import { TrackTest, topSpeed, type Trial } from '../garage/bench';
-import { CVT_MAX, ORIGINAL, familyOf, isMid, isOriginal, legal, mechanics, newId, starter, type CarConfig, type Drive, type Energy } from '../garage/config';
+import { CVT_MAX, ORIGINAL, familyOf, isMid, isOpen, isOriginal, legal, mechanics, newId, starter, type CarConfig, type Drive, type Energy } from '../garage/config';
+import { ACCENTS, DECOR, FLOORS, LIGHTS, WALLS, type Decor } from '../garage/decor';
 import { MOTIFS, motifOf } from '../garage/motifs';
-import { AEROS, AIDS, AUX_BATTERIES, BRAKES, CALIPER_COLORS, DIFFS, FINISHES, GEARBOXES, GRILLES, HV_BATTERIES, LEATHERS, LEDS, MOTORS, PAINTS, REGENS, RIMS, RIM_COLORS, STEERINGS, SUSPENSIONS, TANKS, TIRES, byId } from '../garage/parts';
+import { AEROS, AIDS, AUX_BATTERIES, BEAMS, BRAKES, CALIPER_COLORS, DIFFS, EXHAUSTS, FINISHES, GEARBOXES, GLOWS, GLOW_COLORS, GLOW_FX, GRILLES, HORNS, HV_BATTERIES, KITS, KIT_COLORS, LEATHERS, LEDS, LETTERS, MOTORS, NITROS, PAINTS, PANEL_COLORS, REGENS, RIMS, RIM_COLORS, SEATS, SMOKES, STEERINGS, SUSPENSIONS, TANKS, TIPS, TIRES, TOPS, TUNES, WEIGHTS, WHEELS, byId } from '../garage/parts';
 import type { Cloud } from '../save/cloud';
 import { MAX_CARS, type Store } from '../save/store';
 import { ENGINES, engineSpec } from '../vehicles/parts/engines';
@@ -14,7 +15,7 @@ import { CloudBox } from './cloudBox';
 import { Curves } from './curves';
 import { icon } from './icons';
 
-export type CatId = 'caisse' | 'peinture' | 'energie' | 'moteur' | 'electrique' | 'batterie' | 'boite' | 'roue' | 'frein' | 'chassis' | 'reservoir' | 'style' | 'interieur' | 'essai';
+export type CatId = 'caisse' | 'peinture' | 'energie' | 'moteur' | 'electrique' | 'batterie' | 'boite' | 'roue' | 'frein' | 'chassis' | 'reservoir' | 'prepa' | 'echappement' | 'style' | 'lumiere' | 'interieur' | 'essai' | 'decor';
 
 export interface GarageActions {
   /** Monte cette voiture sur le plateau. `fresh` : autre voiture ou autre carrosserie. */
@@ -28,6 +29,12 @@ export interface GarageActions {
   busy: () => boolean;
   /** Photo de la voiture sur le plateau (image réduite). */
   photo: () => string;
+  /** Une voiture vient d'être photographiée : les cadres aux murs se mettent à jour. */
+  hang: () => void;
+  /** Change le décor de l'atelier. */
+  decorate: (d: Decor) => void;
+  /** Fait entendre l'avertisseur. */
+  honk: () => void;
 }
 
 const CATS: { id: CatId; name: string; title: string; text: string }[] = [
@@ -42,9 +49,13 @@ const CATS: { id: CatId; name: string; title: string; text: string }[] = [
   { id: 'frein', name: 'Freins', title: 'Freins', text: 'Disques, étriers, et récupération d’énergie s’il y a un moteur électrique.' },
   { id: 'chassis', name: 'Châssis', title: 'Suspension et direction', text: 'Raideur, hauteur, braquage et aides à la conduite.' },
   { id: 'reservoir', name: 'Réservoir', title: 'Réservoir', text: 'Plus il est grand, plus tu vas loin, et plus tu pars lourd.' },
-  { id: 'style', name: 'Style', title: 'Style', text: 'Signature lumineuse, calandre et aileron.' },
-  { id: 'interieur', name: 'Intérieur', title: 'Intérieur', text: 'Cuir des sièges et couleur des inserts.' },
+  { id: 'prepa', name: 'Préparation', title: 'Préparation', text: 'Pousser le moteur, alléger la caisse, raccourcir le pont, embarquer du protoxyde d’azote.' },
+  { id: 'echappement', name: 'Sons', title: 'Échappement et klaxon', text: 'La voix de la voiture. Démarre le moteur et accélère pour l’entendre.' },
+  { id: 'style', name: 'Style', title: 'Style', text: 'Kit carrosserie, équipement de toit, calandre et aileron.' },
+  { id: 'lumiere', name: 'Lumières', title: 'Lumières', text: 'Phares, feux et LED d’ambiance. Les LED peuvent suivre le mode de conduite choisi sur l’écran de la voiture.' },
+  { id: 'interieur', name: 'Intérieur', title: 'Intérieur', text: 'Cuirs, sièges, volant, surpiqûres et arceau.' },
   { id: 'essai', name: 'Essai', title: 'Banc d’essai', text: 'La voiture est réellement conduite, à pleine charge, sur une piste virtuelle.' },
+  { id: 'decor', name: 'Décor', title: 'Mon garage', text: 'Le lieu aussi t’appartient : sol, murs, lumières et enseigne. Tes voitures enregistrées s’affichent dans les cadres du mur.' },
 ];
 
 type Child = Node | string | null | undefined | false;
@@ -62,15 +73,17 @@ const button = (cls: string, act: () => void, ...kids: Child[]): HTMLButtonEleme
 };
 export const nf = (x: number, d = 0): string => x.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
 const ch = (w: number): number => Math.round(w / 735.5);
+const degrees = (v: number): string => `${v > 0 ? '+' : v < 0 ? '−' : ''}${nf(Math.abs(v), v % 1 ? 1 : 0)}°`;
 
 const engines = new Map<string, { spec: EngineSpec; power: number; torque: number; rpmP: number; rpmT: number }>();
-const engineData = (id: string): { spec: EngineSpec; power: number; torque: number; rpmP: number; rpmT: number } => {
-  let e = engines.get(id);
+const engineData = (id: string, tune = 0): { spec: EngineSpec; power: number; torque: number; rpmP: number; rpmT: number } => {
+  const key = `${id}+${tune}`;
+  let e = engines.get(key);
   if (!e) {
-    const spec = engineSpec(id, sportCoupe.engine);
+    const spec = engineSpec(id, sportCoupe.engine, tune);
     const p = peak(spec);
     e = { spec, power: p.power, torque: p.torque, rpmP: p.powerRpm, rpmT: p.torqueRpm };
-    engines.set(id, e);
+    engines.set(key, e);
   }
   return e;
 };
@@ -121,7 +134,7 @@ export class GarageUi {
   private testAt = 0;
   private photoAt = 0;
   private saveAt = 0;
-  private place: MotorPlace = 'arriere';
+  private spot: MotorPlace = 'arriere';
   open = false;
 
   constructor(private readonly a: GarageActions, private readonly store: Store, drive: Cloud, private readonly canvas: HTMLCanvasElement, private readonly base: string) {
@@ -283,6 +296,7 @@ export class GarageUi {
   private usable(id: CatId): boolean {
     const e = this.config.energy;
     if (id === 'moteur' || id === 'reservoir') return e !== 'electrique';
+    if (id === 'decor') return true;
     if (id === 'electrique') return e === 'hybride' || e === 'electrique';
     return true;
   }
@@ -300,7 +314,9 @@ export class GarageUi {
     const y = keep ? this.body.scrollTop : 0;
     for (const b of this.rail.querySelectorAll<HTMLButtonElement>('[data-cat]')) {
       b.hidden = !this.usable(b.dataset.cat as CatId);
-      b.setAttribute('aria-pressed', String(this.mode === 'pieces' && b.dataset.cat === this.cat));
+      const on = this.mode === 'pieces' && b.dataset.cat === this.cat;
+      b.setAttribute('aria-pressed', String(on));
+      if (on && !keep) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
     if (this.mode === 'pieces' && !this.usable(this.cat)) this.cat = 'energie';
     this.where();
@@ -417,7 +433,7 @@ export class GarageUi {
   private parts(): Node[] {
     const c = CATS.find((q) => q.id === this.cat)!;
     const out: Node[] = [el('h2', '', c.title), el('p', 'g-lead', c.text)];
-    out.push(...this[this.cat === 'boite' ? 'gearing' : this.cat === 'electrique' ? 'motors' : this.cat === 'batterie' ? 'batteries' : this.cat === 'moteur' ? 'engine' : this.cat === 'roue' ? 'wheels' : this.cat === 'frein' ? 'brakes' : this.cat === 'chassis' ? 'chassis' : this.cat === 'reservoir' ? 'tank' : this.cat === 'style' ? 'style' : this.cat === 'interieur' ? 'cabin' : this.cat === 'essai' ? 'bench' : this.cat === 'peinture' ? 'paint' : this.cat === 'energie' ? 'energy' : 'shell']());
+    out.push(...this[this.cat === 'boite' ? 'gearing' : this.cat === 'electrique' ? 'motors' : this.cat === 'batterie' ? 'batteries' : this.cat === 'moteur' ? 'engine' : this.cat === 'roue' ? 'wheels' : this.cat === 'frein' ? 'brakes' : this.cat === 'chassis' ? 'chassis' : this.cat === 'reservoir' ? 'tank' : this.cat === 'style' ? 'style' : this.cat === 'interieur' ? 'cabin' : this.cat === 'prepa' ? 'prepare' : this.cat === 'echappement' ? 'voice' : this.cat === 'lumiere' ? 'lights' : this.cat === 'decor' ? 'place' : this.cat === 'essai' ? 'bench' : this.cat === 'peinture' ? 'paint' : this.cat === 'energie' ? 'energy' : 'shell']());
     if (this.config.id !== ORIGINAL.id && this.before.id === this.config.id && JSON.stringify(this.before) !== JSON.stringify(this.config)) {
       out.push(el('div', 'g-row end', button('g-btn', () => {
         const fresh = this.before.body !== this.config.body;
@@ -461,13 +477,13 @@ export class GarageUi {
   }
 
   /** Pastilles de couleur, et une palette libre. `live` : la voiture change de teinte pendant qu'on glisse dans la palette. */
-  private swatches(list: readonly (readonly [string, string])[], key: 'paint' | 'second' | 'roof' | 'rimColor' | 'caliper' | 'leather' | 'accent', live = true): HTMLElement {
+  private swatches(list: readonly (readonly [string, string])[], key: 'paint' | 'second' | 'roof' | 'rimColor' | 'caliper' | 'leather' | 'accent' | 'stitch' | 'hood' | 'mirrors' | 'kitColor' | 'cage' | 'beam' | 'glowColor' | 'letters' | 'smoke', live = true): HTMLElement {
     const on = this.config[key];
     const pick = (hex: string): void => this.edit({ [key]: hex }, live ? 'teinte' : 'piece');
     const box = el('div', 'g-sw');
     for (const [hex, name] of list) {
       const b = button('g-dot', () => pick(hex));
-      b.style.background = hex === 'chrome' ? 'linear-gradient(135deg,#fdfdfd,#6d747c 45%,#eef1f4 60%,#8a9199)' : hex || 'repeating-linear-gradient(45deg,#2b3037 0 5px,#4a5059 5px 10px)';
+      b.style.background = hex === 'chrome' ? 'linear-gradient(135deg,#fdfdfd,#6d747c 45%,#eef1f4 60%,#8a9199)' : hex === 'carbone' ? 'repeating-linear-gradient(45deg,#15171a 0 4px,#33373d 4px 8px)' : hex === 'noir' ? '#141518' : hex === 'caisse' ? this.config.paint || '#c8102e' : hex === 'mode' ? 'conic-gradient(#ff4432 0 33%,#2be88a 0 66%,#4a93ff 0)' : hex || 'repeating-linear-gradient(45deg,#2b3037 0 5px,#4a5059 5px 10px)';
       b.title = name;
       b.setAttribute('aria-label', name);
       b.setAttribute('aria-pressed', String(hex === on));
@@ -637,7 +653,7 @@ export class GarageUi {
       out.push(this.h3(fam));
       out.push(
         this.options(list.filter((e) => e.family === fam).map((e) => ({ ...e, name: `${e.name}${e.fuel === 'diesel' && c.energy === 'hybride' ? ' (diesel)' : ''}` })), c.engine, (engine) => this.edit({ engine }, 'piece'), (e) => {
-          const d = engineData(e.id);
+          const d = engineData(e.id, c.tune);
           return [el('b', '', nf(ch(d.power))), ' ch', el('small', '', `${nf(d.torque)} N·m · ${nf(e.mass)} kg`)];
         }),
       );
@@ -648,21 +664,21 @@ export class GarageUi {
   private motors(): Node[] {
     const c = this.config;
     const spots = PLACES.filter((p) => c.energy === 'hybride' ? !(p.id === 'boite' && c.drive === 'aucune') && !(p.id === 'vilebrequin' && c.drive === 'aucune') : p.id === 'avant' || p.id === 'arriere');
-    if (!spots.some((s) => s.id === this.place)) this.place = spots[0].id;
+    if (!spots.some((s) => s.id === this.spot)) this.spot = spots[0].id;
     const slots = el('div', 'g-slots');
     for (const s of spots) {
       const m = MOTORS.find((q) => q.id === c.motors[s.id]);
       const b = button('g-slot', () => {
-        this.place = s.id;
+        this.spot = s.id;
         this.render();
       }, el('small', '', s.name), el('b', '', m ? m.name : 'Vide'));
-      b.setAttribute('aria-pressed', String(s.id === this.place));
+      b.setAttribute('aria-pressed', String(s.id === this.spot));
       slots.append(b);
     }
-    const spot = PLACES.find((p) => p.id === this.place)!;
-    const only = c.energy === 'electrique' && !c.motors[this.place === 'avant' ? 'arriere' : 'avant'];
+    const spot = PLACES.find((p) => p.id === this.spot)!;
+    const only = c.energy === 'electrique' && !c.motors[this.spot === 'avant' ? 'arriere' : 'avant'];
     const none = { id: '', name: 'Aucun moteur ici', text: only ? 'Il en faut au moins un pour avancer' : spot.text, places: [], spec: null };
-    const list = [none, ...MOTORS.filter((m) => m.places.includes(this.place))];
+    const list = [none, ...MOTORS.filter((m) => m.places.includes(this.spot))];
     const need = Object.values(c.motors).reduce((s, id) => s + (MOTORS.find((m) => m.id === id)?.spec.power ?? 0) * (MOTORS.find((m) => m.id === id)?.spec.count ?? 1), 0);
     const have = HV_BATTERIES.find((b) => b.id === c.battery)?.spec.power ?? 0;
     return [
@@ -671,11 +687,11 @@ export class GarageUi {
       this.h3(spot.name, spot.text),
       this.options(
         list as { id: string; name: string; text: string; spec: (typeof MOTORS)[number]['spec'] | null }[],
-        c.motors[this.place] ?? '',
+        c.motors[this.spot] ?? '',
         (id) => {
           const m = { ...c.motors };
-          if (id) m[this.place] = id;
-          else delete m[this.place];
+          if (id) m[this.spot] = id;
+          else delete m[this.spot];
           this.edit({ motors: m }, 'piece');
         },
         (p) => (p.spec ? [el('b', '', nf((p.spec.power * p.spec.count) / 1000)), ' kW', el('small', '', `${nf(p.spec.torque * p.spec.count)} N·m · ${nf(p.spec.mass * p.spec.count)} kg`)] : []),
@@ -711,7 +727,7 @@ export class GarageUi {
       const mid = isMid(c.body);
       out.push(this.h3('Roues motrices'));
       out.push(this.options(DRIVES.filter((d) => d.id !== 'aucune' || c.energy === 'hybride'), c.drive, (d) => this.edit({ drive: d as Drive }, 'piece'), () => [], (d) => (d.id === 'traction' && mid ? 'Impossible avec un moteur central' : d.id === 'aucune' && !c.motors.avant && !c.motors.arriere ? 'Il faut un moteur électrique sur un pont' : '')));
-      const nm = engineData(c.engine).torque;
+      const nm = engineData(c.engine, c.tune).torque;
       out.push(this.h3('Boîte de vitesses'));
       out.push(this.options(GEARBOXES, c.gearbox, (gearbox) => this.edit({ gearbox }, 'piece'), (g) => [el('b', '', g.kind === 'cvt' ? '∞' : nf(g.speeds)), ' rapports', el('small', '', `${nf(g.shift * 1000)} ms · ${nf(g.mass)} kg`)], (g) => (g.id === 'cvt' && nm > CVT_MAX ? `La courroie tient ${CVT_MAX} N·m, ce moteur en donne ${nf(nm)}` : c.drive === 'aucune' ? 'Sans boîte : le moteur ne fait que du courant' : '')));
     }
@@ -744,6 +760,8 @@ export class GarageUi {
     out.push(this.h3('Jantes', byId(RIMS, c.rims).text), g);
     if (r.max > r.min) out.push(this.slider('Diamètre', size, r.min, r.max, 1, (v) => `${v}″`, (v) => this.edit({ rimSize: v === r.base ? 0 : v }, 'piece')));
     out.push(this.h3('Couleur des jantes'), this.swatches([['', 'D’origine'], ...RIM_COLORS], 'rimColor'));
+    out.push(this.slider('Pression', c.pressure, -0.8, 0.8, 0.1, (v) => `${nf(2.2 + v, 1)} bar`, (pressure) => this.edit({ pressure }, 'piece')));
+    out.push(this.h3('Lettrage des pneus'), this.swatches(LETTERS, 'letters'), this.h3('Fumée des pneus', 'quand ils patinent'), this.swatches(SMOKES, 'smoke'));
     return out;
   }
 
@@ -751,6 +769,7 @@ export class GarageUi {
     const c = this.config;
     const out: Node[] = [this.options(BRAKES, c.brakes, (brakes) => this.edit({ brakes }, 'piece'), (b) => [this.bars([['Force', (b.clamp - 0.7) / 0.45], ['Chaleur', (b.heat - 0.5) / 1], ['Légèreté', 1.35 - b.mass / 10.8]])])];
     out.push(this.h3('Étriers'), this.swatches(CALIPER_COLORS, 'caliper'));
+    out.push(this.slider('Répartition', c.bias, -12, 12, 1, (v) => `${v > 0 ? 'avant +' : v < 0 ? 'arrière +' : 'origine '}${v ? Math.abs(v) : ''}`, (bias) => this.edit({ bias }, 'piece')));
     if (c.battery) out.push(this.h3('Récupération au lever de pied'), this.options(REGENS, c.regen, (regen) => this.edit({ regen }, 'piece')));
     return out;
   }
@@ -761,6 +780,13 @@ export class GarageUi {
       this.h3('Suspension'),
       this.options(SUSPENSIONS, c.suspension, (suspension) => this.edit({ suspension }, 'piece'), (s) => [el('b', '', nf(s.hz, 1)), ' Hz', el('small', '', s.lift ? `${s.lift > 0 ? '+' : '−'}${nf(Math.abs(s.lift) * 1000)} mm` : 'hauteur d’origine')]),
       this.slider('Réglage de hauteur', c.height, -40, 80, 5, (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)} mm`, (height) => this.edit({ height }, 'piece')),
+      this.slider('Fermeté', c.stiff, -40, 60, 5, (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)} %`, (stiff) => this.edit({ stiff }, 'piece')),
+      this.slider('Équilibre', c.balance, -50, 50, 5, (v) => (v === 0 ? 'neutre' : v < 0 ? `sage ${-v}` : `joueuse ${v}`), (balance) => this.edit({ balance }, 'piece')),
+      this.h3('Géométrie des roues', 'en plus du réglage d’origine'),
+      this.slider('Carrossage avant', c.camberF, -6, 2, 0.5, degrees, (camberF) => this.edit({ camberF }, 'piece')),
+      this.slider('Carrossage arrière', c.camberR, -6, 2, 0.5, degrees, (camberR) => this.edit({ camberR }, 'piece')),
+      this.slider('Voies avant', c.spacerF, 0, 40, 5, (v) => `+${v} mm`, (spacerF) => this.edit({ spacerF }, 'piece')),
+      this.slider('Voies arrière', c.spacerR, 0, 40, 5, (v) => `+${v} mm`, (spacerR) => this.edit({ spacerR }, 'piece')),
       this.h3('Direction'),
       this.options(STEERINGS, c.steering, (steering) => this.edit({ steering }, 'piece'), (s) => [el('b', '', nf((s.lock * 180) / Math.PI)), '°', el('small', '', 'de braquage')]),
       this.h3('Aides à la conduite'),
@@ -777,12 +803,111 @@ export class GarageUi {
   private style(): Node[] {
     const c = this.config;
     const aero: Node[] = [this.h3('Aileron'), this.options(AEROS, c.aero, (aero) => this.edit({ aero: aero as CarConfig['aero'] }, 'piece'), (a) => (a.lift ? [el('b', '', nf(0.6 * a.lift * 55.6 ** 2 / 9.81)), ' kg', el('small', '', 'd’appui à 200 km/h')] : []))];
-    if (c.body === 'origine') return [el('p', 'g-tip', 'Les feux et la calandre du coupé d’origine font partie de son modèle 3D.'), ...aero];
-    return [this.h3('Feux de jour'), this.chips(LEDS, c.led, (led) => this.edit({ led }, 'piece')), this.h3('Calandre'), this.chips(GRILLES, c.grille, (grille) => this.edit({ grille }, 'piece')), ...aero];
+    if (c.body === 'origine') return [el('p', 'g-tip', 'Le coupé d’origine est un modèle 3D d’un seul tenant : le kit, le toit et la calandre se changent sur les 80 autres carrosseries.'), ...aero];
+    const bare = isOpen(c.body);
+    return [
+      this.h3('Kit carrosserie'),
+      this.options(KITS, c.kit, (kit) => this.edit({ kit: kit as CarConfig['kit'] }, 'piece'), (k) => (k.lift ? [el('b', '', nf(0.6 * k.lift * 55.6 ** 2 / 9.81)), ' kg', el('small', '', 'd’appui à 200 km/h')] : [])),
+      ...(c.kit === 'aucun' ? [] : [this.h3('Couleur du kit'), this.swatches(KIT_COLORS, 'kitColor')]),
+      this.h3('Capot'),
+      this.swatches(PANEL_COLORS, 'hood'),
+      this.h3('Rétroviseurs'),
+      this.swatches(PANEL_COLORS, 'mirrors'),
+      this.h3('Sur le toit'),
+      this.options(TOPS, c.top, (top) => this.edit({ top: top as CarConfig['top'] }, 'piece'), (t) => (t.mass ? [el('b', '', nf(t.mass)), ' kg'] : []), (t) => (bare && t.id ? 'Une voiture découverte n’a pas de toit' : '')),
+      this.h3('Calandre'),
+      this.chips(GRILLES, c.grille, (grille) => this.edit({ grille }, 'piece')),
+      ...aero,
+    ];
   }
 
   private cabin(): Node[] {
-    return [this.h3('Cuir'), this.swatches(LEATHERS, 'leather', false), this.h3('Inserts'), this.swatches([['#8a4f2c', 'Noyer'], ['#c9ccd1', 'Aluminium'], ['#2b3037', 'Carbone mat'], ['#c01822', 'Rouge'], ['#b0813c', 'Laiton'], ['#1f5fbf', 'Bleu'], ['#e6ded0', 'Ivoire']], 'accent', false), el('p', 'g-tip', 'Glisse sur l’image pour regarder autour de toi.')];
+    const c = this.config;
+    const stock = c.body === 'origine';
+    return [this.h3('Volant'), this.chips(WHEELS, c.wheel, (wheel) => this.edit({ wheel }, 'piece')), ...(stock ? [] : [this.h3('Sièges avant'), this.chips(SEATS, c.seats, (seats) => this.edit({ seats }, 'piece'))]), this.h3('Surpiqûres et harnais'), this.swatches([['', 'Discrètes'], ['#c01822', 'Rouge'], ['#e8b400', 'Jaune'], ['#1f5fbf', 'Bleu'], ['#2e9e4f', 'Vert'], ['#e2661a', 'Orange'], ['#f0f0ee', 'Blanc'], ['#a03cff', 'Violet']], 'stitch'), ...(stock ? [] : [this.h3('Arceau', c.cage ? '27 kg d’acier' : 'aucun'), this.swatches([['', 'Aucun'], ['#c01822', 'Rouge'], ['#f0f0ee', 'Blanc'], ['#15161a', 'Noir'], ['#e8b400', 'Jaune'], ['#1f5fbf', 'Bleu'], ['#e2661a', 'Orange']], 'cage', false)]), this.h3('Cuir'), this.swatches(LEATHERS, 'leather', false), this.h3('Inserts'), this.swatches([['#8a4f2c', 'Noyer'], ['#c9ccd1', 'Aluminium'], ['#2b3037', 'Carbone mat'], ['#c01822', 'Rouge'], ['#b0813c', 'Laiton'], ['#1f5fbf', 'Bleu'], ['#e6ded0', 'Ivoire']], 'accent', false), el('p', 'g-tip', 'Glisse sur l’image pour regarder autour de toi.')];
+  }
+
+  private prepare(): Node[] {
+    const c = this.config;
+    const out: Node[] = [];
+    if (c.energy !== 'electrique') {
+      const e = ENGINES.find((q) => q.id === c.engine)!;
+      const blown = !!e.recipe?.boost;
+      out.push(this.h3('Moteur', e.name));
+      out.push(
+        this.options(blown ? TUNES : TUNES.map((t) => ({ ...t, text: t.free ?? t.text })), `t${c.tune}`, (id) => this.edit({ tune: byId(TUNES, id).stage }, 'piece'), (t) => {
+          const d = engineData(c.engine, t.stage);
+          return [el('b', '', nf(ch(d.power))), ' ch', el('small', '', `${nf(d.torque)} N·m`)];
+        }),
+      );
+      out.push(this.h3('Protoxyde d’azote', 'touche Maj droite, bouton Nitro sur mobile'), this.options(NITROS, c.nitro, (nitro) => this.edit({ nitro }, 'piece'), (n) => (n.kg ? [el('b', '', nf(n.kg)), ' kg', el('small', '', `+${nf(n.shot * 100)} % d’oxygène`)] : [])));
+      out.push(this.h3('Pont'), this.slider('Rapport final', c.final, -20, 30, 2, (v) => (v === 0 ? 'origine' : v > 0 ? `court +${v} %` : `long −${-v} %`), (final) => this.edit({ final }, 'piece')), el('p', 'g-tip', 'Plus court : elle bondit davantage, mais plafonne plus tôt. Plus long : elle file plus vite et consomme moins.'));
+    } else out.push(el('p', 'g-tip', 'Une électrique se prépare avec ses moteurs et sa batterie : passe par « Électrique » et « Batteries ».'));
+    out.push(this.h3('Allègement'), this.options(WEIGHTS, c.weight, (weight) => this.edit({ weight }, 'piece'), (w) => (w.keep < 1 ? [el('b', '', `−${nf(100 - 100 * w.keep)}`), ' %', el('small', '', 'du poids de caisse')] : [])));
+    return out;
+  }
+
+  private voice(): Node[] {
+    const c = this.config;
+    const out: Node[] = [];
+    if (c.energy !== 'electrique') {
+      out.push(this.h3('Ligne d’échappement'), this.options(EXHAUSTS, c.exhaust, (exhaust) => this.edit({ exhaust }, 'piece'), (e) => [this.bars([['Volume', e.loud / 2], ['Claque', e.pops], ['Légère', 0.35 - e.mass / 25]])]));
+      if (c.body !== 'origine' || buildSpec(c).layout) out.push(this.h3('Sorties'), this.chips(TIPS, c.tips, (tips) => this.edit({ tips }, 'piece')));
+    }
+    out.push(this.h3('Klaxon'), this.options(HORNS, c.horn, (horn) => {
+      this.edit({ horn: horn as CarConfig['horn'] }, 'teinte');
+      this.a.honk();
+    }));
+    return out;
+  }
+
+  private lights(): Node[] {
+    const c = this.config;
+    const out: Node[] = [this.h3('LED d’ambiance'), this.options(GLOWS, c.glow, (glow) => this.edit({ glow: glow as CarConfig['glow'] }, 'piece'))];
+    if (c.glow !== 'aucune') out.push(this.h3('Couleur des LED', GLOW_COLORS.find(([h]) => h === c.glowColor)?.[1].toLowerCase() ?? 'sur mesure'), this.swatches(GLOW_COLORS, 'glowColor'), this.h3('Effet'), this.chips(GLOW_FX, c.glowFx, (glowFx) => this.edit({ glowFx }, 'teinte')));
+    out.push(this.h3('Couleur des phares'), this.swatches(BEAMS, 'beam'));
+    if (c.body !== 'origine') out.push(this.h3('Feux de jour'), this.chips(LEDS, c.led, (led) => this.edit({ led }, 'piece')), this.h3('Feux arrière'), this.chips([[0, 'Rouges'], [1, 'Fumés']], c.smoked ? 1 : 0, (v) => this.edit({ smoked: !!v }, 'teinte')));
+    return out;
+  }
+
+  /** Décor du garage : il appartient au joueur, pas à la voiture. */
+  private place(): Node[] {
+    const d = this.store.data.decor;
+    const set = (p: Partial<Decor>): void => {
+      this.store.furnish({ ...this.store.data.decor, ...p });
+      this.a.decorate(this.store.data.decor);
+      this.render(true);
+    };
+    const dots = (list: readonly { id: string; name: string; hex?: number; swatch?: string }[], on: string, key: keyof Decor): HTMLElement => {
+      const box = el('div', 'g-sw');
+      for (const q of list) {
+        const b = button(`g-dot${q.swatch ? ' g-tile' : ''}`, () => set({ [key]: q.id }));
+        b.style.background = q.id === 'arcenciel' ? 'conic-gradient(red,#ff0,#0f0,#0ff,#00f,#f0f,red)' : (q.swatch ?? `#${(q.hex ?? 0).toString(16).padStart(6, '0')}`);
+        b.title = q.name;
+        b.setAttribute('aria-label', q.name);
+        b.setAttribute('aria-pressed', String(q.id === on));
+        box.append(b);
+      }
+      return box;
+    };
+    const name = (list: readonly { id: string; name: string }[], id: string): string => list.find((q) => q.id === id)?.name.toLowerCase() ?? '';
+    const i = el('input', 'g-plate');
+    i.value = d.name;
+    i.maxLength = 12;
+    i.setAttribute('aria-label', 'Nom écrit au néon');
+    i.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') i.blur();
+      e.stopPropagation();
+    });
+    i.addEventListener('change', () => set({ name: i.value.toUpperCase().trim() }));
+    return [
+      this.h3('Enseigne au néon'), i,
+      this.h3('Sol', name(FLOORS, d.floor)), dots(FLOORS, d.floor, 'floor'),
+      this.h3('Murs', name(WALLS, d.wall)), dots(WALLS, d.wall, 'wall'),
+      this.h3('Ligne lumineuse', name(ACCENTS, d.accent)), dots(ACCENTS, d.accent, 'accent'),
+      this.h3('Lumière des néons', name(LIGHTS, d.light)), dots(LIGHTS, d.light, 'light'),
+      el('div', 'g-row end', button('g-btn', () => set(DECOR), 'Remettre comme au début')),
+    ];
   }
 
   private bench(): Node[] {
@@ -861,7 +986,7 @@ export class GarageUi {
     if (this.photoAt && now > this.photoAt && !busy && this.config.id !== ORIGINAL.id && this.mode !== 'familles') {
       this.photoAt = 0;
       const p = this.a.photo();
-      if (p) this.store.put(this.config, p);
+      if (p) (this.store.put(this.config, p), this.a.hang());
       else this.photoAt = now + 700; // carrosserie encore transparente : on attend qu'elle soit revenue
     }
     const on = this.a.running();

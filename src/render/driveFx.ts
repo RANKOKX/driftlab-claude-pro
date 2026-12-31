@@ -14,6 +14,11 @@ const clampSoot = (v: Vehicle): number => (v.engine.fuelFlowKgs > 0 ? Math.max(0
 export class DriveFx {
   /** Sorties d'échappement de la voiture en cours (repère châssis). */
   tips: [number, number, number][] = [];
+  /** Teinte de la fumée des pneus ('' : naturelle). */
+  smokeTint = '';
+  private readonly tint = new THREE.Color();
+  private pop = 0;
+  private was2 = 0;
   readonly group = new THREE.Group();
   private readonly smoke: Field;
   private readonly bits: Field;
@@ -45,6 +50,7 @@ export class DriveFx {
 
   /** @param bangs par roue : éclatement (1) ou lambeau qui se détache (0,35) depuis la dernière image. */
   update(dt: number, v: Vehicle, camera: THREE.PerspectiveCamera, bangs: readonly number[] = NONE): void {
+    if (this.smokeTint) this.tint.set(this.smokeTint);
     const scale = this.viewportHeight() / (2 * Math.tan((camera.fov * Math.PI) / 360));
     const ground = Math.min(...v.corners.map((c) => (c.inContact ? c.contact.y : v.ch.pos.y - 0.5)));
     this.smoke.group.visible = this.density > 0;
@@ -102,8 +108,8 @@ export class DriveFx {
             life: rnd(1.6, 3.6),
             s0: rnd(0.28, 0.42),
             s1: rnd(2.0, 3.8),
-            c0: [0.86, 0.87, 0.9],
-            c1: [0.74, 0.76, 0.8],
+            c0: this.smokeTint ? [this.tint.r * 0.92, this.tint.g * 0.92, this.tint.b * 0.92] : [0.86, 0.87, 0.9],
+            c1: this.smokeTint ? [0.12 + this.tint.r * 0.76, 0.12 + this.tint.g * 0.76, 0.12 + this.tint.b * 0.76] : [0.74, 0.76, 0.8],
             a0: dense,
             drag: 1.15,
             gravity: -0.12,
@@ -130,6 +136,7 @@ export class DriveFx {
         }
       }
     });
+    this.flames(dt, v, vel);
     // échappement : légère vapeur moteur tournant, proportionnelle au débit d'air réel
     const e = v.engine;
     if (e.running && this.tips.length) {
@@ -156,6 +163,30 @@ export class DriveFx {
       }
     }
     for (const s of [this.smoke, this.bits, this.sparks, this.spray]) s.update(dt, scale, ground, camera);
+  }
+
+  /** Claquements demandés au lâcher de pédale (0 à 1), et retours de flamme : bleus sous protoxyde, orange en rétrogradant. */
+  pops = 0;
+  /** Prévenu à chaque claquement (son). */
+  onPop: (power: number) => void = () => undefined;
+  private flames(dt: number, v: Vehicle, vel: THREE.Vector3): void {
+    const e = v.engine;
+    const hot = e.running && e.rpm > 0.45 * v.spec.engine.limiterRpm;
+    if (this.was2 > 0.55 && v.throttleEff < 0.12 && hot && this.pops > 0) this.pop = 0.35 + 0.5 * this.pops;
+    this.was2 += (v.throttleEff - this.was2) * (1 - Math.exp(-dt / 0.12));
+    this.pop = Math.max(0, this.pop - dt);
+    const burst = this.pop > 0 && Math.random() < dt * 26 * this.pops;
+    if (burst) this.onPop(this.pops);
+    if (!burst && !v.nitroOn) return;
+    if (v.nitroOn && Math.random() > dt * 90) return;
+    for (const tip of this.tips) {
+      const p = this.t.set(tip[0] - 0.05, tip[1], tip[2]).applyQuaternion(v.ch.quat).add(v.ch.pos);
+      for (let k = 0; k < (burst ? 5 : 3); k++) {
+        const out = rnd(3, 8);
+        const c: [number, number, number] = v.nitroOn ? [0.35, 0.6, 1] : [1, 0.62, 0.2];
+        this.sparks.emit({ x: p.x, y: p.y, z: p.z, vx: vel.x - v.ch.fwd.x * out + rnd(-0.3, 0.3), vy: vel.y + rnd(-0.2, 0.4), vz: vel.z - v.ch.fwd.z * out + rnd(-0.3, 0.3), life: rnd(0.04, 0.1), s0: rnd(0.07, 0.13), s1: 0.02, c0: c, c1: v.nitroOn ? [0.1, 0.2, 1] : [1, 0.2, 0.02], a0: 1, drag: 3 });
+      }
+    }
   }
 
   /** Brouillard d'eau derrière une roue. @param film eau soulevée (0 à 1), @param speed vitesse (m/s). */

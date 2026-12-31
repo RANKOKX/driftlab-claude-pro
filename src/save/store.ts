@@ -1,5 +1,6 @@
 import type { Place } from '../city/layout';
 import { legal, ORIGINAL, type CarConfig } from '../garage/config';
+import { ACCENTS, DECOR, FLOORS, LIGHTS, WALLS, type Decor } from '../garage/decor';
 
 /** Une voiture enregistrée : ses pièces, une photo prise au garage, et l'instant de la dernière modification. */
 export interface SavedCar {
@@ -19,11 +20,17 @@ export interface Memory {
   currentAt: number;
   spot: Place | null;
   spotAt: number;
+  /** Carte sur laquelle cet endroit a été noté : la ville a grandi, un ancien endroit tomberait dans un mur. */
+  map: number;
+  /** Décor du garage, et quand il a été choisi. */
+  decor: Decor;
+  decorAt: number;
 }
+const MAP = 2;
 
 const KEY = 'driftlab-garage';
 export const MAX_CARS = 60;
-const blank = (): Memory => ({ v: 1, cars: [], gone: {}, current: ORIGINAL.id, currentAt: 0, spot: null, spotAt: 0 });
+const blank = (): Memory => ({ v: 1, cars: [], gone: {}, current: ORIGINAL.id, currentAt: 0, spot: null, spotAt: 0, map: MAP, decor: { ...DECOR }, decorAt: 0 });
 const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
 
 /** Relit un texte enregistré : tout ce qui est abîmé, inconnu ou trop vieux est remis d'aplomb ou écarté. */
@@ -43,7 +50,13 @@ export function readMemory(raw: unknown): Memory {
   if (r.gone && typeof r.gone === 'object') for (const [id, at] of Object.entries(r.gone).slice(-200)) m.gone[id] = num(at);
   if (typeof r.current === 'string') m.current = r.current;
   m.currentAt = num(r.currentAt);
-  const s = r.spot;
+  const d = r.decor as Partial<Decor> | undefined;
+  if (d && typeof d === 'object') {
+    const ok = (list: readonly { id: string }[], x: unknown, k: string): string => (list.some((q) => q.id === x) ? (x as string) : k);
+    m.decor = { floor: ok(FLOORS, d.floor, DECOR.floor), wall: ok(WALLS, d.wall, DECOR.wall), accent: ok(ACCENTS, d.accent, DECOR.accent), light: ok(LIGHTS, d.light, DECOR.light), name: typeof d.name === 'string' ? d.name.slice(0, 12) : DECOR.name };
+    m.decorAt = num(r.decorAt);
+  }
+  const s = r.map === MAP ? r.spot : null;
   if (s && typeof s === 'object' && [s.x, s.y, s.z, s.yaw].every((x) => typeof x === 'number' && Number.isFinite(x)) && Math.abs(s.x) < 4000 && Math.abs(s.z) < 4000) {
     m.spot = { id: String(s.id ?? 'ici'), name: String(s.name ?? 'Dernier endroit').slice(0, 60), x: s.x, y: s.y, z: s.z, yaw: s.yaw };
     m.spotAt = num(r.spotAt);
@@ -68,6 +81,9 @@ export function mergeMemory(a: Memory, b: Memory): Memory {
   const place = a.spotAt >= b.spotAt ? a : b;
   out.spot = place.spot;
   out.spotAt = place.spotAt;
+  const home = a.decorAt >= b.decorAt ? a : b;
+  out.decor = home.decor;
+  out.decorAt = home.decorAt;
   return out;
 }
 
@@ -111,6 +127,13 @@ export class Store {
     if (this.data.current === id) return;
     this.data.current = id;
     this.data.currentAt = Date.now();
+    this.write();
+  }
+
+  /** Nouveau décor du garage. */
+  furnish(d: Decor): void {
+    this.data.decor = { ...d };
+    this.data.decorAt = Date.now();
     this.write();
   }
 

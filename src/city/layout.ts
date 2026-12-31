@@ -5,12 +5,19 @@
  * Repère : +x vers l'est, −z vers le nord.
  */
 
-import { CURB, EW, FREEWAY, HILLS_Z, NS, PAD, RIVER, SEA_Y, WALK, clamp01, fbm, lerp, noise2, seeded, smooth } from './site';
-import { SUBURB, hillLift, lift, liftRange, slopeAt } from './relief';
+import { CURB, EW, FREEWAY, HILLS_Z, NS, PAD, RIVER, SEA_Y, WALK, lerp, noise2, seeded, smooth } from './site';
+import { SUBURB, lift, liftRange, slopeAt } from './relief';
+import { HILL_TOP, LOT, groundHeight, roadAt } from './country';
+import { LANE, PLOTS } from './roads';
+import { bend, bendYaw, rigid, through, throughYaw, unbend, type Frame } from './warp';
+import { countryside } from './wilds';
 
 export * from './site';
+export { LOT, groundHeight } from './country';
+/** Repère du grand garage Driftlab, au milieu de son pâté : le bâtiment y est construit d'équerre (`garage/site.ts`). */
+export const GARAGE_FRAME = rigid(36.75, -358.75);
 
-export type Zone = 'centre' | 'immeubles' | 'commerces' | 'maisons' | 'plage' | 'usines' | 'parc' | 'parking' | 'station' | 'place' | 'riviere' | 'garage' | 'terrain';
+export type Zone = 'banlieue' | 'centre' | 'immeubles' | 'commerces' | 'maisons' | 'plage' | 'usines' | 'parc' | 'parking' | 'station' | 'place' | 'riviere' | 'garage' | 'terrain';
 
 export interface Block {
   x0: number;
@@ -43,6 +50,8 @@ export interface Volume {
   plain?: boolean;
   /** Posé sur une pente : altitude du point le plus bas de l'emprise ; un soubassement descend jusque-là. */
   foot?: number;
+  /** Bâtiment rigide (angles droits, orientation libre) ; absent : ses murs suivent la courbure de la ville. */
+  frame?: Frame;
 }
 
 export interface Sign {
@@ -58,6 +67,7 @@ export interface Sign {
   post?: number;
   /** Altitude du pied des poteaux. */
   foot?: number;
+  frame?: Frame;
 }
 
 export type PropKind =
@@ -91,6 +101,14 @@ export type PropKind =
   | 'grue'
   | 'coupole'
   | 'buisson'
+  | 'sapin'
+  | 'rocher'
+  | 'botte'
+  | 'pneus'
+  | 'virage'
+  | 'eolienne'
+  | 'phare'
+  | 'silo'
   | 'lettres';
 
 export interface PropAt {
@@ -104,6 +122,8 @@ export interface PropAt {
   v: number;
   /** Objet couché dans la pente (m par m, vers +x et +z) ; absent : vertical. */
   tilt?: [number, number];
+  /** Coordonnées déjà données dans le monde (sinon dans le plan droit de la ville). */
+  w?: boolean;
 }
 
 export interface CarAt {
@@ -114,6 +134,7 @@ export interface CarAt {
   tilt?: [number, number];
   type: number;
   color: number;
+  w?: boolean;
 }
 
 /** Surface de sol particulière (posée à la hauteur y) : pelouse, parking, allée. */
@@ -131,11 +152,12 @@ export interface Ribbon {
   id: string;
   pts: [number, number, number][];
   half: number;
-  kind: 'autoroute' | 'bretelle' | 'colline' | 'pont' | 'jetee' | 'rampe';
+  kind: 'autoroute' | 'bretelle' | 'pont' | 'jetee' | 'rampe';
   /** Barrières à gauche et à droite : tronçons [début, fin] en mètres le long de l'axe, où elles existent. */
   left: [number, number][];
   right: [number, number][];
   thickness: number;
+  frame?: Frame;
 }
 
 /** Dalle de béton d'un parking à étages : dessus à la hauteur `y`. */
@@ -146,6 +168,9 @@ export interface Deck {
   z1: number;
   y: number;
   t: number;
+  frame?: Frame;
+  /** Allées entre les places de stationnement (z), s'il y en a. */
+  aisles?: number[];
 }
 
 export interface Place {
@@ -153,7 +178,7 @@ export interface Place {
   name: string;
   x: number;
   z: number;
-  /** Hauteur du sol, et cap (rad, 0 = vers +x, positif vers la gauche). */
+  /** Hauteur du sol, et cap (rad, 0 = vers +x, positif vers la gauche) ; coordonnées du monde. */
   y: number;
   yaw: number;
 }
@@ -194,184 +219,20 @@ export const FACADES = {
 } as const;
 const F = FACADES;
 
-/** Collines au nord : crêtes et ravins, de plus en plus hautes ; presque plates au contact de la ville. */
-function hill(x: number, z: number): number {
-  const d = HILLS_Z - z;
-  if (d <= 0) return 0;
-  const rise = smooth(0, 460, d);
-  const ridge = 1 - Math.abs(2 * fbm(x / 330 + 3.1, z / 330) - 1);
-  const h = rise * (26 + 128 * ridge * ridge + 62 * fbm(x / 160, z / 160 + 40));
-  return h * smooth(0, 60, d) * (1 - 0.55 * smooth(-420, -640, x));
-}
-
-/** Route des collines : lacets du chemin jusqu'à l'observatoire. L'altitude suit le terrain, en pente douce. */
-export const HILL_ROAD: [number, number, number][] = (() => {
-  const key: [number, number][] = [
-    [-30, -1182],
-    [-30, -1262],
-    [18, -1322],
-    [110, -1342],
-    [196, -1378],
-    [206, -1446],
-    [128, -1492],
-    [30, -1498],
-    [-62, -1522],
-    [-116, -1588],
-    [-86, -1662],
-    [2, -1690],
-    [104, -1692],
-    [196, -1722],
-    [252, -1790],
-    [312, -1838],
-    [392, -1842],
-    [452, -1800],
-  ];
-  // courbe lisse par les points de passage, un point tous les 6 m environ
-  const out: [number, number, number][] = [];
-  for (let k = 0; k < key.length - 1; k++) {
-    const p = [key[Math.max(0, k - 1)], key[k], key[k + 1], key[Math.min(key.length - 1, k + 2)]];
-    const len = Math.hypot(p[2][0] - p[1][0], p[2][1] - p[1][1]);
-    const n = Math.max(2, Math.round(len / 6));
-    for (let q = 0; q < n; q++) {
-      const t = q / n;
-      const c = [0, 1].map((a) => 0.5 * (2 * p[1][a] + (p[2][a] - p[0][a]) * t + (2 * p[0][a] - 5 * p[1][a] + 4 * p[2][a] - p[3][a]) * t * t + (3 * p[1][a] - p[0][a] - 3 * p[2][a] + p[3][a]) * t * t * t));
-      out.push([c[0], 0, c[1]]);
-    }
-  }
-  out.push([key[key.length - 1][0], 0, key[key.length - 1][1]]);
-  // profil en long : terrain lissé, pente limitée à 9 %
-  let h = out.map(([x, , z]) => hill(x, z));
-  for (let it = 0; it < 60; it++) h = h.map((v, i) => (i === 0 || i === h.length - 1 ? v : (h[i - 1] + v + h[i + 1]) / 3));
-  // la montée commence au pied des collines, pas avant
-  for (let i = 0; i < h.length; i++) if (out[i][2] > HILLS_Z - 6) h[i] = 0.02;
-  for (let i = 1; i < h.length; i++) {
-    const s = Math.hypot(out[i][0] - out[i - 1][0], out[i][2] - out[i - 1][2]);
-    h[i] = Math.min(Math.max(h[i], h[i - 1] - 0.05 * s), h[i - 1] + 0.09 * s);
-  }
-  // arrivée à plat : la route entre de plain-pied sur le parking de l'observatoire
-  const flat = h.length - 9;
-  for (let i = flat; i < h.length; i++) h[i] = h[flat];
-  for (let it = 0; it < 12; it++) for (let i = flat - 12; i < flat; i++) h[i] = (h[i - 1] + h[i] + h[i + 1]) / 3;
-  // et la route part de l'altitude de la dernière rue
-  return out.map(([x, , z], i) => [x, h[i] + (z < HILLS_Z ? hillLift(x, z) : lift(x, z)), z]);
-})();
-export const HILL_TOP = HILL_ROAD[HILL_ROAD.length - 1];
-/** Parking de l'observatoire, au bout de la route. */
-export const LOT = { x0: 442, x1: 524, z0: -1838, z1: -1796 };
-export const ROAD_HALF = 5.2;
-
-const roadCells = new Map<number, number[]>();
-HILL_ROAD.forEach(([x, , z], i) => {
-  // deux cases autour : le talus se fond dans la pente jusqu'à 32 m de l'axe
-  for (let a = -2; a <= 2; a++)
-    for (let b = -2; b <= 2; b++) {
-      const k = (Math.floor(x / 24) + a) * 4096 + Math.floor(z / 24) + b;
-      const c = roadCells.get(k);
-      if (c) c.push(i);
-      else roadCells.set(k, [i]);
-    }
-});
-/** Distance à l'axe de la route des collines et altitude de la chaussée au plus près. */
-export function hillRoadAt(x: number, z: number): { d: number; y: number } | null {
-  const c = roadCells.get(Math.floor(x / 24) * 4096 + Math.floor(z / 24));
-  if (!c) return null;
-  let best = 1e9;
-  let y = 0;
-  for (const i of c) {
-    if (i === HILL_ROAD.length - 1) continue;
-    const [ax, ay, az] = HILL_ROAD[i];
-    const [bx, by, bz] = HILL_ROAD[i + 1];
-    const ux = bx - ax;
-    const uz = bz - az;
-    const t = clamp01(((x - ax) * ux + (z - az) * uz) / (ux * ux + uz * uz || 1));
-    const d = Math.hypot(x - ax - ux * t, z - az - uz * t);
-    if (d < best) {
-      best = d;
-      y = ay + (by - ay) * t;
-    }
-  }
-  return { d: best, y };
-}
-
-/** Talus de la route des collines : bas-côté plat, puis déblai ou remblai en pente jusqu'à rejoindre le terrain, au lieu d'une paroi. */
-const VERGE = ROAD_HALF + 8;
-const BANK = 48;
-const bankCells = new Map<number, number[]>();
-HILL_ROAD.forEach(([x, , z], i) => {
-  if (i === HILL_ROAD.length - 1) return;
-  for (let a = -2; a <= 2; a++)
-    for (let b = -2; b <= 2; b++) {
-      const k = (Math.floor(x / BANK) + a) * 4096 + Math.floor(z / BANK) + b;
-      const c = bankCells.get(k);
-      if (c) c.push(i);
-      else bankCells.set(k, [i]);
-    }
-});
-function banked(x: number, z: number, h: number): number {
-  const c = bankCells.get(Math.floor(x / BANK) * 4096 + Math.floor(z / BANK));
-  if (!c) return h;
-  let [lo, hi] = [-1e9, 1e9];
-  for (const i of c) {
-    const [ax, ay, az] = HILL_ROAD[i];
-    const [bx, by, bz] = HILL_ROAD[i + 1];
-    const [ux, uz] = [bx - ax, bz - az];
-    const t = clamp01(((x - ax) * ux + (z - az) * uz) / (ux * ux + uz * uz || 1));
-    const e = Math.hypot(x - ax - ux * t, z - az - uz * t) - VERGE;
-    if (e <= 0) return h; // sur la route et son bas-côté : altitude déjà fixée
-    const y = ay + (by - ay) * t - 0.1;
-    const w = 0.03 * Math.max(0, e - 50) ** 2; // loin de la route, le terrain reprend ses droits
-    hi = Math.min(hi, y + 0.85 * e + w);
-    lo = Math.max(lo, y - 0.65 * e - w);
-  }
-  return lo > hi ? (lo + hi) / 2 : Math.min(Math.max(h, lo), hi);
-}
-
-/** Altitude du sol nu (sans trottoirs ni ponts). */
-export function groundHeight(x: number, z: number): number {
-  // mer et plage à l'ouest ; quai vertical au port
-  if (x < -575) {
-    if (z > -236) return x < -600 ? -7 : 0;
-    const d = -575 - x;
-    const dune = 0.25 * Math.sin(z / 23) * smooth(4, 14, d) * (1 - smooth(20, 45, d));
-    return d < 42 ? -0.9 * smooth(6, 42, d) + dune : -0.9 - 6.5 * smooth(42, 170, d);
-  }
-  if (z < HILLS_Z) {
-    const base = hillLift(x, z);
-    let h = hill(x, z) + base;
-    // devant l'observatoire, le versant s'ouvre sur la ville ; derrière, il se relève en pente douce
-    const dz = z + 1764;
-    const open = 1 - smooth(130, 300, Math.abs(x - 470));
-    const cap = HILL_TOP[1] - 1.5 - (dz > 0 ? 0.27 : 0.6) * dz;
-    const cutOpen = (v: number): number => (v > cap ? lerp(v, Math.max(cap, base + 0.35 * (v - base)), open) : v);
-    if (dz <= 0) h = cutOpen(h);
-    // plateau de l'observatoire
-    h = lerp(HILL_TOP[1], h, smooth(64, 118, Math.hypot(x - 480, z + 1794)));
-    if (dz > 0) h = cutOpen(h);
-    const r = hillRoadAt(x, z);
-    if (r) h = lerp(r.y - 0.1, h, smooth(VERGE, ROAD_HALF + 27, r.d));
-    return banked(x, z, h);
-  }
-  if (Math.abs(x - RIVER.x) < RIVER.top && z < RIVER.z1) return riverHeight(x, z);
-  return lift(x, z);
-}
-function riverHeight(x: number, z: number): number {
-  const a = Math.abs(x - RIVER.x);
-  const side = 1 - clamp01((a - RIVER.bottom) / (RIVER.top - RIVER.bottom));
-  // rampes d'accès aux deux bouts
-  const south = 1 - smooth(RIVER.z1 - RIVER.ramp, RIVER.z1, z);
-  const north = clamp01((z - RIVER.z0) / 40);
-  // petit canal d'étiage au milieu, en pente douce : on peut le traverser en dérive
-  const flat = smooth(RIVER.z1 - RIVER.ramp, RIVER.z1 - RIVER.ramp - 24, z) * smooth(RIVER.z0 + 40, RIVER.z0 + 62, z);
-  return -RIVER.depth * Math.min(side, south, north) - 0.24 * (1 - clamp01((a - 1.2) / 1.6)) * flat;
-}
-
 /** Bloc (trottoir compris) contenant un point, s'il y en a un. */
 export function blockIndex(x: number, z: number): [number, number] | null {
   let i = -1;
   for (let k = 0; k < NS.length - 1; k++) if (x > NS[k].at + NS[k].w / 2 && x < NS[k + 1].at - NS[k + 1].w / 2) i = k;
   let j = -1;
   for (let k = 0; k < EW.length - 1; k++) if (z < EW[k].at - EW[k].w / 2 && z > EW[k + 1].at + EW[k + 1].w / 2) j = k;
-  return i < 0 || j < 0 || i === 9 ? null : [i, j];
+  return i < 0 || j < 0 || i === 9 ? (plotAt(x, z) ? [-1, -1] : null) : [i, j];
+}
+/** Le point est-il dans un pâté de maisons de banlieue ? */
+export function plotAt(x: number, z: number): boolean {
+  const g = z < 0 ? SUBURB.est : SUBURB.sud;
+  if (x < g.x0 || x > g.x1 || z < g.z0 || z > g.z1) return false;
+  const [u, v] = [(x - g.x0) % g.dx, (z - g.z0) % g.dz];
+  return u > LANE / 2 && u < g.dx - LANE / 2 && v > LANE / 2 && v < g.dz - LANE / 2;
 }
 
 function zoneOf(i: number, j: number): Zone {
@@ -491,7 +352,8 @@ export function planCity(): CityPlan {
     return v;
   };
 
-  const house = (x: number, z: number, face: number): void => {
+  /** Maison sur sa parcelle, un peu de travers et plus ou moins en retrait : dans une vraie rue, aucune n'est posée au cordeau. */
+  const house = (x: number, z: number, face: number, loose = 0): void => {
     // face : 0 = la rue est au sud (+z), 2 = au nord
     const dir = face === 0 ? 1 : -1;
     const w = range(10.5, 13);
@@ -501,21 +363,118 @@ export function planCity(): CityPlan {
     const h = two ? 5.9 : 3.3;
     const g = rnd() < 0.5 ? 'pignonX' : rnd() < 0.6 ? 'croupe' : 'pignonZ';
     const cx = x + range(-0.8, 0.8);
-    vol({ x: cx, z, w, d, h, style: rnd() < 0.3 ? F.colonial : F.maison, tint, top: g });
+    z -= dir * loose * rnd();
+    const frame = rigid(cx, z, range(-0.06, 0.06));
+    const style = rnd() < 0.3 ? F.colonial : F.maison;
+    vol({ x: cx, z, w, d, h, style, tint, top: g, frame });
+    // aile ou véranda à l'arrière : le plan n'est pas toujours un rectangle
+    const back = rnd();
+    if (back < 0.24) vol({ x: cx + range(-2, 2), z: z - dir * (d / 2 + 2.3), w: range(5, 7), d: 4.8, h: 3.1, style, tint, top: 'pignonZ', frame });
+    else if (back < 0.42) vol({ x: cx + range(-2, 2), z: z - dir * (d / 2 + 1.5), w: range(4.5, 7), d: 3.1, h: 2.6, style: F.verreVert, tint: 0xffffff, top: 'plat', frame });
     const side = rnd() < 0.5 ? -1 : 1;
-    if (rnd() < 0.7) vol({ x: cx + side * (w / 2 + 2.6), z: z + dir * 1.2, w: 5.2, d: 6.4, h: 2.9, style: F.garage, tint, top: 'pignonZ' });
+    if (rnd() < 0.7) vol({ x: cx + side * (w / 2 + 2.6), z: z + dir * 1.2, w: 5.2, d: 6.4, h: 2.9, style: F.garage, tint, top: 'pignonZ', frame });
     const drive = cx + side * (w / 2 + 2.6);
-    const zr = z + dir * (d / 2 + 6.4);
-    patch(drive - 1.9, drive + 1.9, Math.min(z + dir * 4.4, zr), Math.max(z + dir * 4.4, zr), 'beton');
+    const zr = z + dir * (d / 2 + 6.4 + loose);
+    patch(drive - 1.9, drive + 1.9, Math.min(z + dir * 4.4, zr), Math.max(z + dir * 4.4, zr), rnd() < 0.75 ? 'beton' : 'paves');
     if (rnd() < 0.55) car(drive, z + dir * (d / 2 + 2.6), rnd() < 0.5 ? Math.PI / 2 : -Math.PI / 2, CURB);
     if (rnd() < 0.75) prop('arbre', cx - side * range(2, 5.5), z + dir * (d / 2 + 3.4), rnd() * 6, range(0.55, 0.9), Math.floor(rnd() * 3));
-    if (rnd() < 0.4) prop('palmier', cx - side * range(0, 3), z - dir * (d / 2 + 4), rnd() * 6, range(0.5, 0.75), 0);
+    if (rnd() < 0.4) prop('palmier', cx - side * range(0, 3), z - dir * (d / 2 + 6), rnd() * 6, range(0.5, 0.75), 0);
+    // fond de jardin : arbres et massifs, jamais alignés
+    for (let k = Math.floor(rnd() * 3); k > 0; k--) prop('arbre', cx + side * range(1, 8), z - dir * (d / 2 + range(5, 14)), rnd() * 6, range(0.65, 1.15), Math.floor(rnd() * 3));
+    for (let k = Math.floor(rnd() * 3); k > 0; k--) prop('buisson', cx - side * range(3, 7), z + dir * (d / 2 + range(1.2, 4.6)), rnd() * 6, range(0.7, 1.2), Math.floor(rnd() * 3));
+    // piscine et terrasse derrière la maison
+    if (rnd() < 0.3) {
+      const [px, pz] = [cx - side * range(0, 2), z - dir * (d / 2 + 11)];
+      patch(px - 5, px + 5, pz - 3.4, pz + 3.4, 'paves');
+      patch(px - 3.6, px + 3.6, pz - 2, pz + 2, 'eau');
+      prop('parasol', px + side * 4.3, pz + 2.6, rnd() * 6, 0.9, Math.floor(rnd() * 5));
+    }
     prop('boite', drive - side * 2.6, z + dir * (d / 2 + 6), face === 0 ? 0 : Math.PI);
   };
 
   const parkedRow = (x0: number, x1: number, z: number, rot: number, fill: number): void => {
     for (let x = x0 + 1.6; x < x1 - 1.4; x += 2.75) if (rnd() < fill) car(x, z, rot + (rnd() < 0.15 ? Math.PI : 0), CURB);
   };
+
+  /** Bateau : la bordure s'abaisse en pente douce devant une entrée, côté boulevard. `x`, `z` : milieu du passage, dans le repère du bâtiment. */
+  function kerbRamp(f: Frame, x: number, z: number, half: number): void {
+    const [px] = unbend(...through(f, x, z));
+    const edge = EW[0].at - EW[0].w / 2;
+    const y = lift(px, edge);
+    P.ribbons.push({ id: 'bateau', kind: 'rampe', half, thickness: 0.2, left: [], right: [], pts: [[px, y + 0.012, edge + 1.7], [px, y + CURB / 2 + 0.012, edge + 0.85], [px, y + CURB + 0.012, edge], [px, y + CURB + 0.012, edge - 0.5]] });
+  }
+
+  /**
+   * Parking à étages : quatre plateaux de 66 × 44 m et une seule grande rampe en hélice, large de deux voitures et peu pentue. On y entre tout
+   * droit depuis le boulevard ; à chaque tour, elle devient plate et s'ouvre de plain-pied sur l'étage.
+   */
+  function carPark(cx: number, cz: number): void {
+    const f = rigid(cx, cz);
+    const L0 = lift(cx, cz) + CURB; // ce pâté est de niveau
+    const [H, floors] = [3.5, 4];
+    const [hx0, hx1, hz] = [-50, 18, 22];
+    const R = { x: 34.5, r: 12.6, half: 4.5 };
+    const y = (k: number): number => L0 + k * H;
+    const aisles = [cz - 11, cz + 11];
+    for (let k = 1; k <= floors; k++) {
+      P.decks.push({ x0: cx + hx0, x1: cx + hx1, z0: cz - hz, z1: cz + hz, y: y(k), t: 0.32, frame: f, aisles });
+      // jonction entre l'étage et le palier de l'hélice
+      P.decks.push({ x0: cx + hx1, x1: cx + hx1 + 6, z0: cz - 8.6, z1: cz + 8.6, y: y(k) - 0.012, t: 0.3, frame: f });
+    }
+    // hélice : à plat sur 80° devant les étages, en pente sur le reste du tour
+    const pts: [number, number, number][] = [];
+    const flat = 40;
+    const step = 6;
+    const climb = (deg: number): number => {
+      const turn = Math.floor(deg / 360);
+      const t = Math.min(1, Math.max(0, (deg - 360 * turn - flat) / (360 - 2 * flat)));
+      return H * (turn + (t < 0.14 ? (t * t) / 0.28 / 0.86 : t > 0.86 ? 1 - ((1 - t) ** 2) / 0.28 / 0.86 : (t - 0.07) / 0.86));
+    };
+    const at = (deg: number): [number, number] => [cx + R.x - R.r * Math.cos((deg * Math.PI) / 180), cz - R.r * Math.sin((deg * Math.PI) / 180)];
+    // couloir d'entrée, droit, depuis le bord sud du pâté
+    for (let q = 41; q > 1; q -= 4) pts.push([cx + R.x - R.r, L0 + 0.02, cz + q]);
+    const before = pts.length;
+    for (let deg = 0; deg <= 360 * floors + 42; deg += step) pts.push([at(deg)[0], y(0) + climb(Math.min(deg, 360 * floors)) + 0.015, at(deg)[1]]);
+    const s: number[] = [0];
+    for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]));
+    const sAt = (deg: number): number => s[Math.min(s.length - 1, before + Math.round(deg / step))];
+    const left: [number, number][] = [];
+    for (let k = 0; k < floors; k++) left.push([sAt(360 * k + 30), sAt(360 * k + 330)]);
+    P.ribbons.push({ id: 'helice', kind: 'rampe', half: R.half, thickness: 0.3, frame: f, left, right: [[sAt(20), s[s.length - 1]]], pts });
+    // butée au sommet, noyau vitré et enseignes
+    const box = (o: Partial<Volume> & Pick<Volume, 'x' | 'z' | 'w' | 'd' | 'h'> & { y: number }): Volume => vol({ style: F.mur, tint: 0xe6e1d6, top: 'plat', seed: 7, frame: f, ...o });
+    const [ex, ez] = at(42);
+    box({ x: ex - 0.4, z: ez - 0.6, w: 8.6, d: 0.35, h: 1, y: y(floors), tint: 0xe9b21d });
+    const core = box({ x: cx + R.x, z: cz, w: 9.5, d: 9.5, h: floors * H + 5.5, y: L0, style: F.verreBleu, tint: 0xffffff });
+    for (const face of [0, 1, 2, 3]) P.signs.push({ x: core.x + [0, 4.87, 0, -4.87][face], y: core.y + core.h - 1.8, z: core.z + [4.87, 0, -4.87, 0][face], w: 6, h: 2.6, face, id: 10, frame: f });
+    for (let q = 0; q < 14; q++) {
+      const a = 48 + (q * 264) / 13;
+      const [px, pz] = [cx + R.x - (R.r + R.half - 0.3) * Math.cos((a * Math.PI) / 180), cz - (R.r + R.half - 0.3) * Math.sin((a * Math.PI) / 180)];
+      box({ x: px, z: pz, w: 0.5, d: 0.5, h: (floors - 1) * H + climb(a) - 0.3, y: L0, top: 'aucun', tint: 0xcfcbc2 });
+    }
+    // poteaux entre les places, parapets au bord des plateaux
+    for (let q = 0; q <= 6; q++) for (const dz of [-hz + 0.5, 0, hz - 0.5]) box({ x: cx + hx0 + 1 + q * 11, z: cz + dz, w: 0.5, d: 0.5, h: floors * H - 0.32, y: L0, top: 'aucun', tint: 0xcfcbc2 });
+    for (let k = 1; k <= floors; k++) {
+      const wall = (x: number, z: number, w: number, d: number): Volume => box({ x: cx + x, z: cz + z, w, d, h: 0.95, y: y(k) });
+      wall(hx0 + 0.12, 0, 0.24, 2 * hz);
+      for (const e of [-1, 1]) {
+        wall((hx0 + hx1) / 2, e * (hz - 0.12), hx1 - hx0, 0.24);
+        wall(hx1 - 0.12, e * 15.3, 0.24, 13.4); // de part et d'autre de l'ouverture sur la rampe
+        wall(hx1 + 0.95, e * 8.72, 2.1, 0.24);
+      }
+    }
+    P.signs.push({ x: cx + 12, y: L0 + 6.6, z: cz + 37.5, w: 8, h: 3, face: 0, id: 10, post: 5, foot: L0, frame: f });
+    kerbRamp(f, cx + R.x - R.r, cz + 41, R.half + 0.6);
+    kerbRamp(f, cx - 28, cz + 41, 5);
+    for (let k = 0; k <= floors; k++)
+      for (const a of [-11, 11])
+        for (const row of [-5.7, 5.7])
+          for (let q = 0; q < 19; q++)
+            if (rnd() < [0.62, 0.55, 0.4, 0.28, 0.14][k]) {
+              const [wx, wz] = through(f, cx + hx0 + 2.4 + q * 2.75, cz + a + row);
+              P.cars.push({ x: wx, z: wz, y: y(k), rot: throughYaw(f, rnd() < 0.5 ? Math.PI / 2 : -Math.PI / 2), type: Math.floor(rnd() * 4), color: Math.floor(rnd() * 12), w: true });
+            }
+  }
 
   // ------------------------------------------------------------------ pâtés de maisons
   for (let i = 0; i < NS.length - 1; i++)
@@ -684,13 +643,19 @@ export function planCity(): CityPlan {
           break;
         }
         case 'garage': {
-          // atelier Driftlab, à deux pas de l'aire d'essai
+          // le grand garage Driftlab occupe tout le pâté (`garage/site.ts`) : ici, son parvis, les voitures exposées et ses abords
           patch(X0, X1, Z0, Z1, 'beton');
-          const shed = vol({ x: cx - 12, z: Z0 + 18, w: 62, d: 32, h: 9.2, style: F.tole, ground: F.garage, gh: 4.6, tint: 0xdfe3e6 });
-          sign(cx - 12, shed.y + 7.26, Z0 + 34.14, 26, 2.8, 0, undefined, 23);
-          vol({ x: X1 - 14, z: Z0 + 15, w: 26, d: 24, h: 12.5, style: F.brique, ground: F.boutique, gh: 4.4, tint: BRICK[0] });
-          for (let k = 0; k < 16; k++) prop('cone', cx - 34 + (k % 8) * 9, cz + 14 + Math.floor(k / 8) * 13, 0, 1, 0);
-          for (let k = 0; k < 5; k++) prop('conteneur', X0 + 8, Z1 - 6 - k * 3, 0, 1, k % 6, CURB);
+          for (const [kx, kz] of [[X0 + 3, Z1 - 4], [X1 - 3, Z1 - 4], [X0 + 3, Z0 + 4], [X1 - 3, Z0 + 4]]) prop('palmier', kx, kz, rnd() * 6, range(0.95, 1.15), 0);
+          const g = GARAGE_FRAME;
+          const floor = lift(g.x, g.z) + CURB;
+          const show = (x: number, z: number, yaw: number, up: number): void => {
+            const [wx, wz] = through(g, g.x + x, g.z + z);
+            P.cars.push({ x: wx, z: wz, y: floor + up, rot: throughYaw(g, yaw), type: Math.floor(rnd() * 4), color: Math.floor(rnd() * 12), w: true });
+          };
+          for (const x of [-9, 0, 9]) show(x, 0.6, -Math.PI / 2 + 0.35, 0.19);
+          for (const x of [-30, -24, 24, 30]) show(x, -27, Math.PI / 2, 1.75);
+          for (const side of [-1, 1]) for (let k = 0; k < 6; k++) if (rnd() < 0.7) show(side * 46, 13 + k * 2.9, side > 0 ? Math.PI : 0, 0.02);
+          for (const x of [-22, 22]) kerbRamp(g, g.x + x, g.z + 41, 5.5);
           break;
         }
         case 'terrain': {
@@ -703,43 +668,8 @@ export function planCity(): CityPlan {
           break;
         }
         case 'parking': {
-          // parking à étages : trois dalles, rampes en façade sud et nord
           patch(X0, X1, Z0, Z1, 'parking');
-          const H = 3.3;
-          const hx = 38;
-          const L0 = lift(cx, cz); // ce pâté est de niveau
-          const y = (k: number): number => L0 + CURB + k * H;
-          for (let k = 1; k <= 3; k++) {
-            const slab = (x0: number, x1: number, z0: number, z1: number): void => void P.decks.push({ x0: cx + x0, x1: cx + x1, z0: cz + z0, z1: cz + z1, y: y(k), t: 0.3 });
-            slab(-hx, hx, -14.5, 14.5);
-            // côté sud : montées 0 → 1 et 2 → 3 ; côté nord : 1 → 2
-            const s = k === 2 ? -1 : 1;
-            const [near, far] = [s * 14.5, s * 21.2];
-            const zz: [number, number] = [Math.min(near, far), Math.max(near, far)];
-            if (s > 0) slab(1, hx, ...zz);
-            else slab(-hx, -1, ...zz);
-            if (k < 3) {
-              const n: [number, number] = s > 0 ? [-21.2, -14.5] : [14.5, 21.2];
-              if (s > 0) slab(35, hx, ...n);
-              else slab(-hx, -35, ...n);
-            }
-            const zr = cz + s * 17.85;
-            P.ribbons.push({ id: `rampe-${k}`, kind: 'rampe', half: 3.35, thickness: 0.3, left: s > 0 ? [[0, 40]] : [[0, 40]], right: [[0, 40]], pts: ramp([cx - s * 35, y(k - 1), zr], [cx + s, y(k), zr], 14) });
-          }
-          for (const sx of [-1, 1]) for (let q = 0; q < 6; q++) for (const sz of [-1, 1]) vol({ x: cx - 35 + q * 14 + (sx > 0 ? 0 : 0), y: L0 + CURB, z: cz + sz * (sx > 0 ? 14.2 : 5), w: 0.45, d: 0.45, h: 3 * H - 0.3, style: F.mur, tint: 0xcfcbc2, top: 'aucun' });
-          // parapets, et cage d'escalier avec l'enseigne
-          for (let k = 1; k <= 3; k++) {
-            const wall = (x: number, z: number, w: number, d: number): Volume => vol({ x: cx + x, y: y(k), z: cz + z, w, d, h: 0.95, style: F.mur, tint: 0xe6e1d6, top: 'plat', seed: 7 });
-            wall(-hx + 0.1, 0, 0.2, 29);
-            wall(hx - 0.1, 0, 0.2, 29);
-            const s = k === 2 ? -1 : 1;
-            wall(-s * -20, s * 21.1, 36, 0.2); // au-dessus du vide, côté montée
-            if (k === 3) wall(0, -14.4, 76, 0.2);
-            else wall(s * -2, -s * 14.4, 66, 0.2);
-          }
-          const t = vol({ x: cx + hx + 3.4, z: cz - 8, w: 6.4, d: 9, h: 3 * H + 4.6, style: F.verreBleu, tint: 0xffffff });
-          sign(t.x, t.y + t.h - 1.9, t.z - 4.62, 6, 2.6, 2, undefined, 10);
-          for (let k = 0; k < 4; k++) for (let q = 0; q < 24; q++) if (rnd() < (k === 3 ? 0.22 : 0.62)) car(cx - 32 + q * 2.75, cz + (rnd() < 0.5 ? -11.6 : 11.6), rnd() < 0.5 ? Math.PI / 2 : -Math.PI / 2, CURB + k * H);
+          carPark(cx, cz);
           break;
         }
         default:
@@ -895,8 +825,7 @@ export function planCity(): CityPlan {
   for (const s of EW) for (const x of [RIVER.x - 8, RIVER.x + 8]) vol({ x, y: -RIVER.depth, z: s.at, w: 1.6, d: s.w - 2, h: RIVER.depth - 0.9, style: F.mur, tint: 0xb9b4aa, top: 'aucun' });
 
   // ------------------------------------------------------------------ route des collines, observatoire
-  P.ribbons.push({ id: 'colline', kind: 'colline', half: ROAD_HALF, thickness: 0.4, left: [], right: [], pts: HILL_ROAD });
-  const [, ty] = HILL_TOP;
+  const ty = HILL_TOP.y;
   const ox = 492;
   const oz = -1772;
   patch(LOT.x0, LOT.x1, LOT.z0, LOT.z1, 'asphalte', ty + 0.02);
@@ -911,26 +840,6 @@ export function planCity(): CityPlan {
   for (let k = 0; k < 14; k++) car(LOT.x0 + 26 + k * 2.75 * 1.4, LOT.z0 + 4.4, Math.PI / 2, ty + 0.02);
   for (let k = 0; k < 6; k++) prop('lampadaire', LOT.x0 + 10 + k * 14, LOT.z0 - 1.2, -Math.PI / 2, 1, 0, ty);
   for (let k = 0; k < 9; k++) prop('arbre', ox + range(-34, 34), oz + 22 + rnd() * 14, rnd() * 6, range(0.7, 1.1), 2, ty - 0.1);
-  // arbustes et chênes épars sur les pentes, loin de la chaussée
-  for (let k = 0; k < 1500; k++) {
-    const x = range(-560, 1100);
-    const z = range(-2250, HILLS_Z - 14);
-    const r = hillRoadAt(x, z);
-    if ((r && r.d < ROAD_HALF + 6) || Math.hypot(x - ox, z - oz) < 62) continue;
-    // plus denses au fond des ravins
-    if (noise2(x / 70 + 9, z / 70) < 0.38 + 0.3 * rnd()) continue;
-    prop('arbre', x, z, rnd() * 6, range(0.35, 1.05), rnd() < 0.8 ? 2 : 0, groundHeight(x, z) - 0.25);
-  }
-  // maquis : buissons serrés dans les creux, rares sur les crêtes
-  for (let k = 0; k < 9000; k++) {
-    const x = range(-572, 1180);
-    const z = range(-2280, HILLS_Z - 6);
-    const wood = noise2(x / 70 + 9, z / 70);
-    if (rnd() > 0.12 + 1.5 * smooth(0.36, 0.72, wood)) continue;
-    const r = hillRoadAt(x, z);
-    if ((r && r.d < ROAD_HALF + 4.5) || (x > LOT.x0 - 8 && x < LOT.x1 + 8 && z > LOT.z0 - 8 && z < oz + 24)) continue;
-    prop('buisson', x, z, rnd() * 6, range(0.7, 2.1), Math.floor(rnd() * 3), groundHeight(x, z) - 0.15);
-  }
   prop('lettres', 30, -1775, 0, 1, 0, 0); // versant visible de presque toute la ville
 
   // ------------------------------------------------------------------ port à conteneurs
@@ -1009,29 +918,68 @@ export function planCity(): CityPlan {
     patch(x0, x1, -172, 150, 'beton', 0);
     for (let k = 0; k < 4; k++) vol({ x: cx + (k % 2 ? 26 : -26), y: 0, z: -120 + Math.floor(k / 2) * 110, w: 44, d: 76, h: 10 + k, style: F.tole, ground: F.garage, gh: 5, tint: METAL[k], top: k % 2 ? 'plat' : 'pignonZ' });
   });
-  // ------------------------------------------------------------------ banlieue à perte de vue, à l'est et au sud : rues droites et maisons basses
-  const sprawl = ({ x0, x1, z0, z1 }: { x0: number; x1: number; z0: number; z1: number }): void => {
-    const { dx, dz } = SUBURB;
-    for (let x = x0; x <= x1 + 1; x += dx) patch(x - 4.5, x + 4.5, z0, z1, 'asphalte', 0);
-    for (let z = z0; z <= z1 + 1; z += dz) patch(x0 - 4.5, x1 + 4.5, z - 4.5, z + 4.5, 'asphalte', 0);
-    for (let x = x0; x < x1 - 1; x += dx)
-      for (let z = z0; z < z1 - 1; z += dz) {
-        const green = rnd() < 0.55;
-        patch(x + 4.5, x + dx - 4.5, z + 4.5, z + dz - 4.5, green ? 'herbe' : 'beton', 0);
-        if (!green && rnd() < 0.6) {
-          vol({ x: x + dx / 2, base: 0, z: z + dz / 2, w: range(50, 90), d: range(34, 58), h: range(6, 13), style: pick([F.tole, F.beton, F.brique]), tint: rnd() < 0.5 ? pick(METAL) : pick(STONE), plain: true });
-          continue;
-        }
-        for (const s of [0, 1]) for (let k = 0; k < 5; k++) {
-          const cx = x + 17 + k * 23.4;
-          const cz = z + (s ? dz - 20 : 20);
-          vol({ x: cx + range(-2, 2), base: 0, z: cz, w: range(10, 15), d: range(9, 13), h: green ? (rnd() < 0.25 ? 5.8 : 3.2) : range(5, 9), style: green ? F.maison : F.stuc, tint: pick(green ? HOUSE : PASTEL), top: green ? pick(['pignonX', 'croupe', 'pignonZ'] as const) : 'plat', plain: true });
-          if (green && rnd() < 0.5) prop(rnd() < 0.3 ? 'palmier' : 'arbre', cx + range(-9, 9), cz + (s ? -14 : 14), rnd() * 6, range(0.6, 1.1), Math.floor(rnd() * 3), 0);
-        }
+  // ------------------------------------------------------------------ banlieues : de vraies rues, avec trottoirs, jardins et petits commerces
+  for (const { x0, x1, z0, z1, est } of PLOTS) {
+    P.blocks.push({ x0, x1, z0, z1, zone: 'banlieue', i: -1, j: -1 });
+    const [X0, X1, Z0, Z1] = [x0 + WALK - 1, x1 - WALK + 1, z0 + WALK - 1, z1 - WALK + 1];
+    const [W, D, cx, cz] = [X1 - X0, Z1 - Z0, (X0 + X1) / 2, (Z0 + Z1) / 2];
+    const t = rnd();
+    if (t < 0.74) {
+      patch(X0, X1, Z0, Z1, 'herbe');
+      const n = rnd() < 0.7 ? 5 : 4;
+      for (let k = 0; k < n; k++) {
+        const x = X0 + ((k + 0.5) * W) / n;
+        if (rnd() < 0.96) house(x, Z1 - 12.4, 0, est ? 7 : 4);
+        if (rnd() < 0.96) house(x, Z0 + 12.4, 2, est ? 7 : 4);
       }
-  };
-  sprawl(SUBURB.est);
-  sprawl(SUBURB.sud);
+      for (let k = 1; k < n; k++) if (rnd() < 0.7) hedge(X0 + (k * W) / n, cz, Math.PI / 2, D - 22);
+      if (rnd() < 0.8) hedge(cx, cz, 0, W - 4);
+      for (let k = 0; k < 5; k++) prop('arbre', X0 + rnd() * W, cz + range(-9, 9), rnd() * 6, range(0.7, 1.15), Math.floor(rnd() * 3));
+    } else if (t < 0.83) {
+      // square : allées, arbres, étang
+      patch(X0, X1, Z0, Z1, 'herbe');
+      patch(X0, X1, cz - 1.6, cz + 1.6, 'paves');
+      patch(cx - 24, cx - 6, cz + 9, cz + 21, 'eau');
+      for (let k = 0; k < 26; k++) {
+        const [x, z] = [X0 + 4 + rnd() * (W - 8), Z0 + 4 + rnd() * (D - 8)];
+        if (Math.abs(z - cz) < 3.5 || (x > cx - 27 && x < cx - 3 && z > cz + 6 && z < cz + 24)) continue;
+        prop(rnd() < 0.15 ? 'palmier' : 'arbre', x, z, rnd() * 6, range(0.8, 1.35), Math.floor(rnd() * 3));
+      }
+      for (let k = 0; k < 6; k++) prop('banc', X0 + 12 + k * 17, cz + (k % 2 ? 2.6 : -2.6), k % 2 ? 0 : Math.PI);
+    } else if (t < 0.92) {
+      // commerces de quartier et leur parking
+      patch(X0, X1, Z0, Z1, 'parking');
+      let x = X0 + 4;
+      while (x < X1 - 14) {
+        const w = Math.min(range(13, 22), X1 - 4 - x);
+        const v = vol({ x: x + w / 2, z: Z0 + 13, w: w - 0.3, d: 20, h: range(5.4, 7.6), style: pick([F.stuc, F.brique, F.beton]), ground: F.boutique, gh: 4.2, tint: pick(PASTEL) });
+        roof(v, 0.5);
+        sign(v.x, v.y + 4.95, v.z + 10.12, Math.min(w * 0.7, 9), 1.15, 0);
+        x += w;
+      }
+      parkedRow(X0 + 6, X1 - 6, cz + 5.5, Math.PI / 2, 0.55);
+      parkedRow(X0 + 6, X1 - 6, cz + 16.5, -Math.PI / 2, 0.35);
+    } else {
+      patch(X0, X1, Z0, Z1, 'beton');
+      const v = vol({ x: cx + range(-8, 8), z: cz, w: range(50, 84), d: range(34, 52), h: range(7, 12), style: pick([F.tole, F.beton, F.brique]), ground: F.garage, gh: 4.8, tint: rnd() < 0.5 ? pick(METAL) : pick(STONE), top: rnd() < 0.5 ? 'pignonX' : 'plat' });
+      if (v.top === 'plat') roof(v, 0.5);
+      for (let k = 0; k < 4; k++) prop('conteneur', X0 + 9, Z1 - 6 - k * 3.4, 0, 1, Math.floor(rnd() * 6));
+    }
+    // trottoirs : lampadaires (à leur place exacte sous les nappes de lumière), arbres, voitures garées
+    for (const side of [-1, 1]) {
+      const z = side > 0 ? z0 + 0.75 : z1 - 0.75; // `side` : de quel côté de la rue se trouve ce trottoir
+      const L = x1 - x0;
+      const n = Math.floor(L / 31);
+      for (let k = 0; k < n; k++) prop('lampadaire', x0 + ((k + (side > 0 ? 0.25 : 0.7)) * L) / n, z, side < 0 ? -Math.PI / 2 : Math.PI / 2, 1, 0);
+      for (let x = x0 + 9; x < x1 - 6; x += 15) if (rnd() < 0.6) prop('arbre', x + range(-2, 2), z + side * 0.6, rnd() * 6, range(0.6, 0.95), Math.floor(rnd() * 3));
+      for (let x = x0 + 9; x < x1 - 9; x += 6.4) if (rnd() < 0.16) car(x, z - side * 1.95, side < 0 ? Math.PI : 0);
+      const x = side > 0 ? x0 + 0.75 : x1 - 0.75;
+      const M = z1 - z0;
+      const m = Math.floor(M / 31);
+      for (let k = 0; k < m; k++) prop('lampadaire', x, z0 + ((k + (side > 0 ? 0.75 : 0.3)) * M) / m, side < 0 ? 0 : Math.PI, 1, 0);
+      for (let q = z0 + 9; q < z1 - 9; q += 6.4) if (rnd() < 0.12) car(x - side * 1.95, q, side < 0 ? -Math.PI / 2 : Math.PI / 2);
+    }
+  }
   // ligne à haute tension le long de la route des docks
   for (let x = -230; x < 1000; x += 92) if (Math.abs(x - RIVER.x) > 30) prop('pylone', x, 186, 0, 1, 0, 0);
 
@@ -1047,10 +995,17 @@ export function planCity(): CityPlan {
     { id: 'autoroute', name: 'Autoroute', x: -520, z: fz + 6.4, y: fy, yaw: 0 },
     { id: 'collines', name: 'Route des collines', x: -27.5, z: -1208, y: lift(-27.5, -1208), yaw: Math.PI / 2 },
     { id: 'observatoire', name: 'Observatoire', x: 447.5, z: -1806, y: ty + 0.02, yaw: -Math.PI / 2 - 0.1 },
-    { id: 'parking', name: 'Parking à étages', x: 296.75, z: -358.75, y: lift(296.75, -358.75) + CURB + 9.9, yaw: Math.PI },
+    { id: 'parking', name: 'Parking à étages', x: 279, z: -358.75, y: lift(296.75, -358.75) + CURB + 14, yaw: Math.PI },
     { id: 'port', name: 'Port', x: -322, z: -150, y: 0, yaw: Math.PI },
     { id: 'essais', name: 'Aire d’essai', x: 0, z: 0, y: 0, yaw: 0 },
   );
+  countryside(P, { rnd, range, pick, vol, prop, propAt, car, F });
+  // les lieux sont donnés dans le monde, là où la ville a pris ses courbes
+  for (const p of P.places) {
+    const yaw = bendYaw(p.x, p.z, p.yaw);
+    [p.x, p.z] = bend(p.x, p.z);
+    p.yaw = yaw;
+  }
   return P;
 }
 
@@ -1062,15 +1017,5 @@ function slope(a: [number, number, number], b: [number, number, number], n: numb
   return Array.from({ length: n + 1 }, (_, i) => {
     const t = i / n;
     return [lerp(a[0], b[0], t), lerp(a[1], b[1], t * t * (3 - 2 * t)), lerp(a[2], b[2], t)];
-  });
-}
-/** Rampe droite de parking : pente constante, pied et tête adoucis sur un sixième de la longueur. */
-function ramp(a: [number, number, number], b: [number, number, number], n: number): [number, number, number][] {
-  const q = 1 / 6;
-  const top = 1 / (1 - q);
-  const f = (t: number): number => (t < q ? (top * t * t) / (2 * q) : t > 1 - q ? 1 - (top * (1 - t) ** 2) / (2 * q) : top * (t - q / 2));
-  return Array.from({ length: n + 1 }, (_, i) => {
-    const t = i / n;
-    return [lerp(a[0], b[0], t), lerp(a[1], b[1], f(t)), lerp(a[2], b[2], t)];
   });
 }
