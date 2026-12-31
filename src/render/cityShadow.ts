@@ -103,7 +103,7 @@ export class CityShadow {
 
   /** 0 sans ombre, 1 simples, 2 nettes, 3 très nettes. */
   quality(level: 0 | 1 | 2 | 3): void {
-    const n = [1024, 1024, 2048, 3072][level];
+    const n = [1024, 2048, 2048, 3072][level];
     if (this.near.width !== n) {
       this.near.dispose();
       this.near.depthTexture?.dispose();
@@ -253,6 +253,23 @@ const white = (): THREE.DataTexture => {
 };
 
 let installed = false;
+const LIT = 'if ( dot( directLight.color, vec3( 1.0 ) ) > 0.0 ) ';
+const CALL = `${LIT}RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );`;
+
+/**
+ * Éclairage allégé, à image identique. Une lampe éteinte ou hors de portée (phares le jour, lampadaire loin, lampe d'atelier en conduite) était
+ * calculée en entier pour chaque pixel, pour rien : elle est maintenant sautée, comme le soleil là où il fait ombre. L'ombre de la voiture n'est lue
+ * qu'à l'intérieur de sa carte, et ses cinq lectures partagent un seul calcul d'angle.
+ */
+function lighten(S: Record<string, string>): void {
+  S.lights_fragment_begin = S.lights_fragment_begin.replaceAll(CALL.slice(LIT.length), CALL);
+  const disc = [[0.31623, 0], [-0.40387, 0.36998], [0.06182, -0.7044], [0.50906, 0.66397], [-0.93418, -0.16524]];
+  S.shadowmap_pars_fragment = S.shadowmap_pars_fragment.replace(
+    /shadow = \(\s*texture\( shadowMap, vec3\( shadowCoord\.xy \+ vogelDiskSample\( 0, 5, phi \)[\s\S]*?\) \* 0\.2;/,
+    `float sa = sin( phi ), ca = cos( phi ); mat2 turn = mat2( ca, sa, - sa, ca );
+				shadow = 0.2 * ( ${disc.map(([x, y]) => `textureLod( shadowMap, vec3( shadowCoord.xy + turn * vec2( ${x.toFixed(5)}, ${y.toFixed(5)} ) * radius, shadowCoord.z ), 0.0 )`).join(' + ')} );`,
+  );
+}
 
 /** Ajoute la lecture des cartes au calcul du soleil, dans toutes les matières qui définissent CITY_SHADOW. */
 function installChunk(): void {
@@ -270,9 +287,12 @@ function installChunk(): void {
     vec2 d = vec2( cos( a ), sin( a ) ) * r;
     return 0.25 * ( textureLod( m, vec3( c.xy + d, c.z ), 0.0 ) + textureLod( m, vec3( c.xy - d, c.z ), 0.0 ) + textureLod( m, vec3( c.xy + 0.55 * vec2( d.y, -d.x ), c.z ), 0.0 ) + textureLod( m, vec3( c.xy + 0.55 * vec2( -d.y, d.x ), c.z ), 0.0 ) );
   }
+  /** Ombres simples : quatre lectures fixes, sans calcul d'angle ; chacune moyenne déjà quatre points de la carte. */
+  float cityPlain( highp sampler2DShadow m, vec3 c, float r ) {
+    return 0.25 * ( textureLod( m, vec3( c.xy + vec2( 0.4, 1.0 ) * r, c.z ), 0.0 ) + textureLod( m, vec3( c.xy + vec2( -1.0, 0.4 ) * r, c.z ), 0.0 ) + textureLod( m, vec3( c.xy + vec2( -0.4, -1.0 ) * r, c.z ), 0.0 ) + textureLod( m, vec3( c.xy + vec2( 1.0, -0.4 ) * r, c.z ), 0.0 ) );
+  }
   /** Ombre proche : nette au pied de l'objet, de plus en plus floue en s'en éloignant, comme sous le vrai soleil (qui n'est pas un point). */
   float citySoft( vec3 c ) {
-    if ( uCityTaps.x < 0.5 ) return cityTap( uCityNear, c, uCityTexel.z * 1.6 );
     float a = 6.2832 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
     float R = max( uSunSize * 45.0, uCityTexel.w * 2.5 ) * uCityB.z, z = 0.0, n = 0.0;
     for ( float i = 0.0; i < uCityTaps.x; i += 1.0 ) {
@@ -300,22 +320,29 @@ function installChunk(): void {
     vec2 e = abs( b - 0.5 );
     float w = smoothstep( 0.46, 0.49, max( e.x, e.y ) );
     float v = 0.0;
-    if ( w < 1.0 ) v += ( 1.0 - w ) * citySoft( vec3( b, ( uCityDepth.z - q.z - 0.06 ) * uCityDepth.w ) );
+    bool plain = uCityTaps.x < 0.5;
+    if ( w < 1.0 ) {
+      vec3 c = vec3( b, ( uCityDepth.z - q.z - 0.06 ) * uCityDepth.w ); float k;
+      if ( plain ) k = cityPlain( uCityNear, c, uCityTexel.z * 0.75 ); else k = citySoft( c );
+      v += ( 1.0 - w ) * k;
+    }
     if ( w > 0.0 ) {
       q = q0 + nw * ( uCityTexel.y * ( 0.7 + 1.4 * lift ) );
       vec2 a = ( q.xy - uCityA.xy ) * uCityA.zw;
       bool inside = all( greaterThan( a, vec2( 0.001 ) ) ) && all( lessThan( a, vec2( 0.999 ) ) );
-      v += w * ( inside ? cityTap( uCityFar, vec3( a, ( uCityDepth.x - q.z - 0.3 ) * uCityDepth.y ), uCityTexel.x * 1.2 ) : 1.0 );
+      float k = 1.0;
+      if ( inside ) { vec3 c = vec3( a, ( uCityDepth.x - q.z - 0.3 ) * uCityDepth.y ); if ( plain ) k = cityPlain( uCityFar, c, uCityTexel.x * 0.75 ); else k = cityTap( uCityFar, c, uCityTexel.x * 1.2 ); }
+      v += w * k;
     }
     return s * v;
   }
 #endif
 `;
+  lighten(S);
   // les cartes n'agissent que sur la première lumière directionnelle : le soleil
   const loop = '\t\tdirectionalLight = directionalLights[ i ];';
   const at = S.lights_fragment_begin.indexOf(loop);
-  const call = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
-  const k = S.lights_fragment_begin.indexOf(call, at);
+  const k = S.lights_fragment_begin.indexOf(CALL, at);
   if (at < 0 || k < 0) return;
   S.lights_fragment_begin = `${S.lights_fragment_begin.slice(0, k)}#if defined( CITY_SHADOW ) && ( UNROLLED_LOOP_INDEX == 0 )\n\t\tgCityLit = cityShadow( - vViewPosition, geometryNormal ); if ( directLight.visible ) directLight.color *= gCityLit;\n\t\t#endif\n\t\t${S.lights_fragment_begin.slice(k)}`;
   S.lights_fragment_end += /* glsl */ `

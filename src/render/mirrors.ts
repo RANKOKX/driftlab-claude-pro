@@ -56,6 +56,8 @@ export class Mirrors {
   /** Réglage du joueur, et cadence (une image sur n). */
   enabled = true;
   every = 2;
+  /** Image large et lissée, vue jusqu'à 900 m ; sinon plus petite et jusqu'à 260 m : dans une glace de vingt centimètres, on voit la même chose. */
+  fine = true;
   private readonly cam = new THREE.PerspectiveCamera(25, 2, 0.2, 900);
   private readonly glasses: Glass[] = [];
   private readonly view = { value: new THREE.Matrix4() };
@@ -86,6 +88,10 @@ export class Mirrors {
     return live;
   }
 
+  owns(mesh: THREE.Mesh): boolean {
+    return this.glasses.some((g) => g.mesh === mesh);
+  }
+
   /** À appeler avant l'image principale. @param inside vrai quand on regarde depuis le siège. */
   render(pipe: Pipeline, r: THREE.WebGLRenderer, scene: THREE.Scene, inside: boolean): void {
     const on = inside && this.enabled && this.glasses.length > 0;
@@ -103,8 +109,9 @@ export class Mirrors {
     this.from.value.copy(cam.position);
     cam.lookAt(root.localToWorld(new THREE.Vector3(-12, 0.1, 0)));
     r.getDrawingBufferSize(this.size);
-    const w = Math.min(896, Math.floor(this.size.x / 2) * 2);
+    const w = Math.min(this.fine ? 896 : 512, Math.floor(this.size.x / 2) * 2);
     const h = w / 2;
+    cam.far = this.fine ? 900 : 260;
     if (this.image?.width !== w) {
       this.image?.dispose();
       // versions réduites de l'image : sans elles, les façades grouillent dans une petite glace
@@ -113,7 +120,7 @@ export class Mirrors {
       this.raw?.dispose();
       const z = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
       z.minFilter = z.magFilter = THREE.NearestFilter;
-      this.raw = target(w, h, { depthBuffer: true, depthTexture: z, samples: 2 });
+      this.raw = target(w, h, { depthBuffer: true, depthTexture: z, samples: this.fine ? 2 : 0 });
       this.back.value = this.image.texture;
     }
     cam.aspect = w / h;

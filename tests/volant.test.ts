@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { shape } from '../src/input/force';
 import { motorOf, pack, type HidDevice, type HidReport } from '../src/input/hidForce';
-import { Learner, Wheel, blankProfile, match, read, readProfile, readSteer, type PadState, type WheelProfile } from '../src/input/wheel';
+import { Learner, Nod, Sweep, Wheel, blankProfile, isGamepad, match, rangeOf, read, readProfile, readSteer, steerOf, type PadState, type WheelProfile } from '../src/input/wheel';
 
 const pad = (axes: number[], pressed: number[] = [], n = 14): PadState => ({ id: 'Volant', axes, buttons: Array.from({ length: n }, (_, k) => ({ pressed: pressed.includes(k), value: pressed.includes(k) ? 1 : 0 })) });
 const profile = (p: Partial<WheelProfile> = {}): WheelProfile => ({
@@ -75,12 +76,36 @@ describe('volant : apprentissage', () => {
     expect(s).toEqual({ kind: 'axe', dev: 0, n: 2, from: 1, to: -0.98 });
   });
 
-  it('attend que le volant soit tenu en butée', () => {
-    const l = new Learner([pad([0, 1])]);
-    for (const x of [-0.2, -0.5, -0.8]) expect(l.steer([pad([x, 1])], 0.1)).toBeNull();
-    let s = null;
-    for (let k = 0; k < 20 && !s; k++) s = l.steer([pad([-0.97, 1])], 0.05);
-    expect(s).toEqual({ dev: 0, n: 0, at: -0.97 });
+  /** Suit une étape de butée, position par position. */
+  const go = (xs: number[], pedal: number[] = []): ReturnType<Sweep['ends']> => {
+    const w = new Sweep([pad([xs[0], 1])]);
+    xs.forEach((x, k) => w.track([pad([x, pedal[k] ?? 1])]));
+    return w.ends([pad([xs[xs.length - 1], pedal[xs.length - 1] ?? 1])]);
+  };
+  it('butées : aussi lentement que le joueur veut, même volant relâché avant de valider', () => {
+    const left = go([0, -0.3, -0.3, -0.3, -0.6, -0.97]);
+    expect(steerOf(left, go([-0.97, -0.2, 0.5, 0.98]))).toEqual({ dev: 0, n: 0, left: -0.97, right: 0.98, center: 0.0050000000000000044 });
+    // le ressort l'a ramené au milieu, ou le joueur s'est d'abord trompé de côté
+    expect(go([0, -0.5, -0.97, -0.4, 0])[0][0].at).toBe(-0.97);
+    expect(go([0, 0.6, 1, 0, -0.97])[0][0].at).toBe(-0.97);
+    expect(go([-1, -0.5, -1])[0][0].at).toBe(-1); // déjà en butée au départ
+    // une pédale frôlée pendant l'étape n'est pas prise pour le volant
+    expect(steerOf(go([0, -0.5, -0.9], [1, -1, 1]), go([-0.9, 0, 0.9]))?.n).toBe(0);
+    expect(steerOf(left, go([0, -0.5, -0.97]))).toBeNull(); // deux fois le même côté
+  });
+
+  it('un quart de tour donne la rotation totale ; un bouton doit être gardé appuyé pour valider', () => {
+    expect([rangeOf(0.1), rangeOf(0.085), rangeOf(0.33), rangeOf(0.01)]).toEqual([900, 1080, 270, null]);
+    const nod = new Nod();
+    expect(nod.update([pad([0], [3])], 1)).toBe(false); // déjà enfoncé en arrivant
+    expect(nod.update([pad([0], [3, 5])], 0.3)).toBe(false);
+    expect(nod.update([pad([0], [3, 5])], 0.5)).toBe(true);
+  });
+
+  it('volant en mode manette ou en mode force', () => {
+    expect(isGamepad({ ...pad([0]), id: 'Xbox 360 Controller (XInput STANDARD GAMEPAD)' })).toBe(true);
+    expect(isGamepad({ ...pad([0]), id: 'Racing Wheel (Vendor: 11ff Product: 1212)' })).toBe(false);
+    expect(match(['Racing Wheel (Vendor: 11ff Product: 1212)'], [{ ...pad([0.3]), id: '11ff-1212-Racing Wheel' }])[0]?.axes[0]).toBe(0.3);
   });
 
   it('boutons et croix directionnelle', () => {
@@ -131,11 +156,50 @@ describe('retour de force', () => {
     await m.push(-0.5);
     expect(d.sent).toEqual([
       [17, [1]],
-      [1, [3, 1, 0xff, 0x7f, 255]],
+      [10, [1, 3, 0]], // ressort propre du volant : arrêté
+      [10, [2, 3, 0]],
+      [1, [3, 1, 0xff, 0xff, 255]], // durée : sans fin
       [5, [3, 0, 0]],
       [10, [3, 1, 1]],
       [5, [3, 0x78, 0xec]], // −5000 en complément à deux
     ]);
+    // onglet quitté puis repris : le moteur s'arrête, puis repart au premier ordre
+    d.sent.length = 0;
+    await m.stop();
+    await m.push(0.5);
+    expect(d.sent).toEqual([[5, [3, 0, 0]], [10, [3, 3, 0]], [5, [3, 0x88, 0x13]], [10, [3, 1, 1]]]);
+  });
+
+  it('Windows : tout est à plat dans une seule collection, listes dans le désordre et bornes fausses', async () => {
+    const P = 0x0f0000;
+    const f = (usage: number, size: number, min = 0, max = 2 ** size - 1) => ({ usages: [usage], reportSize: size, reportCount: 1, logicalMinimum: min, logicalMaximum: max });
+    const list = (...u: number[]) => ({ usages: u.map((x) => P | x), isArray: true, reportSize: 8, reportCount: 1, logicalMinimum: u.length, logicalMaximum: 0 });
+    const d = device({
+      collections: [{
+        usagePage: 1, usage: 4, children: [],
+        outputReports: [
+          { reportId: 1, items: [f(P | 0x22, 8, 1, 40), list(0x43, 0x26, 0x27, 0x31), f(P | 0x50, 16, 0, 32767), f(P | 0x53, 8, 1, 8), f(0x010030, 1, 1, 0), f(P | 0x56, 1, 1, 0), { isConstant: true, reportSize: 6, reportCount: 1 }, f(0x0a0001, 8, 0, 255), f(0x0a0002, 8, 0, 255), f(0x0a0001, 16), f(0x0a0002, 16)] },
+          { reportId: 4, items: [f(P | 0x22, 8, 1, 40), f(P | 0x70, 16, 0, 10000), f(P | 0x6f, 16, -10000, 10000), f(P | 0x72, 16)] },
+          { reportId: 5, items: [f(P | 0x22, 8, 1, 40), f(P | 0x70, 16, -10000, 10000)] },
+          { reportId: 10, items: [f(P | 0x22, 8, 1, 40), list(0x7b, 0x79, 0x7a), f(P | 0x7c, 8)] },
+          { reportId: 12, items: [list(0x9a, 0x99, 0x98, 0x97)] },
+        ],
+        featureReports: [],
+      }],
+    });
+    const m = motorOf(d)!;
+    await m.start(900);
+    expect(d.sent).toEqual([
+      [12, [4]], [12, [3]], [12, [1]], // remise à zéro, tout arrêter, moteur sous tension
+      [1, [1, 1, 0xff, 0xff, 0, 0b11, 64, 0, 0, 0, 0, 0]], // force constante, sans déclencheur, dans l'axe du volant
+      [5, [1, 0, 0]], [10, [1, 1, 1]],
+    ]);
+  });
+
+  it('force : douce, plafonnée, presque nulle à l’arrêt', () => {
+    expect(Math.abs(shape(40, 0))).toBeLessThan(0.1);
+    expect(shape(4.5, 20)).toBeCloseTo(0.5, 6);
+    expect(shape(-500, 40)).toBeGreaterThan(-1);
   });
 
   it('un champ de moins d’un octet tombe au bon endroit', () => {

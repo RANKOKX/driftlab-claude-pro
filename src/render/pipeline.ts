@@ -9,6 +9,8 @@ export interface ImageOptions {
   samples: number;
   /** Lissage final des bords et des reflets. */
   fxaa: boolean;
+  /** Éclat calculé à partir du quart de l'image au lieu de la moitié : même halo, quatre fois moins de points. */
+  light?: boolean;
 }
 
 const VERT = /* glsl */ `
@@ -42,9 +44,9 @@ flat.add(quad);
 flat.matrixWorldAutoUpdate = false;
 const eye = new THREE.OrthographicCamera();
 /** Dessine une passe dans une cible (l'écran si `null`). */
-export function blit(r: THREE.WebGLRenderer, p: Pass, to: THREE.WebGLRenderTarget | null, layer = 0): void {
+export function blit(r: THREE.WebGLRenderer, p: Pass, to: THREE.WebGLRenderTarget | null, layer = 0, mip = 0): void {
   quad.material = p.material;
-  r.setRenderTarget(to, layer);
+  r.setRenderTarget(to, layer, mip);
   const auto = r.autoClear;
   const sh = r.shadowMap.autoUpdate;
   r.autoClear = r.shadowMap.autoUpdate = false;
@@ -55,6 +57,21 @@ export function blit(r: THREE.WebGLRenderer, p: Pass, to: THREE.WebGLRenderTarge
 
 export const target = (w: number, h: number, o: THREE.RenderTargetOptions = {}): THREE.WebGLRenderTarget =>
   new THREE.WebGLRenderTarget(Math.max(1, Math.floor(w)), Math.max(1, Math.floor(h)), { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false, generateMipmaps: false, ...o });
+
+/**
+ * Ordre de dessin des objets opaques : la voiture d'abord, puis les objets, les façades, les sols et les feuillages. Une matière chère n'est ainsi calculée
+ * que là où on la voit vraiment : du siège, la moitié de la rue est cachée par l'habitacle. (Three.js range sinon par numéro de matière, donc la ville
+ * passait en premier.) Dans une même famille : par matière, puis du plus proche au plus loin.
+ */
+interface Item {
+  id: number;
+  z: number;
+  groupOrder: number;
+  renderOrder: number;
+  material: THREE.Material;
+}
+export const front = (a: Item, b: Item): number =>
+  a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || ((a.material.userData.rank as number | undefined) ?? 1) - ((b.material.userData.rank as number | undefined) ?? 1) || a.material.id - b.material.id || a.z - b.z || a.id - b.id;
 
 const LEVELS = 6;
 
@@ -80,7 +97,11 @@ export class Pipeline {
   private key = '';
   options: ImageOptions = { ao: 2, bloom: true, samples: 4, fxaa: true };
   /** Ce qui s'intercale : brume volumétrique calculée avant la composition, et ses variables. */
-  air: { glsl: string; uniforms: U; before?: (r: THREE.WebGLRenderer, half: THREE.WebGLRenderTarget) => void } | null = null;
+  air: { glsl: string; uniforms: U; before?: (r: THREE.WebGLRenderer, half: THREE.WebGLRenderTarget) => void; busy?: () => boolean } | null = null;
+  /** Décor où rien ne se dessine après la composition et où rien ne porte l'ombre de la voiture : ces deux passages ne le parcourent pas. */
+  still: THREE.Object3D | null = null;
+  /** Affiche, le temps de dessiner l'ombre, les formes simples qui la font (voir `CarView.shade`). */
+  shade: ((on: boolean) => void) | null = null;
   /** Force de l'éclat (nuit, pluie : plus fort). */
   glow = 1;
   aoPower = 1;
@@ -99,6 +120,15 @@ export class Pipeline {
 
   constructor(private readonly r: THREE.WebGLRenderer) {
     this.white.needsUpdate = this.black.needsUpdate = true;
+    r.setOpaqueSort(front);
+    const shadows = r.shadowMap as unknown as { render: (lights: THREE.Light[], scene: THREE.Scene, cam: THREE.Camera) => void };
+    const cast = shadows.render;
+    shadows.render = (lights, scene, cam) => {
+      if (!lights.length || (!r.shadowMap.autoUpdate && !r.shadowMap.needsUpdate)) return cast.call(shadows, lights, scene, cam);
+      this.shade?.(true);
+      this.without(() => cast.call(shadows, lights, scene, cam));
+      this.shade?.(false);
+    };
     const s = this.shared;
     this.zPass = new Pass(
       `uniform highp sampler2D uDepth; uniform vec2 uZ;
@@ -134,12 +164,12 @@ export class Pipeline {
       { uHalf: { value: null }, uRay: s.uRay, uInv: { value: new THREE.Vector2() }, uProj: { value: 1 }, uTaps: { value: 12 } },
     );
     this.blurPass = new Pass(
-      `uniform sampler2D uAo; uniform highp sampler2D uHalf; uniform ivec2 uDir;
+      `uniform sampler2D uAo; uniform highp sampler2D uHalf; uniform ivec2 uDir; uniform int uWide;
       void main() { ivec2 p = ivec2(gl_FragCoord.xy), m = textureSize(uHalf, 0) - 1; float z = texelFetch(uHalf, p, 0).r, a = texelFetch(uAo, p, 0).r * 0.2, w = 0.2;
-        for (int i = -4; i <= 4; i++) { if (i == 0) continue; ivec2 q = clamp(p + uDir * i, ivec2(0), m); float d = abs(texelFetch(uHalf, q, 0).r - z) / (0.02 * z + 0.004);
+        for (int i = -uWide; i <= uWide; i++) { if (i == 0) continue; ivec2 q = clamp(p + uDir * i, ivec2(0), m); float d = abs(texelFetch(uHalf, q, 0).r - z) / (0.02 * z + 0.004);
           float k = exp(-float(i * i) * 0.12) * 0.2 * max(0.0, 1.0 - d); a += texelFetch(uAo, q, 0).r * k; w += k; }
         o = vec4(a / w); }`,
-      { uAo: { value: null }, uHalf: { value: null }, uDir: { value: new THREE.Vector2(1, 0) } },
+      { uAo: { value: null }, uHalf: { value: null }, uDir: { value: new THREE.Vector2(1, 0) }, uWide: { value: 4 } },
     );
     (this.blurPass.u.uDir.value as THREE.Vector2).set(1, 0);
     // éclat : seules les lumières plus fortes que le blanc débordent, comme dans un objectif
@@ -172,14 +202,15 @@ export class Pipeline {
       { uMap: { value: null }, uBloom: { value: this.black }, uExposure: this.exposure, uGlow: { value: 0 }, uLuma: { value: 0 } },
     );
     this.fxaa = new Pass(
-      `uniform sampler2D uMap; uniform vec2 uInv;
+      `uniform sampler2D uMap; uniform vec2 uInv; uniform float uSharp;
       void main() {
         vec4 m = textureLod(uMap, vUv, 0.0);
         float n = textureLod(uMap, vUv + vec2(0.0, uInv.y), 0.0).a, s = textureLod(uMap, vUv - vec2(0.0, uInv.y), 0.0).a, e = textureLod(uMap, vUv + vec2(uInv.x, 0.0), 0.0).a, w = textureLod(uMap, vUv - vec2(uInv.x, 0.0), 0.0).a;
         float hi = max(m.a, max(max(n, s), max(e, w))), lo = min(m.a, min(min(n, s), min(e, w))), c = hi - lo;
-        if (c < max(0.05, hi * 0.13)) { o = vec4(m.rgb, 1.0); return; }
+        // pas de bord ici : on garde le pixel, et on ravive le détail fin (grain de la route, crépi) que l'écran adoucit
+        if (c < max(0.05, hi * 0.13)) { o = vec4(clamp(m.rgb * (1.0 + uSharp * (m.a - 0.25 * (n + s + e + w)) / max(m.a, 0.06)), 0.0, 1.0), 1.0); return; }
         float nw = textureLod(uMap, vUv + vec2(-uInv.x, uInv.y), 0.0).a, ne = textureLod(uMap, vUv + uInv, 0.0).a, sw = textureLod(uMap, vUv - uInv, 0.0).a, se = textureLod(uMap, vUv + vec2(uInv.x, -uInv.y), 0.0).a;
-        float soft = clamp(abs((2.0 * (n + s + e + w) + nw + ne + sw + se) / 12.0 - m.a) / c, 0.0, 1.0); soft = soft * soft * (3.0 - 2.0 * soft); soft *= soft * 0.75;
+        float soft = clamp(abs((2.0 * (n + s + e + w) + nw + ne + sw + se) / 12.0 - m.a) / c, 0.0, 1.0); soft = soft * soft * (3.0 - 2.0 * soft); soft *= soft * 0.4; // peu de flou : le lissage suit les bords, il n'étale pas les textures
         float hz = abs(n + s - 2.0 * m.a) * 2.0 + abs(ne + se - 2.0 * e) + abs(nw + sw - 2.0 * w), vt = abs(e + w - 2.0 * m.a) * 2.0 + abs(ne + nw - 2.0 * n) + abs(se + sw - 2.0 * s);
         bool flat_ = hz >= vt; float a = flat_ ? n : e, b = flat_ ? s : w; float ga = abs(a - m.a), gb = abs(b - m.a);
         float step_ = flat_ ? uInv.y : uInv.x; float opp = a; float g = ga; if (gb > ga) { step_ = -step_; opp = b; g = gb; }
@@ -194,9 +225,18 @@ export class Pipeline {
         float k = max(soft, eb); vec2 q = vUv; if (flat_) q.y += step_ * k; else q.x += step_ * k;
         o = vec4(textureLod(uMap, q, 0.0).rgb, 1.0);
       }`,
-      { uMap: { value: null }, uInv: { value: new THREE.Vector2() } },
+      { uMap: { value: null }, uInv: { value: new THREE.Vector2() }, uSharp: { value: 0.6 } },
     );
     this.copy = new Pass(`uniform sampler2D uMap; uniform float uExposure; ${ACES} void main() { o = vec4(srgb(aces(max(texture(uMap, vUv).rgb, 0.0))), 1.0); }`, { uMap: { value: null }, uExposure: this.exposure });
+  }
+
+  /** Exécute un dessin sans parcourir le décor immobile. */
+  private without(f: () => void): void {
+    const o = this.still;
+    if (!o?.visible) return f();
+    o.visible = false;
+    f();
+    o.visible = true;
   }
 
   /** Cible de la scène avant toute retouche (réservé aux essais). */
@@ -206,7 +246,7 @@ export class Pipeline {
 
   private size(w: number, h: number): void {
     const o = this.options;
-    const k = `${w}x${h}:${o.samples}:${o.ao > 0}:${o.bloom}:${o.fxaa}`;
+    const k = `${w}x${h}:${o.samples}:${o.ao > 0}:${o.bloom}:${o.fxaa}:${o.light}`;
     if (k === this.key) return;
     this.key = k;
     for (const t of [this.hdr, this.mid, this.dist, this.half, this.aoA, this.aoB, this.ldr, ...this.down, ...this.up]) {
@@ -228,9 +268,10 @@ export class Pipeline {
     this.ldr = o.fxaa ? target(w, h, { type: THREE.UnsignedByteType }) : null;
     this.down = [];
     this.up = [];
-    if (o.bloom) for (let i = 0, [a, b] = [hw, hh]; i < LEVELS && a > 4 && b > 4; i++, a = Math.ceil(a / 2), b = Math.ceil(b / 2)) {
+    const levels = o.light ? LEVELS - 1 : LEVELS;
+    if (o.bloom) for (let i = 0, [a, b] = o.light ? [Math.ceil(w / 4), Math.ceil(h / 4)] : [hw, hh]; i < levels && a > 4 && b > 4; i++, a = Math.ceil(a / 2), b = Math.ceil(b / 2)) {
       this.down.push(target(a, b));
-      if (i < LEVELS - 1) this.up.push(target(a, b));
+      if (i < levels - 1) this.up.push(target(a, b));
     }
     this.up.length = Math.max(0, this.down.length - 1);
   }
@@ -258,11 +299,11 @@ export class Pipeline {
     }
   }
 
+  private readonly whole = new THREE.Vector2();
   /** Une image complète, de la scène à l'écran. */
   render(scene: THREE.Scene, cam: THREE.PerspectiveCamera): void {
     const { r, shared: s } = this;
-    const v = new THREE.Vector2();
-    r.getDrawingBufferSize(v);
+    const v = r.getDrawingBufferSize(this.whole);
     const [w, h] = [v.x, v.y];
     this.size(w, h);
     const hdr = this.hdr!;
@@ -280,15 +321,16 @@ export class Pipeline {
     blit(r, this.zPass, this.dist);
     s.uDist.value = this.dist!.texture;
     const o = this.options;
-    if (o.ao || this.air?.before) blit(r, this.halfPass, this.half);
+    if (o.ao || this.air?.busy?.()) blit(r, this.halfPass, this.half);
     if (o.ao) {
       const u = this.aoPass.u;
       u.uHalf.value = this.half!.texture;
       (u.uInv.value as THREE.Vector2).set(1 / this.half!.width, 1 / this.half!.height);
       u.uProj.value = 0.5 * this.half!.height * e[5];
-      u.uTaps.value = o.ao > 1 ? 16 : 9;
+      u.uTaps.value = o.ao > 1 ? 16 : 8;
       blit(r, this.aoPass, this.aoA);
       const b = this.blurPass.u;
+      b.uWide.value = o.ao > 1 ? 4 : 2;
       b.uHalf.value = this.half!.texture;
       b.uAo.value = this.aoA!.texture;
       (b.uDir.value as THREE.Vector2).set(1, 0);
@@ -314,7 +356,7 @@ export class Pipeline {
     const mask = cam.layers.mask;
     cam.layers.set(LATE);
     r.setRenderTarget(mid);
-    r.render(scene, cam);
+    this.without(() => r.render(scene, cam));
     cam.layers.mask = mask;
     scene.background = bg;
     r.autoClear = auto;
@@ -327,7 +369,8 @@ export class Pipeline {
     if (o.bloom && this.down.length > 1) {
       const n = this.down.length;
       this.bright.u.uMap.value = mid.texture;
-      (this.bright.u.uInv.value as THREE.Vector2).set(1 / w, 1 / h);
+      const wide = o.light ? 2 : 1;
+      (this.bright.u.uInv.value as THREE.Vector2).set(wide / w, wide / h);
       this.bright.u.uCut.value = 0.95 / this.exposure.value;
       blit(r, this.bright, this.down[0]);
       for (let i = 1; i < n; i++) {
@@ -417,13 +460,15 @@ export class Pipeline {
         // un seul pixel sans valeur se répandrait en tache dans le halo des lumières vives
         if (!(c.r + c.g + c.b < 1e6)) c = vec3(0.0);
         // l'occlusion est à demi-définition : on ne mélange que les voisins à la même distance
-        ivec2 q = (p - 1) / 2, m = textureSize(uHalf, 0) - 1; vec2 f = fract((vec2(p) - 0.5) * 0.5); float a = 0.0, w = 0.0;
-        for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { ivec2 k = clamp(q + ivec2(i, j), ivec2(0), m); float e = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) + 0.02;
-          e /= 1.0 + 60.0 * abs(texelFetch(uHalf, k, 0).r - z) / (z + 0.05); a += texelFetch(uAo, k, 0).r * e; w += e; }
-        a = mix(1.0, a / w, uPower);
-        // le soleil direct n'est pas caché par les creux : on épargne les zones vives
-        float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); a = mix(a, 1.0, 0.55 * smoothstep(0.25, 1.1, l));
-        c *= mix(vec3(a), vec3(1.0), 0.16 * clamp(c / (l + 1e-3), 0.0, 1.0));
+        if (uPower > 0.0 && z < 600.0) {
+          ivec2 q = (p - 1) / 2, m = textureSize(uHalf, 0) - 1; vec2 f = fract((vec2(p) - 0.5) * 0.5); float a = 0.0, w = 0.0;
+          for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { ivec2 k = clamp(q + ivec2(i, j), ivec2(0), m); float e = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) + 0.02;
+            e /= 1.0 + 60.0 * abs(texelFetch(uHalf, k, 0).r - z) / (z + 0.05); a += texelFetch(uAo, k, 0).r * e; w += e; }
+          a = mix(1.0, a / w, uPower);
+          // le soleil direct n'est pas caché par les creux : on épargne les zones vives
+          float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); a = mix(a, 1.0, 0.55 * smoothstep(0.25, 1.1, l));
+          c *= mix(vec3(a), vec3(1.0), 0.16 * clamp(c / (l + 1e-3), 0.0, 1.0));
+        }
         vec3 d = vec3((vUv * 2.0 - 1.0) * uRay.xy + uRay.zw, -1.0);
         o = vec4(throughAir(c, mat3(uToWorld) * d, z), 1.0);
       }`,

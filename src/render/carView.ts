@@ -33,6 +33,7 @@ import { cyl, merge } from './geo';
 import { buildFuelParts } from './parts/fuelParts';
 import { Flaps } from './flaps';
 import { portsOf } from '../sim/ports';
+import { Rest } from './fuse';
 import { ARROWS, Focus, type System } from './focus';
 import type { MechView } from './mechShared';
 import { Mechanics } from './mechanics';
@@ -49,6 +50,8 @@ import { TireShape } from './tireShape';
 export type BodyMode = 0 | 1 | 2;
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+/** Matière des formes qui ne servent qu'à l'ombre. */
+const SHADE = new THREE.MeshBasicMaterial();
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
@@ -360,7 +363,7 @@ export class CarView {
     const tread: Tread = this.config ? byId(TIRES, this.config.tires).tread : 'sport';
     const style: RimStyle = (this.config?.rims as RimStyle | undefined) ?? 'dix';
     const tires = { front: buildTireGeometry(v.spec.front.tire, 576, 76, tread), rear: buildTireGeometry(v.spec.rear.tire, 576, 76, tread) };
-    const lite = { front: buildTireGeometry(v.spec.front.tire, 240, 44, tread), rear: buildTireGeometry(v.spec.rear.tire, 240, 44, tread) };
+    const lite = { front: buildTireGeometry(v.spec.front.tire, 192, 32, tread), rear: buildTireGeometry(v.spec.rear.tire, 192, 32, tread) };
     const rimF = buildRimStyle(style, v.spec.front.tire.rimDiameter, v.spec.front.tire.rimWidth);
     const rimR = buildRimStyle(style, v.spec.rear.tire.rimDiameter, v.spec.rear.tire.rimWidth);
     this.dressWheels();
@@ -421,7 +424,8 @@ export class CarView {
       // fusée dessinée à l'aplomb du moyeu : on la décale pour que le pivot passe par la rotule basse
       const kb = mesh(kn.body, m.castIron, steerPivot, true);
       kb.position.x = -xLow;
-      mesh(kn.joints, m.steel, steerPivot).position.x = -xLow;
+      const kj = mesh(kn.joints, m.steel, steerPivot);
+      kj.position.x = -xLow;
 
       const hub = new THREE.Group();
       hub.position.set(-xLow, hubRel[1], hubRel[0]);
@@ -429,7 +433,8 @@ export class CarView {
       steerPivot.add(hub);
       const br = idx < 2 ? brakeF : brakeR;
       const rimP = idx < 2 ? rimF : rimR;
-      this.calipers.push(this.focus.tag(mesh(br.caliperBody, this.caliperMat, hub, true), FR));
+      const jaw = this.focus.tag(mesh(br.caliperBody, this.caliperMat, hub, true), FR);
+      this.calipers.push(jaw);
       const padIn = this.focus.tag(mesh(br.padIn, this.tech.pad, hub), FR);
       const padOut = this.focus.tag(mesh(br.padOut, this.tech.pad, hub), FR);
       const k = (idx < 2 ? v.spec.front : v.spec.rear).brake.discRadius / 0.165;
@@ -439,20 +444,23 @@ export class CarView {
       pistonsOut.scale.set(k, k, 1);
       padIn.position.z = DISC_FACE_IN;
       padOut.position.z = DISC_FACE_OUT;
-      this.focus.tag(mesh(br.caliperHardware, m.steel, hub), FR);
+      const bolts = this.focus.tag(mesh(br.caliperHardware, m.steel, hub), FR);
       const spin = new THREE.Group();
       hub.add(spin);
       const discMat = m.discs[idx];
-      this.focus.tag(mesh(br.disc, discMat, spin, true), FR);
-      this.focus.tag(mesh(br.hub, m.steel, spin), c.axle.driven ? ['freins', 'transmission'] : FR);
+      const plateau = this.focus.tag(mesh(br.disc, discMat, spin, true), FR);
+      const nave = this.focus.tag(mesh(br.hub, m.steel, spin), c.axle.driven ? ['freins', 'transmission'] : FR);
       const wheel = new THREE.Group();
       spin.add(wheel);
-      mesh(rimP.barrel, this.barrelMat, wheel, true);
-      mesh(rimP.spokes, this.rimMat, wheel, true);
-      mesh(rimP.hardware, m.hardware, wheel);
+      const barrel = mesh(rimP.barrel, this.barrelMat, wheel, true);
+      const face = mesh(rimP.spokes, this.rimMat, wheel, true);
+      const nuts = mesh(rimP.hardware, m.hardware, wheel);
+      this.behind.push(kb, kj, padIn, padOut, pistonsIn, pistonsOut, bolts, nave);
+      this.across.push(jaw, plateau, barrel, nuts);
       const tireMat = (c.side < 0 ? m.tireL : m.tireR).clone();
       const shape = new TireShape(c.axle.tire, tireMat);
       shape.mesh = mesh(front ? tires.front : tires.rear, tireMat, wheel, true);
+      this.round.push(barrel, face, shape.mesh);
       this.tireLod.push({ mesh: shape.mesh, fine: front ? tires.front : tires.rear, lite: front ? lite.front : lite.rear });
 
       const sp = mesh(spring, m.spring, cg, true);
@@ -523,6 +531,15 @@ export class CarView {
       this.focus.tag(cg, CH); // tout le reste du coin : bras, fusée, ressort, amortisseur, jante, pneu
       this.corners.push(cv);
     });
+    // vue de loin, l'ombre d'une roue est celle d'un cylindre plein ; du dehors comme du siège, on ne voit pas ce qui se cache derrière la jante
+    for (const cv of this.corners) {
+      const t = cv.c.axle.tire;
+      const s = new THREE.Mesh(new THREE.CylinderGeometry(t.radius * 0.975, t.radius * 0.975, t.width * 0.9, 22).rotateX(Math.PI / 2), SHADE);
+      s.castShadow = true;
+      s.visible = false;
+      cv.wheel.add(s);
+      this.wheelShades.push(s);
+    }
     // position de repos de la rotule de biellette (repère coin) pour fixer la longueur de la barre
     this.mechGroup.updateMatrixWorld(true);
     for (const cv of this.corners) {
@@ -831,6 +848,7 @@ export class CarView {
     }
     this.m.lampRear.emissiveIntensity = braking ? 3 : 0.55;
     this.m.lampFront.emissiveIntensity = v.electrical.headlights && v.electrical.voltage > 9 ? 2.4 : 0.25;
+    if (this.rest?.update(real || 0.016, !this.technical && !this.see.open && this.mode === 0)) this.rested();
   }
 
   /** Fenêtre « moteur en direct » ouverte : la mécanique travaille même si la caisse la cache. */
@@ -962,6 +980,7 @@ export class CarView {
     coats.forEach(wetPaint);
     this.fitFlaps();
     this.buildMirrors();
+    this.settle();
     this.applyBody();
   }
 
@@ -979,6 +998,7 @@ export class CarView {
     [g.coats.paint, g.coats.roof, g.coats.hood, g.coats.shell, g.coats.kit].forEach(wetPaint);
     this.fitFlaps();
     this.buildMirrors();
+    this.settle();
   }
 
   /** Pose les trappes sur la tôle terminée. */
@@ -1015,6 +1035,10 @@ export class CarView {
   /** Entre dans la vue technique ou en sort : la même coupe s'ouvre en grand ou revient à son réglage. */
   setTechnical(on: boolean, see: number): void {
     this.technical = on;
+    if (on && this.rest?.on) {
+      this.rest.split();
+      this.rested();
+    }
     this.see.target = on ? 1 : see;
     if (on) this.mode = 0;
     else this.focus.apply(null);
@@ -1038,6 +1062,45 @@ export class CarView {
     if (this.flaps) this.flaps.group.visible = !full && this.mode < 1;
     this.see.showGhosts(open && !full);
     this.expose(this.bared());
+    // caisse fondue : ses pièces d'origine ne refont pas d'ombre
+    if (this.rest?.on) {
+      this.rest.hold();
+      this.rested();
+    }
+  }
+
+  /** Pièces de roue cachées par la jante ; celles qu'on ne voit pas du siège ; celles qui font l'ombre de près ; et le cylindre qui la fait de loin. */
+  private readonly behind: THREE.Mesh[] = [];
+  private readonly across: THREE.Mesh[] = [];
+  private readonly round: THREE.Mesh[] = [];
+  private readonly wheelShades: THREE.Mesh[] = [];
+  /** Caisse au repos, fondue en quelques maillages. */
+  private rest: Rest | null = null;
+  /** Pièces du poste de conduite qui font de l'ombre : caisse fermée, elles sont déjà dans la sienne. */
+  private deskCast: THREE.Mesh[] = [];
+
+  /** Pendant le dessin de la carte d'ombre, la caisse fondue et les roues lointaines sont remplacées par des formes simples. */
+  shade(on: boolean): void {
+    if (this.rest?.on) for (const o of this.rest.shades) o.visible = on;
+    if (this.lod !== 1) for (const o of this.wheelShades) o.visible = on;
+  }
+
+  /** Fond la caisse, une fois toutes ses pièces posées. */
+  private settle(): void {
+    const all = new Set([...this.panels!.meshes, ...this.panels!.exterior, ...(this.flaps?.skins ?? [])]);
+    this.glow.tubes.traverse((o) => (o as THREE.Mesh).isMesh && all.add(o as THREE.Mesh));
+    // les glaces changent de matière en entrant dans l'habitacle : elles restent à part
+    this.rest = new Rest(this.root, [...all].filter((q) => !this.mirrors.owns(q)));
+    this.cockpit.group.traverse((o) => {
+      const q = o as THREE.Mesh;
+      if (!q.isMesh || !q.castShadow) return;
+      q.userData.cast ??= true;
+      this.deskCast.push(q);
+    });
+  }
+  private rested(): void {
+    const on = !!this.rest?.on;
+    for (const q of this.deskCast) q.castShadow = !on;
   }
 
   private readonly tireLod: { mesh: THREE.Mesh; fine: THREE.BufferGeometry; lite: THREE.BufferGeometry }[] = [];
@@ -1078,6 +1141,9 @@ export class CarView {
     this.lod = n;
     // de loin, l'ombre d'une roue est celle de son pneu et de sa jante : inutile d'y ajouter disque, étrier et fusée
     for (const m of this.minor) m.castShadow = n === 1;
+    for (const m of this.round) m.castShadow = n === 1;
+    for (const m of this.behind) m.visible = n === 1;
+    for (const m of this.across) m.visible = n !== 2;
     for (const t of this.tireLod) t.mesh.geometry = n === 1 ? t.fine : t.lite;
     for (const g of this.guts) g.visible = n === 1;
   }
@@ -1109,6 +1175,7 @@ export class CarView {
       if (q.userData.mat && !shared.has(q.userData.mat)) mats.add(q.userData.mat as THREE.Material);
     };
     if (!this.drivelineGroup.parent) this.mechGroup.add(this.drivelineGroup);
+    this.rest?.dispose();
     this.root.traverse(drop);
     this.looseWheels.traverse(drop);
     for (const t of this.tireLod) {

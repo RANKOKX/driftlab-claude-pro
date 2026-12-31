@@ -75,12 +75,17 @@ La copie sur Google Drive (bouton dans les réglages) est facultative : activer 
 
 ## Volant, pédales et boîte
 
-Réglages → Commandes → **Volant, pédales et boîte**, ou directement depuis le menu de lancement. On montre chaque commande une fois (butées du volant, pédales, rapports du levier en H ou palettes), le jeu l'enregistre ; ensuite on règle la rotation, la douceur, la force et les boutons.
+Réglages → Commandes → **Volant, pédales et boîte**, ou directement depuis le menu de lancement. Chrome ou Edge, sur ordinateur.
 
-- Fonctionne avec tout volant que le navigateur voit comme une manette (Chrome et Edge conseillés).
-- **Vibrations** : par le navigateur, si le volant les propose (souvent en mode XInput).
-- **Vrai retour de force** (moteur) : par WebHID, Chrome et Edge sur ordinateur, pour les volants Logitech classiques (DFGT, G25, G27, G29…) et ceux qui suivent la norme PID. Le couple envoyé est celui de la colonne de direction simulée.
-- Sans pédale d'embrayage, l'embrayage s'occupe de lui-même.
+**Mode manette ou mode force.** Beaucoup de volants ont deux modes, et l'ordinateur les voit comme deux appareils différents. En mode manette (X-Input), le volant se durcit tout seul et aucun jeu dans un navigateur ne peut commander son moteur. Le retour de force demande le mode force (D-Input). Sur un Mars Gaming MWH-RSX : garder HOME appuyé 5 secondes, la lumière passe du violet (manette) au rouge (force), puis le volant se recale tout seul d'une butée à l'autre. Le jeu retient un réglage pour chaque mode et prend le bon tout seul.
+
+**Réglage.** Rien ne se valide tout seul : on tourne aussi lentement que l'on veut, le jeu retient le point le plus loin, et on valide avec le bouton à l'écran, la touche Entrée, ou un bouton du volant gardé appuyé une seconde. Un quart de tour suffit au jeu pour trouver la rotation totale du volant (270°, 900°, 1080°…).
+
+**Retour de force.** « Activer le retour de force » ouvre la liste du navigateur : choisir le volant. Le jeu coupe alors le ressort propre du volant et envoie le couple de la colonne de direction simulée. Un essai trouve tout seul le bon sens du moteur. Trois forces (légère, normale, ferme) et un réglage fin ; le volant est libre à l'arrêt, dans les menus, et dès que le jeu ne répond plus. Le navigateur peut redemander l'accord quand on rebranche le volant : un bandeau le propose en jeu. Moteurs compris : norme PID (la plupart des volants récents en D-Input) et Logitech classiques (DFGT, G25, G27, G29…).
+
+**Vibrations.** Coupées au départ. Activées, ce sont de courtes secousses sur les chocs et l'ABS, jamais une vibration tenue.
+
+Si un volant n'est pas reconnu, le bouton « Copier le diagnostic » donne tout ce que le navigateur voit de lui. Sans pédale d'embrayage, l'embrayage s'occupe de lui-même.
 
 ## Vue technique
 
@@ -119,7 +124,7 @@ La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, mont
 - La mer a de vraies vagues : la voiture y flotte, se remplit d'eau, puis coule. `R` pour revenir.
 
 ### Réglages (Échap)
-Qualité (auto, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. **Priorité à la fluidité** baisse la netteté quand l'image ralentit, à toutes les qualités. En qualité auto, si l'image ralentit, le jeu allège d'abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.
+Qualité (auto, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. L'image est toujours calculée en entier : aucune qualité ne baisse la netteté pour gagner en fluidité. En qualité auto, ou avec **Priorité à la fluidité**, si l'image ralentit, le jeu allège d'abord les reflets et les rétroviseurs, puis les creux assombris et la brume, puis le détail lointain et la circulation. La carte graphique utilisée et le nombre d'images par seconde s'affichent sous le choix de qualité.
 
 ## Contrôles
 

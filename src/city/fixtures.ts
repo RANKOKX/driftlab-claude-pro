@@ -269,7 +269,7 @@ export function buildMachines(plan: CityPlan, material: THREE.Material): Machine
       im.data.set([255 * a, 246 * a, 214 * a, 255], 4 * (j * 128 + i));
     }
     g2.putImageData(im, 0, 0);
-    const m = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), blending: THREE.AdditiveBlending, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const m = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), blending: THREE.AdditiveBlending, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false });
     for (const a of [0, Math.PI]) for (const t of [0, Math.PI / 2]) beacon.add(new THREE.Mesh(new THREE.PlaneGeometry(420, 90).translate(211, 0, 0).rotateX(t).rotateY(a), m));
     beacon.position.set(lamp.x, lamp.y + 26, lamp.z);
     beacon.visible = false;

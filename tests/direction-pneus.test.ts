@@ -98,22 +98,20 @@ describe('contrôle technique', () => {
 });
 
 describe('réglages', () => {
-  it('quand l’image ralentit, la ville s’allège avant la netteté, et tout revient ensuite', () => {
+  it('quand l’image ralentit, le décor s’allège, jamais la netteté, et tout revient ensuite', () => {
     const q = new AutoQuality();
     const run = (fps: number, s: number): void => {
       for (let t = 0; t < s; t += 1 / fps) q.update(1 / fps);
     };
     run(60, 5);
-    expect([q.scale, q.drop]).toEqual([1, 0]);
+    expect(q.drop).toBe(0);
     run(38, 3);
     expect(q.drop).toBeGreaterThan(0);
-    expect(q.scale).toBe(1);
-    run(38, 14);
+    run(38, 5);
     expect(q.drop).toBe(DROPS);
-    expect(q.scale).toBeLessThan(0.9);
     run(60, 900);
-    expect(q.scale).toBeGreaterThan(0.9);
-    expect(q.drop).toBeLessThan(DROPS);
+    expect(q.drop).toBe(0);
+    for (const p of Object.values(PRESETS)) expect(p.sharpness).toBe(1);
   });
   it('chaque préréglage est complet et de plus en plus exigeant', () => {
     const { basse, moyenne, haute, ultra } = PRESETS;

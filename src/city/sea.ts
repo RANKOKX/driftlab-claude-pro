@@ -200,8 +200,10 @@ export class Sea {
     const goal = 0.75 + 0.115 * wind;
     this.state.value += (goal - this.state.value) * Math.min(1, dt * 0.25);
     this.center.value.setFromMatrixPosition(cam.matrixWorld);
-    this.mesh.visible = this.center.value.x < 400;
-    if (!this.mesh.visible || this.center.value.x > -380 || (!this.fine && this.drawn)) return;
+    // rien à dessiner quand on lui tourne le dos
+    this.cone.setFromProjectionMatrix(this.pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    this.mesh.visible = this.center.value.x < 400 && this.cone.intersectsBox(WATER);
+    if (!this.mesh.visible || this.center.value.x > -380 || (this.drawn && (!this.fine || ++this.count % this.every))) return;
     this.drawn = true;
     const { r } = this;
     const old = r.getRenderTarget();
@@ -216,4 +218,11 @@ export class Sea {
     r.shadowMap.autoUpdate = sh;
   }
   private drawn = false;
+  private count = 0;
+  /** Vaguelettes et reflets du fond refaits une image sur n. */
+  every = 1;
+  private readonly cone = new THREE.Frustum();
+  private readonly pv = new THREE.Matrix4();
 }
+/** Toute la mer, crêtes comprises. */
+const WATER = new THREE.Box3(new THREE.Vector3(-9000, SEA_Y - 4, -9000), new THREE.Vector3(-574, SEA_Y + 5, 9000));

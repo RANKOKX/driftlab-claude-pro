@@ -6,6 +6,7 @@ import { SHIFT_TRAVEL, SHIFT_Z } from './shiftGate';
 import type { CarConfig } from '../garage/config';
 import { CarScreen, SCREEN } from '../ui/carScreen';
 import { DIAL_START, DIAL_SWEEP, FONT, ICONS, canvasTex, dialFace } from '../ui/cluster';
+import { fuse } from './fuse';
 import { box, cyl, merge, roundedBox, setUV, tubeBetween, v3 } from './geo';
 import type { Materials } from './materials';
 
@@ -58,6 +59,7 @@ export function facing(g: THREE.Object3D, p: THREE.Vector3, tilt: number, yaw = 
   if (yaw) g.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(v3(0, 1, 0), yaw));
 }
 
+const HAND = new THREE.Matrix4();
 const bump = (z: number, c: number, w: number, soft: number): number => {
   const d = clamp((Math.abs(z - c) - w) / soft, 0, 1);
   return 1 - d * d * (3 - 2 * d);
@@ -125,7 +127,10 @@ export function gearLetter(v: Vehicle): string {
 }
 
 interface Dial {
-  needle: THREE.Object3D;
+  /** Centre et rayon du cadran, dans le bloc des compteurs. */
+  x: number;
+  y: number;
+  r: number;
   value: number;
   /** Lecture (0..1 du cadran) d'après la voiture, et rapidité de l'aiguille (1/s). */
   read: (v: Vehicle) => number;
@@ -133,9 +138,10 @@ interface Dial {
 }
 
 interface Lamp {
-  mat: THREE.MeshBasicMaterial;
   color: THREE.Color;
   on: (v: Vehicle) => boolean;
+  /** Dernier état affiché. */
+  lit: boolean | null;
 }
 
 /**
@@ -161,8 +167,13 @@ export class Cockpit {
   /** Régime, vitesse et réserve affichés à fond de cadran. */
   private readonly top: { rpm: number; speed: number; kW: number };
   private readonly dials: Dial[] = [];
+  /** Toutes les aiguilles, en un seul dessin. */
+  private needles!: THREE.InstancedMesh;
   private readonly lamps: Lamp[] = [];
-  private readonly faces: THREE.MeshStandardMaterial[] = [];
+  /** Couleur de chaque voyant : quatre coins par pictogramme, tous dans le même maillage. */
+  private lampInk!: THREE.BufferAttribute;
+  /** Les cadrans partagent une seule image. */
+  private readonly face: THREE.MeshStandardMaterial;
   private readonly lcd: { c: CanvasRenderingContext2D; t: THREE.CanvasTexture; m: THREE.MeshBasicMaterial };
   readonly screen: { c: CanvasRenderingContext2D; t: THREE.CanvasTexture; m: THREE.MeshBasicMaterial };
   private readonly stalkL = new THREE.Group();
@@ -308,19 +319,30 @@ export class Cockpit {
     back.forEach(([x, y]) => arch.lineTo(x, y));
     put(setUV(new THREE.ExtrudeGeometry(arch, { depth: 0.115, bevelEnabled: true, bevelSize: 0.004, bevelThickness: 0.004, bevelSegments: 2, curveSegments: 14 }).translate(0, 0, -0.035), 5), soft, pod);
     put(new THREE.PlaneGeometry(0.405, 0.15).translate(0, 0.004, -0.004), dark, pod);
-    const dial = (x: number, y: number, r: number, map: THREE.CanvasTexture, read: (v: Vehicle) => number, rate: number): void => {
-      const mat = new THREE.MeshStandardMaterial({ map, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: 0.1, roughness: 0.6 });
-      this.faces.push(mat);
-      put(new THREE.CircleGeometry(r, 56).translate(x, y, 0), mat, pod);
+    // une seule image pour tous les cadrans : deux grands en haut, quatre petits en dessous
+    const sheet = document.createElement('canvas');
+    sheet.width = 1024;
+    sheet.height = 768;
+    const plan = sheet.getContext('2d')!;
+    const dialsMap = new THREE.CanvasTexture(sheet);
+    dialsMap.colorSpace = THREE.SRGBColorSpace;
+    dialsMap.anisotropy = 8;
+    this.face = new THREE.MeshStandardMaterial({ map: dialsMap, emissive: 0xffffff, emissiveMap: dialsMap, emissiveIntensity: 0.1, roughness: 0.6 });
+    const slots = { big: 0, small: 0 };
+    const discs: THREE.BufferGeometry[] = [];
+    const dial = (x: number, y: number, r: number, drawn: THREE.CanvasTexture, read: (v: Vehicle) => number, rate: number): void => {
+      const img = drawn.image as HTMLCanvasElement;
+      const S = img.width;
+      const [px, py] = S > 256 ? [slots.big++ * 512, 0] : [slots.small++ * 256, 512];
+      plan.drawImage(img, px, py);
+      drawn.dispose();
+      const g = new THREE.CircleGeometry(r, 56);
+      const uv = g.getAttribute('uv') as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, (px + uv.getX(i) * S) / 1024, 1 - (py + (1 - uv.getY(i)) * S) / 768);
+      discs.push(g.translate(x, y, 0));
       put(new THREE.TorusGeometry(r + 0.0012, 0.0022, 10, 64).translate(x, y, 0.0015), m.chrome, pod);
-      const n = new THREE.Group();
-      n.position.set(x, y, 0.004);
-      const s = new THREE.Shape([new THREE.Vector2(-r * 0.035, -r * 0.2), new THREE.Vector2(r * 0.035, -r * 0.2), new THREE.Vector2(r * 0.012, r * 0.86), new THREE.Vector2(-r * 0.012, r * 0.86)]);
-      const red = new THREE.MeshBasicMaterial({ color: 0xff4a1c, toneMapped: false });
-      put(new THREE.ShapeGeometry(s), red, n);
-      put(cyl(r * 0.13, 0.004, 'z', 24), piano, n);
-      pod.add(n);
-      this.dials.push({ needle: n, value: 0, read, rate });
+      put(cyl(r * 0.13, 0.004, 'z', 24).translate(x, y, 0.004), piano, pod); // moyeu : rond, il n'a pas besoin de tourner
+      this.dials.push({ x, y, r, value: 0, read, rate });
     };
     const fr = (x: number): string => `${Math.round(x)}`;
     if (thermal) dial(0, 0, 0.066, dialFace(512, { max: maxRpm, major: 1, minor: 0.25, red: v.spec.layout ? (lim - 250) / 1000 : 7.3, text: fr, title: 'tr/min × 1000' }), (q) => (q.engine.ignition ? q.rpm / this.top.rpm : 0), 22);
@@ -341,16 +363,33 @@ export class Cockpit {
     this.lcd = paper(320, 112);
     put(new THREE.PlaneGeometry(0.05, 0.0175).translate(0, -0.036, 0.0022), this.lcd.m, pod);
 
+    // aiguille de cadran unité : sa taille et son angle viennent de sa matrice
+    const hand = new THREE.Shape([new THREE.Vector2(-0.035, -0.2), new THREE.Vector2(0.035, -0.2), new THREE.Vector2(0.012, 0.86), new THREE.Vector2(-0.012, 0.86)]);
+    this.needles = new THREE.InstancedMesh(new THREE.ShapeGeometry(hand), new THREE.MeshBasicMaterial({ color: 0xff4a1c, toneMapped: false }), this.dials.length);
+    this.needles.frustumCulled = false;
+    pod.add(this.needles);
+    put(merge(discs), this.face, pod);
+
+    // voyants : pictogrammes rangés dans une seule image, dessinés d'un coup
+    const signs = document.createElement('canvas');
+    signs.width = 1024;
+    signs.height = 64;
+    const ink = signs.getContext('2d')!;
+    const plates: THREE.BufferGeometry[] = [];
     const lamp = (icon: string, x: number, y: number, color: number, on: (v: Vehicle) => boolean): void => {
-      const map = canvasTex(64, 64, (c) => {
-        c.strokeStyle = c.fillStyle = '#fff';
-        c.lineWidth = 4.5;
-        c.lineJoin = 'round';
-        ICONS[icon](c);
-      });
-      const mat = new THREE.MeshBasicMaterial({ map, transparent: true, toneMapped: false, depthWrite: false });
-      put(new THREE.PlaneGeometry(0.0125, 0.0125).translate(x, y, 0.003), mat, pod);
-      this.lamps.push({ mat, color: new THREE.Color(color), on });
+      const n = this.lamps.length;
+      ink.save();
+      ink.translate(n * 64, 0);
+      ink.strokeStyle = ink.fillStyle = '#fff';
+      ink.lineWidth = 4.5;
+      ink.lineJoin = 'round';
+      ICONS[icon](ink);
+      ink.restore();
+      const g = new THREE.PlaneGeometry(0.0125, 0.0125).translate(x, y, 0.003);
+      const uv = g.getAttribute('uv') as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) uv.setX(i, (n + 0.02 + 0.96 * uv.getX(i)) / 16);
+      plates.push(g);
+      this.lamps.push({ color: new THREE.Color(color), on, lit: null });
     };
     const R = 0xff2a1c;
     const O = 0xffa31a;
@@ -369,6 +408,13 @@ export class Cockpit {
     lamp('pneu', 0.14, 0.0, O, (q) => run(q) && q.tires.some((p) => p.pressureBar < 1.7));
     lamp('direction', 0.156, 0.0, O, (q) => run(q) && q.harness.supply('direction', q.electrical.voltage) < 9);
     lamp('porte', -0.19, 0.03, R, (q) => q.panels.some((p) => p.isOpen));
+    const signsMap = new THREE.CanvasTexture(signs);
+    signsMap.colorSpace = THREE.SRGBColorSpace;
+    signsMap.anisotropy = 8;
+    const row = merge(plates);
+    this.lampInk = new THREE.BufferAttribute(new Float32Array(row.getAttribute('position').count * 4), 4).setUsage(THREE.DynamicDrawUsage);
+    row.setAttribute('color', this.lampInk);
+    put(row, new THREE.MeshBasicMaterial({ map: signsMap, vertexColors: true, transparent: true, toneMapped: false, depthWrite: false }), pod);
 
     // ------------------------------------------------------------ écran central et boutons
     this.screen = paper(SCREEN.w * SCREEN.k, SCREEN.h * SCREEN.k);
@@ -523,6 +569,9 @@ export class Cockpit {
       if (!own.has(mat)) own.set(mat, mat.clone());
       q.material = own.get(mat)!;
     });
+    // une centaine de petites pièces fixes, fondues par matière ; ce qui bouge garde son repère
+    this.lever.updateMatrix();
+    fuse(this.group, [this.trim, this.controls, this.fine, this.dash, this.wheel, this.wheelSpin, this.lever, this.handbrake, this.stalkL, this.lightKnob.userData.k as THREE.Group, ...this.pedals]);
   }
 
   /** Jauge à flotteur : lit la hauteur de liquide là où elle est posée, donc elle bouge un peu en virage, comme une vraie. */
@@ -537,19 +586,29 @@ export class Cockpit {
     const feed = v.harness.get('bord');
     const power = e.ignition && !feed.blown && !feed.cut ? clamp((v.electrical.voltage - 6.5) / 3, 0, 1) : 0;
     const back = power * (v.electrical.headlights || night ? 0.75 : 0.32);
-    for (const f of this.faces) f.emissiveIntensity = 0.02 + back;
-    for (const d of this.dials) {
+    this.face.emissiveIntensity = 0.02 + back;
+    // vus du dehors, les compteurs sont cachés : seules leurs valeurs continuent
+    const seen = this.dash.visible;
+    this.dials.forEach((d, i) => {
       const to = power > 0 ? clamp(d.read(v), 0, 1.02) : 0;
       d.value += (to - d.value) * (1 - Math.exp(-dt * d.rate));
-      d.needle.rotation.z = DIAL_START - DIAL_SWEEP * d.value - Math.PI / 2;
-    }
+      if (!seen) return;
+      const a = DIAL_START - DIAL_SWEEP * d.value - Math.PI / 2;
+      const [c, n] = [Math.cos(a) * d.r, Math.sin(a) * d.r];
+      this.needles.setMatrixAt(i, HAND.set(c, -n, 0, d.x, n, c, 0, d.y, 0, 0, 1, 0.004, 0, 0, 0, 1));
+    });
+    if (seen) this.needles.instanceMatrix.needsUpdate = true;
     const check = e.ignition && this.selfTest < 1.4; // au contact, tous les voyants s'allument un instant (test des ampoules)
     this.selfTest = e.ignition ? this.selfTest + dt : 0;
-    for (const l of this.lamps) {
+    this.lamps.forEach((l, i) => {
       const on = power > 0 && (check || l.on(v));
-      l.mat.color.copy(l.color).multiplyScalar(on ? 1.5 : 0.05);
-      l.mat.opacity = on ? 1 : 0.35;
-    }
+      if (on === l.lit) return;
+      l.lit = on;
+      const k = on ? 1.5 : 0.05;
+      const n = this.lampInk.count / this.lamps.length;
+      for (let c = 0; c < n; c++) this.lampInk.setXYZW(i * n + c, l.color.r * k, l.color.g * k, l.color.b * k, on ? 1 : 0.35);
+      this.lampInk.needsUpdate = true;
+    });
     this.startMat.emissiveIntensity = e.running ? 1.3 : e.ignition ? 0.6 + 0.5 * Math.sin(this.t * 6) : 0.12;
     this.hazardMat.emissiveIntensity = v.harness.hazard && v.harness.relay ? 2.2 : 0;
 

@@ -3,6 +3,7 @@ import { AIR_READ, Air } from './air';
 import { Atmosphere, SKY_READ } from './atmosphere';
 import type { CityShadow } from './cityShadow';
 import { Clouds, DOME_UV } from './clouds';
+import { Gloss } from './gloss';
 import { EXPOSURE, TO_SCENE, sceneColor } from './hdr';
 import type { Pipeline } from './pipeline';
 import type { GameScene } from './scene';
@@ -10,6 +11,7 @@ import { HOURS, Weather, type Hour, type WeatherName } from './weather';
 
 /** Éclairement du soleil hors de l'atmosphère, dans l'unité des lumières de la scène. */
 const SOLAR = 4.4;
+const ORIGIN = new THREE.Vector3();
 /** Le ciel est rendu un peu plus lumineux que nature : l'œil, lui, s'ouvre quand il regarde l'ombre. */
 const SKY = 2.3;
 
@@ -65,8 +67,10 @@ export class Skies {
   private studio = false;
   private far = 1400;
   private readonly env = new THREE.Scene();
-  private readonly pmrem: THREE.PMREMGenerator;
-  private baked: THREE.WebGLRenderTarget | null = null;
+  /** Lumière du ciel, refaite une face à la fois quand le temps change. */
+  private readonly gloss: Gloss;
+  private face = 0;
+  private baked = false;
   private readonly u;
   /** Secondes avant la prochaine reprise de l'éclairage d'ambiance ; négatif : rien à refaire. */
   private due = 0;
@@ -97,7 +101,7 @@ export class Skies {
     this.dome.matrixAutoUpdate = false;
     gs.scene.add(this.dome);
     this.env.add(new THREE.Mesh(ball, make({ ENV: '' }, { ...this.air.uniforms, uStudio: { value: new THREE.Vector4(0, 0, 0, 0) } })));
-    this.pmrem = new THREE.PMREMGenerator(r);
+    this.gloss = new Gloss(r, 256, 200);
   }
 
   /** Pièce fermée (garage) : plus de soleil, de brume ni de nuages ; toute la lumière vient du plafond, à la force `level`. */
@@ -110,7 +114,7 @@ export class Skies {
     else {
       const [e, a] = HOURS[this.hour];
       this.sun.set(Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)).normalize();
-      if (this.baked) this.gs.scene.environment = this.baked.texture;
+      if (this.baked) this.gs.scene.environment = this.gloss.texture;
     }
     this.shadow.setSun(this.sun);
     this.dust = -1;
@@ -258,12 +262,13 @@ export class Skies {
     this.shadow.uniforms.uShadeAt.value.w = this.studio ? 0 : 1;
   }
 
-  private bakeEnv(): void {
+  /** Reprend la lumière d'ambiance : tout le tour d'un coup, ou la face suivante. */
+  private bakeEnv(all = true): void {
     if (this.indoor) return;
-    const old = this.baked;
-    this.baked = this.pmrem.fromScene(this.env, 0.015);
-    this.gs.scene.environment = this.baked.texture;
-    old?.dispose();
+    this.gloss.shoot(this.env, ORIGIN, all ? 0 : this.face, all ? 6 : 1);
+    this.face = all ? 0 : (this.face + 1) % 6;
+    this.baked = true;
+    this.gs.scene.environment = this.gloss.texture;
   }
 
   update(dt: number, cam: THREE.Camera): void {
@@ -283,8 +288,8 @@ export class Skies {
       if (moving) this.refresh(false);
       this.due -= dt;
       if (this.due <= 0) {
-        this.due = 0.8;
-        this.bakeEnv();
+        this.due = 0.05;
+        this.bakeEnv(false);
       }
     }
   }

@@ -80,6 +80,7 @@ export function leafTexture(): THREE.CanvasTexture {
 export function leafMaterial(u: { uTime: { value: number }; uDim: { value: number } }, map: THREE.Texture): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map, vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0 });
   m.customProgramCacheKey = () => 'feuilles';
+  m.userData.rank = 4; // après les murs et les sols : un feuillage troué ne cache rien d'avance
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u);
     sh.vertexShader = sh.vertexShader

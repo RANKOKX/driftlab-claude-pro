@@ -48,10 +48,15 @@ export function reliefMaps(r: THREE.WebGLRenderer, src: THREE.DataArrayTexture, 
   return t;
 }
 
-/** Repère de l'image sur la surface, déduit de l'écran : marche pour un mur, un toit ou une route en pente sans rien stocker dans la géométrie. */
+/**
+ * Repère de l'image sur la surface, déduit de l'écran : marche pour un mur, un toit ou une route en pente sans rien stocker dans la géométrie.
+ * `bumpedIn` reçoit les pentes déjà relevées : sous Windows, une pente relevée à l'intérieur d'un « si » oblige la carte graphique à calculer les deux
+ * cas pour tous les pixels.
+ */
 export const TBN = /* glsl */ `
-vec3 bumped(vec3 n, vec3 p, vec2 uv, vec2 s) {
-  vec3 dx = dFdx(p), dy = dFdy(p), a = cross(dy, n), b = cross(n, dx); vec2 ux = dFdx(uv), uy = dFdy(uv);
+vec3 bumpedIn(vec3 n, vec3 dx, vec3 dy, vec2 ux, vec2 uy, vec2 s) {
+  vec3 a = cross(dy, n), b = cross(n, dx);
   vec3 T = a * ux.x + b * uy.x, B = a * ux.y + b * uy.y; float k = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
   return normalize(n + (T * s.x + B * s.y) * k);
-}`;
+}
+vec3 bumped(vec3 n, vec3 p, vec2 uv, vec2 s) { return bumpedIn(n, dFdx(p), dFdy(p), dFdx(uv), dFdy(uv), s); }`;

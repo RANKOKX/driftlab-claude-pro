@@ -393,7 +393,7 @@ export class BodyPanels {
     const map = new THREE.CanvasTexture(cv);
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
-    this.crack = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.35, metalness: 0, depthWrite: false, side: THREE.DoubleSide });
+    this.crack = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.35, metalness: 0, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
     return this.crack;
   }
 

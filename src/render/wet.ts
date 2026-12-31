@@ -61,7 +61,7 @@ void wetLook(vec3 p, float ny, float hard, inout vec3 albedo, inout float rough)
   rough = mix(mix(rough, mix(0.82, 0.34, hard), gWet), 0.03, gPud);
 }
 /** Pente ajoutée par les gouttes dans l'eau (repère du monde). */
-vec2 wetSlope(vec3 p, float dist) { return gWet > 0.0 && dist < 38.0 ? ripples(p.xz) * (0.045 * gPud + 0.012 * gWet) * (1.0 - smoothstep(18.0, 38.0, dist)) : vec2(0.0); }
+vec2 wetSlope(vec3 p, float dist) { return ripples(p.xz) * (0.045 * gPud + 0.012 * gWet) * (1.0 - smoothstep(18.0, 38.0, dist)); }
 /** Reflet de la scène dans la route : net dans une flaque, étiré et flou sur l'enrobé humide. */
 vec3 wetMirror(vec3 spec, vec3 p, vec3 n, float NoV) {
   if (gWet <= 0.0 || gHard < 0.5) return spec;
@@ -95,10 +95,12 @@ export function wetPaint(m: THREE.Material): void {
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform vec4 uWet; varying vec3 vCarP; varying vec3 vCarN;\n${BEADS}\n${TBN}`).replace(
       '#include <lights_physical_fragment>',
       `{ float far = length(vViewPosition);
+        // pentes relevées hors du « si » : par temps sec, les gouttes ne coûtent alors plus rien
+        vec3 a = abs(vCarN); vec2 q = a.y > 0.55 ? vCarP.xz : a.z > a.x ? vCarP.xy : vCarP.zy, ux = dFdx(q), uy = dFdy(q); vec3 px = dFdx(-vViewPosition), py = dFdy(-vViewPosition);
         if (uWet.x > 0.02 && far < 13.0) {
-          vec3 a = abs(vCarN); vec2 q = a.y > 0.55 ? vCarP.xz : a.z > a.x ? vCarP.xy : vCarP.zy; float up = 0.35 + 0.65 * smoothstep(0.2, 0.8, vCarN.y), k = min(uWet.x * 1.4, 1.0) * up * (1.0 - smoothstep(6.0, 13.0, far));
+          float up = 0.35 + 0.65 * smoothstep(0.2, 0.8, vCarN.y), k = min(uWet.x * 1.4, 1.0) * up * (1.0 - smoothstep(6.0, 13.0, far));
           vec3 b = beads(q, 0.0125, 0.62 * k, 5.0), c = beads(q + 0.37, 0.027, 0.42 * k, 17.0); if (c.z > 0.0) b = c;
-          if (b.z > 0.0) { vec3 w = bumped(normal, -vViewPosition, q, b.xy * 0.85 * b.z); normal = w;
+          if (b.z > 0.0) { vec3 w = bumpedIn(normal, px, py, ux, uy, b.xy * 0.85 * b.z); normal = w;
             #ifdef USE_CLEARCOAT
               clearcoatNormal = w;
             #endif

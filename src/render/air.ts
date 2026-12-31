@@ -136,6 +136,7 @@ export class Air {
       }`,
       uniforms: { ...sky.uniforms, ...this.uniforms, uVol: this.read, uVolOn: this.volOn },
       before: (r, half) => this.march(r, half),
+      busy: () => this.marching,
     };
   }
 
@@ -150,8 +151,12 @@ export class Air {
     this.uniforms.uCam.value.setFromMatrixPosition(cam.matrixWorld);
   }
 
+  private get marching(): boolean {
+    return this.steps > 0 && this.pass.u.uPuffs.value !== null && this.uniforms.uStudio.value.w === 0;
+  }
+
   private march(r: THREE.WebGLRenderer, half: THREE.WebGLRenderTarget): void {
-    const on = this.steps > 0 && this.pass.u.uPuffs.value !== null && this.uniforms.uStudio.value.w === 0;
+    const on = this.marching;
     this.volOn.value = on ? 1 : 0;
     if (!on) return;
     const [w, h] = [Math.ceil(half.width / 2), Math.ceil(half.height / 2)];

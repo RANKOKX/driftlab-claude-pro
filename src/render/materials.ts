@@ -411,7 +411,7 @@ export function createMaterials(maxAniso: number): Materials {
     normalScale: new THREE.Vector2(0.18, 0.18),
     envMapIntensity: 1.1,
   });
-  const glass = new THREE.MeshPhysicalMaterial({ color: 0x1d2a33, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.38, envMapIntensity: 1.6, side: THREE.DoubleSide, depthWrite: false });
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0x1d2a33, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.38, envMapIntensity: 1.6, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false });
   const discMat = (): THREE.MeshStandardMaterial => {
     const m = std(brushed, { color: 0xbfc1c4, emissive: 0xff3a00, emissiveIntensity: 0 }, 3);
     m.side = THREE.DoubleSide;
@@ -439,7 +439,7 @@ export function createMaterials(maxAniso: number): Materials {
     steel: std(brushed, { color: 0x9a9ea4 }, 2),
     castIron: std(cast, { color: 0xffffff }, 2),
     alloy: std(cast, { color: 0xb9bcc2, metalness: 1 }, 3),
-    alloyGhost: std(cast, { color: 0xaab0b8, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide }, 3),
+    alloyGhost: std(cast, { color: 0xaab0b8, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }, 3),
     rubber: std(rubberT, { color: 0x151515 }, 6),
     arm: std(cast, { color: 0x2d2f33 }, 2),
     spring: new THREE.MeshStandardMaterial({ color: 0xd4a017, roughness: 0.4, metalness: 0.6 }),

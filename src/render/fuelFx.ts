@@ -396,12 +396,11 @@ export class FuelFx {
       this.m.compose(this.p, this.q, this.s);
       this.streaks.setMatrixAt(nStreak++, this.m);
     }
-    this.streaks.count = nStreak;
-    this.streaks.instanceMatrix.needsUpdate = true;
-    this.puddles.count = nPud;
-    this.burning.count = nBurn;
-    this.puddles.instanceMatrix.needsUpdate = true;
-    this.burning.instanceMatrix.needsUpdate = true;
+    for (const [im, n] of [[this.streaks, nStreak], [this.puddles, nPud], [this.burning, nBurn]] as const) {
+      im.count = n;
+      im.visible = n > 0; // route sèche : ni envoi à la carte graphique, ni dessin
+      if (n) im.instanceMatrix.needsUpdate = true;
+    }
 
     // --- flammes et fumée des nappes en feu
     for (const p of f.puddles) {

@@ -95,7 +95,7 @@ export function createTechMaterials(m: Materials) {
     charge: glow(0x2fae6b),
     current: glow(0xffe14d),
     // fluides
-    fuel: new THREE.MeshPhysicalMaterial({ color: 0xd96c00, transparent: true, opacity: 0.88, roughness: 0.3, metalness: 0, clearcoat: 0.35, envMapIntensity: 0.35, emissive: 0x3a1600, emissiveIntensity: 0.6, side: THREE.DoubleSide }),
+    fuel: new THREE.MeshPhysicalMaterial({ color: 0xd96c00, transparent: true, opacity: 0.88, roughness: 0.3, metalness: 0, clearcoat: 0.35, envMapIntensity: 0.35, emissive: 0x3a1600, emissiveIntensity: 0.6, side: THREE.DoubleSide, forceSinglePass: true }),
     fuelLine: new THREE.MeshPhysicalMaterial({ color: 0xffa62b, transparent: true, opacity: 0.5, roughness: 0.15, emissive: 0x5a2f00, emissiveIntensity: 0.5 }),
     fuelBead: glow(0xffc04a),
     airBead: glow(0x6db8ff),

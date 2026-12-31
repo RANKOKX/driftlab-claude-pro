@@ -4,6 +4,7 @@ import type { Store } from '../save/store';
 import { CloudBox } from './cloudBox';
 import { EDITIONS, askedEdition, keepEdition, lastEdition, type Edition } from './edition';
 import { icon } from './icons';
+import { padName } from '../input/wheel';
 
 type Step = 'accueil' | 'pc' | 'mobile';
 
@@ -30,11 +31,13 @@ export class Launch {
   private readonly account = el('div', 'l-account');
   private readonly cloud: CloudBox;
   private step: Step = 'accueil';
+  private readonly wheelLink = button('l-link', () => this.wheel(), 'J’ai un volant : le régler maintenant');
+  private spy = 0;
   private details = false;
   private done: (e: Edition) => void = () => undefined;
 
-  /** @param wheel ouvre le réglage du volant par-dessus le menu. */
-  constructor(private readonly drive: Cloud, private readonly store: Store, private readonly wheel: () => void) {
+  /** @param wheel ouvre le réglage du volant par-dessus le menu. @param seen nom d'un volant branché et pas encore réglé. */
+  constructor(private readonly drive: Cloud, private readonly store: Store, private readonly wheel: () => void, private readonly seen: () => string = () => '') {
     this.root.id = 'launch';
     this.cloud = new CloudBox(drive);
     const title = el('header', 'l-title', el('h1', '', 'DriftLab'), el('p', '', 'Simulateur automobile'));
@@ -54,8 +57,14 @@ export class Launch {
     document.body.append(this.root);
     this.render();
     this.renderAccount();
+    // un volant n'apparaît qu'après un appui sur un de ses boutons : on guette
+    this.spy = window.setInterval(() => {
+      const name = this.seen();
+      if (name) this.wheelLink.textContent = `Volant détecté (${padName(name)}) : le régler maintenant`;
+    }, 700);
     return new Promise((ok) => {
       this.done = (e) => {
+        window.clearInterval(this.spy);
         keepEdition(e);
         window.removeEventListener('keydown', this.key);
         this.root.classList.add('gone');
@@ -108,7 +117,7 @@ export class Launch {
         el('h2', '', 'Quelle version ?'),
         this.card('volant', 'GENERAL', 'Conduire, explorer la ville, créer ses voitures. La mécanique se regarde d’une seule touche.', () => this.pick('general'), 'Pour jouer'),
         this.card('labo', 'EXPERIMENTAL FOR DEVELOPER', 'Tout est ouvert : télémétrie (G), curseur de transparence, fuites, pannes, crash-tests, contrôle technique.', () => this.pick('labo'), 'Pour tester'),
-        button('l-link', () => this.wheel(), 'J’ai un volant : le régler maintenant'),
+        this.wheelLink,
       );
     } else {
       s.replaceChildren(

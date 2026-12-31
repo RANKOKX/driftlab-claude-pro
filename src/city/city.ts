@@ -20,6 +20,8 @@ import { bend, placed, unbend } from './warp';
 /** La ville : un seul plan, dessiné et posé dans le moteur physique. */
 export class City {
   readonly group = new THREE.Group();
+  /** Rues, bâtiments, terrains : rien n'y bouge. Ces centaines de pièces ne sont ni repositionnées à chaque image, ni parcourues par les vues qui n'en dessinent aucune. */
+  readonly still = new THREE.Group();
   readonly plan: CityPlan = planCity();
   readonly uniforms: CityUniforms = { uNight: { value: 0 }, uDim: { value: 0 }, uTime: { value: 0 }, uRooms: { value: 1 } };
   readonly life: Life;
@@ -54,6 +56,13 @@ export class City {
     buildCityPhysics(physics, this.plan);
     const { material: facade, skin: walls } = facadeMaterial(this.uniforms, aniso, renderer);
     const { material: ground, skin: soils } = groundMaterial(this.uniforms, aniso, textureSize, renderer);
+    this.still.matrixAutoUpdate = false;
+    this.still.updateMatrixWorld = () => undefined;
+    this.group.add(this.still);
+    // ordre de dessin : ce qui cache le plus d'abord (voir `front` dans pipeline.ts)
+    facade.userData.rank = 2;
+    ground.userData.rank = 3;
+    this.seat.userData.rank = 5;
     this.skins = [walls, soils];
     const solid = buildBuildings(this.plan);
     const streets = buildStreets(this.plan, solid);
@@ -63,14 +72,14 @@ export class City {
     // chaque quartier existe en deux finesses : ce qui est loin est dessiné plus simplement, et par grands blocs
     this.quarters = [new Quarters(streets, ground, 0.55, 15), new Quarters(solid, facade, 1.5, 0)];
     for (const q of this.quarters) {
-      this.group.add(...q.meshes);
+      this.still.add(...q.meshes);
       casters.push(...q.full);
     }
     this.signs = signMaterial(aniso);
     const add = (s: Soup, mat: THREE.Material): void => {
       const m = new THREE.Mesh(s.build(), mat);
       m.matrixAutoUpdate = m.matrixWorldAutoUpdate = false;
-      this.group.add(m);
+      this.still.add(m);
       casters.push(m.geometry);
     };
     add(board, this.signs);
@@ -88,7 +97,7 @@ export class City {
           g.setIndex(d.idx);
           const m = new THREE.Mesh(g, this.seat);
           m.matrixAutoUpdate = m.matrixWorldAutoUpdate = false;
-          this.group.add(m);
+          this.still.add(m);
           g.computeBoundingSphere();
           this.seats.push({ m, x: g.boundingSphere!.center.x, z: g.boundingSphere!.center.z, r: g.boundingSphere!.radius });
         }

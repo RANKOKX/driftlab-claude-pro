@@ -13,11 +13,22 @@ export interface CityUniforms {
 }
 
 const NOISE = /* glsl */ `
+  uniform sampler2D uNoise;
   float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
   vec2 h22(vec2 p){ float n = h21(p); return vec2(n, h21(p + n + 17.3)); }
-  float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-    return mix(mix(h21(i), h21(i+vec2(1,0)), f.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), f.x), f.y); }
+  /** Bruit doux : le hasard est lu tout prêt dans une petite image, au lieu d'être recalculé quatre fois pour chaque pixel. */
+  float vn(vec2 p){ vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); return textureLod(uNoise, (i + f + 0.5) * 0.00390625, 0.0).r; }
 `;
+/** Hasard de 256 × 256 cases, commun à toutes les matières. */
+const uNoise = { value: ((): THREE.Texture => {
+  const d = new Uint8Array(256 * 256);
+  for (let i = 0, k = 20011; i < d.length; i++) d[i] = (k = (k * 48271) % 2147483647) >>> 9;
+  const t = new THREE.DataTexture(d, 256, 256, THREE.RedFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+})() };
 
 /**
  * Plein soleil : en ville, le ciel est en partie caché et le soleil compte bien plus que lui. `sky` : part de lumière du ciel gardée.
@@ -35,8 +46,8 @@ const WALLS: Layer[] = [L(9, 0.32, 0.5), L(9, 0.35, 0.5), L(10, 0.8, 0.95), L(12
 const SOILS: Layer[] = [L(2.1, 0.8, 0.96), L(2.6, 0.82, 0.95), L(7, 0.86, 1), L(4, 0.93, 1), L(6, 0.92, 1), L(9, 0.74, 0.96), L(3.4, 0.8, 0.94), L(7, 0.66, 0.92)];
 
 /**
- * Qualité des textures. 0 simples : petites images, sans relief. 1 moyennes : images réduites, relief simple. 2 fines : tout. 3 très fines : relief
- * gardé plus loin, grain du revêtement sous les roues.
+ * Qualité des textures. 0 simples : images réduites, sans relief. 1 moyennes : images entières, donc nettes, et relief simple ; une seule lecture par
+ * pixel. 2 fines : deux lectures croisées, embrasures des fenêtres. 3 très fines : relief gardé plus loin, grain du revêtement sous les roues.
  */
 export type Fineness = 0 | 1 | 2 | 3;
 
@@ -44,41 +55,44 @@ export type Fineness = 0 | 1 | 2 | 3;
 export class Skin {
   readonly tex: { value: THREE.Texture };
   readonly nor: { value: THREE.Texture };
-  private relief: THREE.WebGLArrayRenderTarget;
+  private relief: THREE.WebGLArrayRenderTarget | null = null;
   private small: THREE.DataArrayTexture | null = null;
-  private level: Fineness = 2;
+  private level: Fineness | -1 = -1;
   private size: number;
   material: THREE.MeshStandardMaterial | null = null;
 
-  /** @param cut de combien de fois la définition est divisée par deux, pour chaque qualité. */
+  /** @param cut de combien de fois la définition est divisée par deux, pour chaque qualité. Rien n'est prêt avant le premier `set`. */
   constructor(private readonly r: THREE.WebGLRenderer, private readonly full: THREE.DataArrayTexture, private readonly layers: Layer[], private readonly tone: boolean, private readonly aniso: number, private readonly cut: readonly [number, number, number, number]) {
     this.size = full.image.width;
-    this.relief = reliefMaps(r, full, layers, tone, aniso);
     this.tex = { value: full };
-    this.nor = { value: this.relief.texture };
+    this.nor = { value: full };
   }
 
   set(q: Fineness): void {
     if (q === this.level) return;
     this.level = q;
-    const a = Math.min(this.aniso, [1, 2, 8, 16][q]);
+    // rue vue de biais : ces lectures supplémentaires sont ce qui la garde nette au loin
+    const [a, b] = [Math.min(this.aniso, [4, 8, 16, 16][q]), Math.min(this.aniso, [1, 4, 8, 16][q])];
     const size = this.full.image.width >> this.cut[q];
-    if (size !== this.size) {
+    const resized = size !== this.size;
+    if (resized) {
       this.size = size;
       this.small?.dispose();
-      this.relief.dispose();
       this.small = size < this.full.image.width ? shrink(this.full, size) : null;
       if (this.small) this.full.dispose(); // la carte graphique rend la place ; l'original reste en mémoire vive
-      const src = this.small ?? this.full;
-      if (!this.small) this.full.needsUpdate = true;
-      this.relief = reliefMaps(this.r, src, this.layers, this.tone, a);
-      this.tex.value = src;
-      this.nor.value = this.relief.texture;
+      else this.full.needsUpdate = true;
     }
-    for (const t of [this.tex.value, this.nor.value]) {
-      if (t.anisotropy === a) continue;
-      t.anisotropy = a;
-      if (t !== this.nor.value) t.needsUpdate = true;
+    const src = this.small ?? this.full;
+    if (src.anisotropy !== a) {
+      src.anisotropy = a;
+      src.needsUpdate = true;
+    }
+    this.tex.value = src;
+    // sans relief, sa carte n'est même pas fabriquée
+    if (resized || q === 0 || this.relief?.texture.anisotropy !== b) {
+      this.relief?.dispose();
+      this.relief = q ? reliefMaps(this.r, src, this.layers, this.tone, b) : null;
+      this.nor.value = this.relief?.texture ?? src;
     }
     const m = this.material;
     if (!m) return;
@@ -107,13 +121,13 @@ function shrink(t: THREE.DataArrayTexture, size: number): THREE.DataArrayTexture
 }
 
 export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRenderer): { material: THREE.MeshStandardMaterial; skin: Skin } {
-  const skin = new Skin(r, facadeTextures(aniso), WALLS, true, aniso, [1, 1, 0, 0]);
+  const skin = new Skin(r, facadeTextures(aniso), WALLS, true, aniso, [1, 0, 0, 0]);
   const { tex, nor } = skin;
   const m = (skin.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 }));
   m.defines = { ...m.defines, SKIN: 2 };
   m.customProgramCacheKey = () => 'facade';
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, u, { uFacade: tex, uFacadeN: nor });
+    Object.assign(sh.uniforms, u, { uFacade: tex, uFacadeN: nor, uNoise });
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aFac; attribute vec2 aCell; attribute float aLow; flat varying vec4 vFac; varying vec2 vCell; varying vec3 vWp; varying vec3 vWn; varying float vUp;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFac = aFac; vCell = aCell; vWp = (modelMatrix * vec4(position, 1.0)).xyz; vWn = normal; vUp = position.y - aLow;');
@@ -178,7 +192,9 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
         `vec3 N0 = normalize(vWn);
         float up = step(0.35, abs(N0.y));
         // la vitre est vingt centimètres derrière le mur : le regard entre de biais dans l'embrasure et peut buter sur son côté
-        gCell = vCell; gSill = 0.0; vec4 fac = texture(uFacade, vec3(vCell * 0.5, vFac.x)); vec2 fx = dFdx(vCell) * 0.5, fy = dFdy(vCell) * 0.5; float fpx = max(length(fx), length(fy)) * 512.0;
+        gCell = vCell; gSill = 0.0; vec4 fac = texture(uFacade, vec3(vCell * 0.5, vFac.x));
+        // pentes à l'écran, relevées ici une fois pour toutes : aucun « si » plus bas n'en a besoin, il reste donc un vrai « si »
+        vec2 fx = dFdx(vCell) * 0.5, fy = dFdy(vCell) * 0.5; vec2 fw = 2.0 * (abs(fx) + abs(fy)); float fpx = max(length(fx), length(fy)) * 512.0;
         #if SKIN > 1
         if (fac.a < 0.5 && up < 0.5 && fpx < 5.0) {
           vec3 Vw = normalize(vWp - cameraPosition), Tw = vec3(N0.z, 0.0, -N0.x); float vn_ = max(-dot(Vw, N0), 0.12);
@@ -187,8 +203,10 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
           if (gSill == 0.0) { gCell = vCell + st; fac = textureGrad(uFacade, vec3(gCell * 0.5, vFac.x), fx, fy); }
         }
         #endif
-        #if SKIN > 0
+        #if SKIN > 1
         gNor = textureGrad(uFacadeN, vec3(gCell * 0.5, vFac.x), fx, fy);
+        #elif SKIN > 0
+        gNor = texture(uFacadeN, vec3(vCell * 0.5, vFac.x));
         #else
         gNor = vec4(0.5, 0.5, 0.86, 1.0);
         #endif
@@ -200,8 +218,7 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
         if (gSill > 0.0) mur *= 0.42 + 0.3 * gSill; // côté de l'embrasure, moins éclairé
         if (gWall < 0.97 && up < 0.5) {
           vec2 cell = floor(gCell);
-          float px = max(fwidth(vCell.x), fwidth(vCell.y));
-          gRoom = roomColor(cell, gCell - cell, N0, vFac.x, smoothstep(0.25, 0.8, px)) * (1.0 - 0.75 * uDim);
+          gRoom = roomColor(cell, gCell - cell, N0, vFac.x, smoothstep(SKIN > 1 ? 0.25 : 0.1, SKIN > 1 ? 0.8 : 0.3, max(fw.x, fw.y))) * (1.0 - 0.75 * uDim);
           bool mirror = vFac.x < 1.5 || abs(vFac.x - 15.0) < 0.5;
           gGloss = mirror ? 0.62 : 0.12;
           if (mirror) gRoom *= 0.62;
@@ -213,14 +230,15 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.05, gNor.b, gWall);')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         #if SKIN > 0
-        { float near = 1.0 - smoothstep(60.0, SKIN > 2 ? 320.0 : 190.0, length(vViewPosition)); vec2 b = (gNor.xy * 2.0 - 1.0) * near * step(0.5, gWall) * (1.0 - 0.8 * step(0.01, gSill)); if (near > 0.0) normal = bumped(normal, -vViewPosition, vCell, b); }
+        { float near = (1.0 - smoothstep(SKIN > 1 ? 60.0 : 40.0, SKIN > 2 ? 320.0 : SKIN > 1 ? 190.0 : 110.0, length(vViewPosition))) * step(0.5, gWall); vec3 px = dFdx(-vViewPosition), py = dFdy(-vViewPosition);
+          if (near > 0.0) normal = bumpedIn(normal, px, py, fx, fy, (gNor.xy * 2.0 - 1.0) * near * (1.0 - 0.8 * step(0.01, gSill))); }
         #endif`)
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gGloss * (1.0 - gWall);')
       .replace(
         '#include <emissivemap_fragment>',
         `totalEmissiveRadiance += gRoom * (1.0 - gWall);
         // lueur des lampadaires sur le bas des façades
-        totalEmissiveRadiance += uNight * (1.0 - uDim) * mur * vColor.rgb * vec3(1.0, 0.62, 0.3) * 0.16 * exp(-max(vUp, 0.0) / 5.5) * (1.0 - up) * gWall;`,
+        if (uNight > 0.0) totalEmissiveRadiance += uNight * (1.0 - uDim) * mur * vColor.rgb * vec3(1.0, 0.62, 0.3) * 0.16 * exp(-max(vUp, 0.0) / 5.5) * (1.0 - up) * gWall;`,
       );
     // au fond des rues, on voit moins de ciel qu'en haut des tours
     daylight(sh, 'mix(0.56, 0.8, smoothstep(0.0, 45.0, vUp))');
@@ -233,13 +251,13 @@ export function facadeMaterial(u: CityUniforms, aniso: number, r: THREE.WebGLRen
  * sous les roues comme à cent mètres.
  */
 export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: THREE.WebGLRenderer): { material: THREE.MeshStandardMaterial; skin: Skin } {
-  const skin = new Skin(r, groundTextures(aniso, size), SOILS, false, aniso, [2, 1, 0, 0]);
+  const skin = new Skin(r, groundTextures(aniso, size), SOILS, false, aniso, [1, 0, 0, 0]);
   const { tex, nor } = skin;
   const m = (skin.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
   m.defines = { ...m.defines, SKIN: 2 };
   m.customProgramCacheKey = () => 'sol';
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, u, WET, { uSol: tex, uSolN: nor });
+    Object.assign(sh.uniforms, u, WET, { uSol: tex, uSolN: nor, uNoise });
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aRoad; attribute vec2 aSol; varying vec4 vRoad; flat varying vec2 vSol; varying vec3 vWp; varying float vNy;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoad = aRoad; vSol = aSol; vNy = normal.y; vWp = (modelMatrix * vec4(position, 1.0)).xyz;');
@@ -251,82 +269,78 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
         varying vec4 vRoad; flat varying vec2 vSol; varying vec3 vWp; varying float vNy;
         ${NOISE}
         ${WET_READ}
-        float gRough; float gHeight; float gPaint; vec4 gNor; vec2 gUv; float gBump;
+        float gRough; float gHeight; float gPaint; vec4 gNor; vec2 gUv, gUx, gUy; float gBump;
         ${TBN}
-        /** Bande de largeur w centrée en c, lissée à un pixel près. */
-        float ln(float x, float c, float w){ float a = max(fwidth(x), 1e-4); return clamp(0.5 - (abs(x - c) - w * 0.5) / a, 0.0, 1.0) * min(1.0, w / a); }
-        /** Même bande répétée à chaque période ; de loin elle se fond en sa teinte moyenne. La pente se lit sur x, qui ne saute pas d'une période à l'autre. */
-        float rep(float x, float period, float c, float w){ float a = max(fwidth(x), 1e-4), d = abs(mod(x - c + period * 0.5, period) - period * 0.5); return mix(clamp(0.5 - (d - w * 0.5) / a, 0.0, 1.0) * min(1.0, w / a), w / period, smoothstep(0.4 * period, period, a)); }
-        float dash(float s, float period, float on){ return rep(s, period, 0.0, on); }
-        float box(vec2 p, vec2 c, vec2 h){ return ln(p.x, c.x, 2.0 * h.x) * ln(p.y, c.y, 2.0 * h.y); }
-        float arrow(vec2 p){ // flèche « tout droit », longue de 4 m
-          float s = box(p, vec2(0.0, 1.3), vec2(0.08, 1.3));
+        /** Bande de largeur w centrée en c, lissée à un pixel près. a : taille d'un pixel dans cette direction (m). */
+        float ln(float x, float c, float w, float a){ return clamp(0.5 - (abs(x - c) - w * 0.5) / a, 0.0, 1.0) * min(1.0, w / a); }
+        /** Même bande répétée à chaque période ; de loin elle se fond en sa teinte moyenne. */
+        float rep(float x, float period, float c, float w, float a){ float d = abs(mod(x - c + period * 0.5, period) - period * 0.5); return mix(clamp(0.5 - (d - w * 0.5) / a, 0.0, 1.0) * min(1.0, w / a), w / period, smoothstep(0.4 * period, period, a)); }
+        float arrow(vec2 p, vec2 d){ // flèche « tout droit », longue de 4 m
+          float s = ln(p.x, 0.0, 0.16, d.x) * ln(p.y, 1.3, 2.6, d.y);
           float w = clamp((4.0 - p.y) * 0.33, 0.0, 0.5) * step(2.6, p.y);
-          return max(s, ln(p.x, 0.0, 2.0 * w) * step(2.6, p.y) * step(p.y, 4.0)); }
-        /** Marquage : x = blanc, y = jaune. p.x en travers (m, + à droite), p.y le long. */
-        vec2 paint(vec4 r){
-          float x = r.x, s = r.y, L = r.z, k = r.w;
+          return max(s, ln(p.x, 0.0, 2.0 * w, d.x) * step(2.6, p.y) * step(p.y, 4.0)); }
+        /** Marquage : x = blanc, y = jaune. r.x en travers (m, + à droite), r.y le long ; d : taille d'un pixel dans ces deux directions. */
+        vec2 paint(vec4 r, vec2 d){
+          float x = r.x, s = r.y, L = r.z, k = r.w, X = d.x, S = d.y;
+          vec2 o = vec2(0.0);
+          if (k < 0.5) return o;
           float a = abs(x);
           float e = min(s, L - s);               // distance au carrefour
           float side = s < L * 0.5 ? -1.0 : 1.0; // sens d'arrivée : on roule à droite
           float open = step(6.4, e);
-          vec2 o = vec2(0.0);
-          if (k < 0.5) return o;
           if (k < 2.5) {
-            bool av = k > 1.5;
             float w = vSol.y;
             // passage piéton en bandes, ligne d'arrêt du côté qui arrive
-            o.x += step(1.0, e) * step(e, 4.4) * rep(x + 0.45, 0.9, 0.45, 0.45) * step(a, w * 0.5 - 0.5) * ln(e, 2.7, 3.0);
-            o.x += ln(e, 5.6, 0.45) * step(0.0, x * side) * step(a, w * 0.5 - 0.3);
-            o.y += open * (ln(a, 0.16, 0.11));
-            if (av) {
-              o.x += open * ln(a, 3.9, 0.12) * dash(s, 12.0, 3.0);
-              o.x += open * ln(a, 7.5, 0.1);
-              vec2 q = vec2(a - 2.0, e - 9.0);
-              o.x += step(0.0, x * side) * max(arrow(q), arrow(vec2(a - 5.7, e - 9.0)));
+            o.x += step(1.0, e) * step(e, 4.4) * rep(x + 0.45, 0.9, 0.45, 0.45, X) * step(a, w * 0.5 - 0.5) * ln(e, 2.7, 3.0, S);
+            o.x += ln(e, 5.6, 0.45, S) * step(0.0, x * side) * step(a, w * 0.5 - 0.3);
+            o.y += open * (ln(a, 0.16, 0.11, X));
+            if (k > 1.5) {
+              o.x += open * ln(a, 3.9, 0.12, X) * rep(s, 12.0, 0.0, 3.0, S);
+              o.x += open * ln(a, 7.5, 0.1, X);
+              o.x += step(0.0, x * side) * max(arrow(vec2(a - 2.0, e - 9.0), d), arrow(vec2(a - 5.7, e - 9.0), d));
             }
             // places de stationnement
             float edge = w * 0.5 - 2.45;
-            o.x += step(9.0, e) * step(edge, a) * rep(s, 6.4, 3.2, 0.1) * step(a, w * 0.5 - 0.15) * 0.8;
+            o.x += step(9.0, e) * step(edge, a) * rep(s, 6.4, 3.2, 0.1, S) * step(a, w * 0.5 - 0.15) * 0.8;
           } else if (k < 3.5) {
             // chaussée du boulevard, à sens unique, 12 m
-            o.x += step(1.0, e) * rep(x + 0.45, 0.9, 0.45, 0.45) * ln(e, 2.7, 3.0) * step(a, 5.8);
-            o.x += step(L * 0.5, s) * ln(e, 5.6, 0.45) * step(a, 5.8);
-            o.y += open * ln(x, -5.75, 0.11);
-            o.x += open * (ln(x, -2.2, 0.12) + ln(x, 1.3, 0.12)) * dash(s, 12.0, 3.0);
-            o.x += open * ln(x, 3.5, 0.1);
-            o.x += step(9.0, e) * step(3.5, x) * rep(s, 6.4, 3.2, 0.1) * 0.8;
-            o.x += step(L * 0.5, s) * (arrow(vec2(x + 4.0, e - 9.0)) + arrow(vec2(x + 0.45, e - 9.0)));
+            o.x += step(1.0, e) * rep(x + 0.45, 0.9, 0.45, 0.45, X) * ln(e, 2.7, 3.0, S) * step(a, 5.8);
+            o.x += step(L * 0.5, s) * ln(e, 5.6, 0.45, S) * step(a, 5.8);
+            o.y += open * ln(x, -5.75, 0.11, X);
+            o.x += open * (ln(x, -2.2, 0.12, X) + ln(x, 1.3, 0.12, X)) * rep(s, 12.0, 0.0, 3.0, S);
+            o.x += open * ln(x, 3.5, 0.1, X);
+            o.x += step(9.0, e) * step(3.5, x) * rep(s, 6.4, 3.2, 0.1, S) * 0.8;
+            o.x += step(L * 0.5, s) * (arrow(vec2(x + 4.0, e - 9.0), d) + arrow(vec2(x + 0.45, e - 9.0), d));
           } else if (k < 4.5) {
             // autoroute : deux chaussées de trois voies
             float q = a - 0.55;
-            o.y += ln(q, 0.45, 0.14);
-            o.x += ln(q, 11.3, 0.14);
-            o.x += (ln(q, 4.05, 0.13) + ln(q, 7.65, 0.13)) * dash(s, 12.0, 4.0);
-          } else if (k < 5.5) o.x += ln(a, 3.25, 0.13);
-          else if (k < 6.5) { o.y += ln(a, 0.14, 0.1); o.x += ln(a, 4.75, 0.12); }
+            o.y += ln(q, 0.45, 0.14, X);
+            o.x += ln(q, 11.3, 0.14, X);
+            o.x += (ln(q, 4.05, 0.13, X) + ln(q, 7.65, 0.13, X)) * rep(s, 12.0, 0.0, 4.0, S);
+          } else if (k < 5.5) o.x += ln(a, 3.25, 0.13, X);
+          else if (k < 6.5) { o.y += ln(a, 0.14, 0.1, X); o.x += ln(a, 4.75, 0.12, X); }
           else if (k < 7.5) {
             // parking : épis perpendiculaires de part et d'autre d'une allée
-            o.x += rep(x, 2.75, 1.375, 0.1) * step(3.2, abs(s)) * step(abs(s), 8.2);
-          } else if (k < 8.5) o.x += 0.55 * max(rep(x + 5.0, 10.0, 5.0, 0.07), rep(s + 5.0, 10.0, 5.0, 0.07));
+            o.x += rep(x, 2.75, 1.375, 0.1, X) * step(3.2, abs(s)) * step(abs(s), 8.2);
+          } else if (k < 8.5) o.x += 0.55 * max(rep(x + 5.0, 10.0, 5.0, 0.07, X), rep(s + 5.0, 10.0, 5.0, 0.07, S));
           else if (k < 9.5) {
             // route de campagne : rives blanches ; axe jaune, double et continu dans les virages (L = 1)
             float w = vSol.y * 0.5;
-            o.x += ln(a, w - 0.32, 0.12);
-            if (w > 4.0) o.y += L > 0.5 ? ln(a, 0.13, 0.1) : ln(x, 0.0, 0.12) * dash(s, 12.0, 4.0);
+            o.x += ln(a, w - 0.32, 0.12, X);
+            if (w > 4.0) o.y += L > 0.5 ? ln(a, 0.13, 0.1, X) : ln(x, 0.0, 0.12, X) * rep(s, 12.0, 0.0, 4.0, S);
           } else if (k < 10.5) {
             // voie rapide : deux fois deux voies
-            o.y += ln(a, 0.3, 0.12);
-            o.x += ln(a, 4.15, 0.13) * dash(s, 12.0, 3.5) + ln(a, 7.85, 0.15);
-          } else if (k < 11.5) o.x += ln(a, vSol.y * 0.5 - 0.14, 0.18);
+            o.y += ln(a, 0.3, 0.12, X);
+            o.x += ln(a, 4.15, 0.13, X) * rep(s, 12.0, 0.0, 3.5, S) + ln(a, 7.85, 0.15, X);
+          } else if (k < 11.5) o.x += ln(a, vSol.y * 0.5 - 0.14, 0.18, X);
           else if (k < 12.5) {
             // piste d'envol : axe, bords, peignes des seuils, plots de toucher
-            o.x += ln(x, 0.0, 0.9) * dash(s, 50.0, 30.0) * step(70.0, e) + ln(a, 17.6, 0.5);
-            o.x += rep(a, 3.4, 1.7, 1.8) * step(a, 15.5) * step(0.6, a) * ln(e, 24.0, 30.0) + ln(a, 6.5, 3.2) * ln(e, 190.0, 40.0);
+            o.x += ln(x, 0.0, 0.9, X) * rep(s, 50.0, 0.0, 30.0, S) * step(70.0, e) + ln(a, 17.6, 0.5, X);
+            o.x += rep(a, 3.4, 1.7, 1.8, X) * step(a, 15.5) * step(0.6, a) * ln(e, 24.0, 30.0, S) + ln(a, 6.5, 3.2, X) * ln(e, 190.0, 40.0, S);
           } else if (k < 13.5) {
             // rue de banlieue
-            o.y += open * ln(x, 0.0, 0.1) * dash(s, 9.0, 3.0);
-            o.x += ln(e, 1.6, 0.35) * step(0.0, x * side) * step(a, vSol.y * 0.5 - 0.4);
+            o.y += open * ln(x, 0.0, 0.1, X) * rep(s, 9.0, 0.0, 3.0, S);
+            o.x += ln(e, 1.6, 0.35, S) * step(0.0, x * side) * step(a, vSol.y * 0.5 - 0.4);
           }
           return min(o, vec2(1.0));
         }`,
@@ -337,6 +351,8 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
         float tile = ly < 0.5 ? 0.21 : ly < 1.5 ? 0.1667 : ly < 4.5 ? 0.16 : ly < 5.5 ? 0.42 : ly < 6.5 ? 0.125 : 0.42;
         vec2 uvw = (vRoad.w > 3.5 && vRoad.w < 6.5 ? vRoad.xy : ly > 6.5 ? vWp.zx : vWp.xz) * tile; // planches en travers de la jetée
         vec4 t1 = texture(uSol, vec3(uvw, ly)); gUv = uvw;
+        // pentes à l'écran, relevées une fois : les « si » qui suivent n'en relèvent plus, la carte graphique saute donc vraiment ce qui ne sert pas
+        gUx = dFdx(uvw); gUy = dFdy(uvw); vec2 dRoad = max(fwidth(vRoad.xy), vec2(1e-4)); float dField = max(fwidth(dot(vWp.xz, vec2(0.9578, 0.2873))), 1e-4);
         #if SKIN > 0
         gNor = texture(uSolN, vec3(uvw, ly)); gBump = 1.0;
         #else
@@ -345,16 +361,16 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
         float macro = vn(vWp.xz * 0.043) * 0.6 + vn(vWp.xz * 0.31) * 0.4;
         #if SKIN > 1
         if (ly < 4.5 && ly != 1.0) {
-          vec4 t2 = texture(uSol, vec3(uvw.yx * 0.37 + 0.31, ly));
+          vec4 t2 = textureGrad(uSol, vec3(uvw.yx * 0.37 + 0.31, ly), gUx.yx * 0.37, gUy.yx * 0.37);
           t1 = mix(t1, t2, 0.42);
-          vec4 n2 = texture(uSolN, vec3(uvw.yx * 0.37 + 0.31, ly)); gNor = vec4(0.5 + (gNor.xy - 0.5) * 0.8 + (n2.yx - 0.5) * 0.5, mix(gNor.ba, n2.ba, 0.42));
+          vec4 n2 = textureGrad(uSolN, vec3(uvw.yx * 0.37 + 0.31, ly), gUx.yx * 0.37, gUy.yx * 0.37); gNor = vec4(0.5 + (gNor.xy - 0.5) * 0.8 + (n2.yx - 0.5) * 0.5, mix(gNor.ba, n2.ba, 0.42));
         }
         #endif
         #if SKIN > 2
         {
           // tout près, le grain du revêtement : la même image, quatre fois plus serrée, creuse le détail que la grande n'a plus
           float close = 1.0 - smoothstep(5.0, 16.0, length(vViewPosition));
-          if (close > 0.0 && ly < 6.5) { vec4 g = texture(uSol, vec3(uvw * 4.3 + 0.17, ly)); vec4 gn = texture(uSolN, vec3(uvw * 4.3 + 0.17, ly));
+          if (close > 0.0 && ly < 6.5) { vec4 g = textureGrad(uSol, vec3(uvw * 4.3 + 0.17, ly), gUx * 4.3, gUy * 4.3); vec4 gn = textureGrad(uSolN, vec3(uvw * 4.3 + 0.17, ly), gUx * 4.3, gUy * 4.3);
             float m0 = dot(textureLod(uSol, vec3(uvw, ly), 7.0).rgb, vec3(0.3333)); t1.rgb *= mix(1.0, clamp(dot(g.rgb, vec3(0.3333)) / max(m0, 0.01), 0.55, 1.6), 0.5 * close); gNor.xy = clamp(gNor.xy + (gn.xy - 0.5) * 0.7 * close, 0.0, 1.0); }
         }
         #endif
@@ -368,10 +384,10 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
           #endif
           float herbe = smoothstep(0.34, 0.66, vRoad.x + (n1 - 0.5) * 0.55 + (n2 - 0.5) * 0.4 + (n3 - 0.5) * 0.22);
           if (herbe > 0.0 && ly > 3.5) {
-            vec4 h1 = texture(uSol, vec3(uvw, 2.0));
+            vec4 h1 = textureGrad(uSol, vec3(uvw, 2.0), gUx, gUy);
             #if SKIN > 1
-            vec4 hn = texture(uSolN, vec3(uvw, 2.0));
-            sol = mix(sol, mix(h1.rgb, texture(uSol, vec3(uvw.yx * 0.37 + 0.31, 2.0)).rgb, 0.42) * (0.82 + 0.36 * macro), herbe);
+            vec4 hn = textureGrad(uSolN, vec3(uvw, 2.0), gUx, gUy);
+            sol = mix(sol, mix(h1.rgb, textureGrad(uSol, vec3(uvw.yx * 0.37 + 0.31, 2.0), gUx.yx * 0.37, gUy.yx * 0.37).rgb, 0.42) * (0.82 + 0.36 * macro), herbe);
             gNor = mix(gNor, hn, herbe);
             #else
             sol = mix(sol, h1.rgb * (0.82 + 0.36 * macro), herbe);
@@ -382,7 +398,7 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
           float touffe = smoothstep(0.7 - 0.36 * vRoad.y, 0.88 - 0.3 * vRoad.y, t) * smoothstep(0.02, 0.2, vRoad.y);
           sol = mix(sol, vec3(0.075, 0.092, 0.04) * (0.6 + 0.9 * vn(vWp.xz * 5.3)), touffe * 0.78);
           // sillons des champs
-          if (vRoad.z > 0.02) sol *= 1.0 + vRoad.z * (0.16 - 0.52 * rep(dot(vWp.xz, vec2(0.9578, 0.2873)) + 0.3 * n1, 1.7, 0.0, 0.62));
+          if (vRoad.z > 0.02) sol *= 1.0 + vRoad.z * (0.16 - 0.52 * rep(dot(vWp.xz, vec2(0.9578, 0.2873)) + 0.3 * n1, 1.7, 0.0, 0.62, dField));
         }
         gHeight = t1.a; gRough = gNor.b; gPaint = 0.0; sol *= mix(1.0, gNor.a, ly < 0.5 ? 0.25 : 0.55);
         if (ly < 0.5) {
@@ -393,7 +409,8 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
           if ((vRoad.w > 0.5 && vRoad.w < 6.5) || (vRoad.w > 8.5 && vRoad.w < 10.5) || vRoad.w > 12.5) {
             float a = abs(vRoad.x);
             float lane = vRoad.w < 1.5 ? abs(a - 2.1) : vRoad.w < 2.5 ? min(abs(a - 2.0), abs(a - 5.7)) : vRoad.w < 3.5 ? min(abs(vRoad.x + 4.0), abs(vRoad.x + 0.45)) : vRoad.w < 4.5 ? min(min(abs(a - 2.8), abs(a - 6.4)), abs(a - 10.0)) : vRoad.w < 6.5 ? a : vRoad.w < 9.5 ? abs(a - vSol.y * 0.24) : vRoad.w < 10.5 ? min(abs(a - 2.2), abs(a - 6.0)) : abs(a - 1.75);
-            sol *= 1.0 - 0.13 * exp(-pow((lane - 0.78) / 0.24, 2.0)) - 0.17 * exp(-pow(lane / 0.3, 2.0)) * (0.5 + 0.5 * macro);
+            vec2 track = vec2(lane - 0.78, lane) / vec2(0.24, 0.3); track = exp(-track * track);
+            sol *= 1.0 - 0.13 * track.x - 0.17 * track.y * (0.5 + 0.5 * macro);
             // plaques d'égout (en ville)
             if (vRoad.w < 3.5 || vRoad.w > 12.5) {
             vec2 g = vec2(vRoad.x - (vRoad.w < 1.5 ? 1.2 : -3.0), mod(vRoad.y, 41.0) - 20.0);
@@ -402,10 +419,11 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
             }
           }
         }
-        vec2 pt = paint(vRoad);
-        float worn = 0.55 + 0.45 * smoothstep(0.25, 0.6, vn(vWp.xz * 3.1) * 0.6 + t1.a * 0.5);
-        gPaint = max(pt.x, pt.y) * worn;
-        sol = mix(sol, pt.y > pt.x ? vec3(0.78, 0.52, 0.07) : vec3(0.72), gPaint * 0.92);
+        vec2 pt = paint(vRoad, dRoad); gPaint = max(pt.x, pt.y);
+        if (gPaint > 0.0) {
+          gPaint *= 0.55 + 0.45 * smoothstep(0.25, 0.6, vn(vWp.xz * 3.1) * 0.6 + t1.a * 0.5); // usure
+          sol = mix(sol, pt.y > pt.x ? vec3(0.78, 0.52, 0.07) : vec3(0.72), gPaint * 0.92);
+        }
         // eau peu profonde et sable mouillé
         if (vSol.y < -0.5) { sol = mix(vec3(0.03, 0.08, 0.085), vec3(0.06, 0.13, 0.13), macro); gRough = 0.12; gBump = 0.0; }
         gRough = mix(gRough, 0.62, gPaint);
@@ -419,15 +437,14 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
         `#include <normal_fragment_maps>
         {
           // relief du revêtement ; dans une flaque, l'eau le recouvre
-          float near = gBump * (1.0 - smoothstep(35.0, SKIN > 2 ? 190.0 : SKIN > 1 ? 130.0 : 60.0, length(vViewPosition)));
-          if (near > 0.0) normal = bumped(normal, -vViewPosition, gUv, (gNor.xy * 2.0 - 1.0) * near * (1.0 - 0.6 * gPaint) * (1.0 - gPud) * (1.0 - 0.45 * gWet));
-          vec2 r = wetSlope(vWp, length(vViewPosition));
-          if (gWet > 0.0) normal = normalize(normal + (viewMatrix * vec4(-r.x, 0.0, -r.y, 0.0)).xyz);
+          float far = length(vViewPosition), near = gBump * (1.0 - smoothstep(35.0, SKIN > 2 ? 190.0 : SKIN > 1 ? 130.0 : 75.0, far)); vec3 px = dFdx(-vViewPosition), py = dFdy(-vViewPosition);
+          if (near > 0.0) normal = bumpedIn(normal, px, py, gUx, gUy, (gNor.xy * 2.0 - 1.0) * near * (1.0 - 0.6 * gPaint) * (1.0 - gPud) * (1.0 - 0.45 * gWet));
+          if (gWet > 0.0 && far < 38.0) { vec2 r = wetSlope(vWp, far); normal = normalize(normal + (viewMatrix * vec4(-r.x, 0.0, -r.y, 0.0)).xyz); }
         }`,
       )
       .replace(
         '#include <emissivemap_fragment>',
-        `{
+        `if (uNight > 0.0 && vRoad.w > -0.5) {
           // nappes de lumière des lampadaires, exactement sous chacun d'eux (voir la pose du mobilier)
           float k = vRoad.w;
           float pool = 0.0;
@@ -441,7 +458,6 @@ export function groundMaterial(u: CityUniforms, aniso: number, size: number, r: 
             if (k < 2.5 || k > 12.5) pool += exp(-(b * b + (vRoad.x + hw) * (vRoad.x + hw)) / 34.0);
           } else if (k > 3.5 && k < 5.5) pool = 0.22;
           float town = step(-575.0, vWp.x) * step(-0.5, vWp.y) * max(step(vWp.z, -170.0) * step(-1240.0, vWp.z) * step(vWp.x, 2340.0), step(200.0, vWp.z) * step(vWp.z, 930.0) * step(-290.0, vWp.x) * step(vWp.x, 1200.0));
-          if (vRoad.w < -0.5) town = 0.0;
           totalEmissiveRadiance += uNight * (1.0 - uDim) * town * diffuseColor.rgb * vec3(1.0, 0.67, 0.36) * (0.13 + 1.9 * pool);
         }`,
       );

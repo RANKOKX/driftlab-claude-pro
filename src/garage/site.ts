@@ -295,7 +295,7 @@ export class GarageSite {
     lg.addColorStop(1, '#fff');
     g2.fillStyle = lg;
     g2.fillRect(0, 0, 4, 64);
-    const veilMat = new THREE.MeshBasicMaterial({ color: 0xffb020, alphaMap: new THREE.CanvasTexture(fade), transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+    const veilMat = new THREE.MeshBasicMaterial({ color: 0xffb020, alphaMap: new THREE.CanvasTexture(fade), transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false });
     for (const g of GATES) {
       const door = new SectionalDoor(GATE.w, GATE.h, GATE.panels, mat);
       const [ix, iz] = [Math.cos(g.yaw), -Math.sin(g.yaw)];

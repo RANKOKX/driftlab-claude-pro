@@ -365,7 +365,7 @@ export class BodyTech {
       const l = clamp(b.level(), 0, 1.3);
       b.mat.color.copy(b.color).multiplyScalar(0.12 + 1.6 * l);
       const shown = sys === null || sys === 'electricite' || sys === 'ensemble';
-      b.mesh.visible = b.ok() && shown;
+      b.mesh.visible = b.ok() && shown && (sys !== null || l > 0.02); // éteinte, une ampoule de treize millimètres ne se voit pas en conduite
       b.halo.visible = l > 0.02 && shown;
       b.halo.scale.setScalar(b.size * (0.35 + 0.65 * Math.sqrt(l)));
       (b.halo.material as THREE.SpriteMaterial).opacity = Math.min(1, l) * 0.85;

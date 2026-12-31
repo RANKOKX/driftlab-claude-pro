@@ -273,8 +273,8 @@ export class GenBody {
     dress(roof, config.roof || config.paint, config.roof && config.finish === 'camouflage' ? 'uni' : config.finish, m);
     dressMotif(roof, config, this.frame, true);
     const pat = patterns();
-    const glass = phys({ color: 0x10181d, roughness: 0.03, transparent: true, opacity: TINT[config.tint], envMapIntensity: 1.6, side: THREE.DoubleSide, depthWrite: false }, 'Vitre');
-    this.shieldMat = phys({ color: 0x1c2a30, roughness: 0.03, transparent: true, opacity: Math.min(TINT[config.tint], 0.3), envMapIntensity: 1.5, side: THREE.DoubleSide, depthWrite: false }, 'Pare-brise');
+    const glass = phys({ color: 0x10181d, roughness: 0.03, transparent: true, opacity: TINT[config.tint], envMapIntensity: 1.6, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false }, 'Vitre');
+    this.shieldMat = phys({ color: 0x1c2a30, roughness: 0.03, transparent: true, opacity: Math.min(TINT[config.tint], 0.3), envMapIntensity: 1.5, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false }, 'Pare-brise');
     const hide = (color: string): THREE.MeshStandardMaterial => Object.assign(m.leather.clone(), { map: null, color: new THREE.Color(color), side: THREE.DoubleSide });
     const leather = hide(config.leather);
     const accent = hide(config.accent);
@@ -537,7 +537,7 @@ export function crackGlass(): THREE.MeshStandardMaterial {
         }
     }
   });
-  return (cracks = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.35, metalness: 0, depthWrite: false, side: THREE.DoubleSide }));
+  return (cracks = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.35, metalness: 0, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
 }
 
 export const rimName = (c: string): string => RIM_COLORS.find(([k]) => k === c)?.[1] ?? 'D’origine';

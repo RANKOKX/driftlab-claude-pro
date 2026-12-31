@@ -12,6 +12,7 @@ import { Controls } from './input/controls';
 import { Force, type Feel } from './input/force';
 import { TouchPad } from './input/touch';
 import { AutoQuality } from './render/autoQuality';
+import { readGpu } from './render/gpu';
 import type { BodyMode } from './render/carView';
 import { CameraRig, type TechShot } from './render/cameras';
 import { createMaterials } from './render/materials';
@@ -60,8 +61,9 @@ import { FillCard } from './ui/fillCard';
 import { Stations } from './city/stations';
 import { portsOf, type PortKind } from './sim/ports';
 import { SeeBar } from './ui/seeBar';
-import { PIXELS, SettingsMenu, loadSettings, type Settings } from './ui/settings';
+import { PIXELS, SettingsMenu, loadSettings, setBase, type Settings } from './ui/settings';
 import { RATES, TechUi, viewsOf } from './ui/techUi';
+import { WheelNote } from './ui/wheelNote';
 import { WheelSetup } from './ui/wheelSetup';
 
 const SKIES: WeatherName[] = ['clair', 'nuageux', 'brume', 'pluie', 'orage'];
@@ -94,7 +96,7 @@ async function boot(): Promise<void> {
     const controls = new Controls();
     const force = new Force(controls.wheel);
     const wheelPage = new WheelSetup(controls.wheel, force, () => canvas.focus());
-    startEdition(await new Launch(cloud, store, () => wheelPage.show()).ask());
+    startEdition(await new Launch(cloud, store, () => wheelPage.show(), () => controls.wheel.newcomer()?.id ?? '').ask());
 
     await load('Chargement de la physique…', 0.06);
     const physics = await PhysicsWorld.create();
@@ -108,6 +110,7 @@ async function boot(): Promise<void> {
     gs.scene.add(room.group);
     city.plan.places.push(GARAGE_PLACE);
     const pipe = new Pipeline(gs.renderer);
+    pipe.still = city.still;
     const skies = (gs.skies = new Skies(gs, city.shadow, pipe));
     const rain = new Rain(city.shadow, skies.air);
     gs.scene.add(rain.group);
@@ -316,57 +319,70 @@ async function boot(): Promise<void> {
       view.see.target = x;
       if (!tech) seeDrive = x;
     }, canvas);
+    const gpu = readGpu(gs.renderer);
+    const start = setBase(gpu.tier);
     const settings = loadSettings();
     const auto = new AutoQuality();
     const sound = new Sound();
     const applySettings = (s: Settings): void => {
-      const own = `${s.quality} ${s.sharpness} ${s.textures} ${s.shadows} ${s.volumes} ${s.reflections}`;
-      if (own !== chosen && s.quality !== 'auto') auto.reset(); // nouveau choix du joueur : on repart de la pleine définition
+      const own = `${s.quality} ${s.textures} ${s.shadows} ${s.volumes} ${s.reflections} ${s.steady}`;
+      if (own !== chosen) auto.reset(); // nouveau choix du joueur : on repart sans allègement
       chosen = own;
-      const d = s.quality === 'auto' ? auto.drop : 0;
-      gs.setSharpness(s.sharpness * auto.scale, PIXELS[s.quality]);
-      city.textures = d > 2 ? (Math.min(s.textures, 1) as Settings['textures']) : s.textures;
-      const shadows = d > 2 ? (Math.min(s.shadows, 1) as Settings['shadows']) : s.shadows;
-      gs.setShadows(shadows);
-      city.shadow.quality(shadows);
-      contact.gain = shadows ? 1 : 1.55;
-      const lod = Math.max(0, s.details - Math.max(0, d - 2));
-      city.scale = clamp(s.distance / 1400, 0.35, 2) * [0.45, 0.75, 1][lod];
+      // allègements du moment : aucun ne touche à la définition de l'image, ni à une matière ou une texture (ce serait un à-coup)
+      const d = s.quality === 'auto' || s.steady ? auto.drop : 0;
+      gs.setSharpness(s.sharpness, PIXELS[s.quality]);
+      city.textures = s.textures;
+      gs.setShadows(s.shadows);
+      city.shadow.quality(s.shadows);
+      contact.gain = s.shadows ? 1 : 1.55;
+      const lod = s.details;
+      const near = d > 2 ? 0.7 : 1;
+      city.scale = clamp(s.distance / 1400, 0.35, 2) * [0.45, 0.75, 1][lod] * near * (d > 3 ? 0.75 : 1);
       // rayon où la ville garde tous ses détails, et finesse des autres voitures
-      city.fine = [200, 300, 420][lod] * (s.distance > 2000 ? 1.5 : 1);
-      city.life.detail = [0.45, 0.7, s.distance > 2000 ? 1.4 : 1][lod];
-      city.interiors = lod > 0;
-      city.life.wanted = [0, 14, 34, 58][s.traffic];
+      city.fine = [130, 200, 420][lod] * (s.distance > 2000 ? 1.5 : 1) * near;
+      city.life.detail = [0.35, 0.55, s.distance > 2000 ? 1.4 : 1][lod] * near;
+      city.interiors = lod > 0 && d < 3;
+      city.life.wanted = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : 1));
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
       const mega = (gs.renderer.getPixelRatio() ** 2 * window.innerWidth * window.innerHeight) / 1e6;
-      pipe.options = { ao: d > 3 ? 0 : d > 0 && s.ao > 1 ? 1 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 1 ? (mega > 2.2 ? 2 : 4) : 0, fxaa: s.edges > 0 };
+      pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2 };
       skies.air.steps = d > 1 || visit.inside ? 0 : [0, 16, 28][s.volumes];
-      skies.clouds.quality([512, 768, 1024][s.volumes], [40, 52, 76][s.volumes], [64, 64, 100][s.volumes]);
-      skies.haze(s.distance * (d > 2 ? 0.7 : 1));
-      surround.enabled = s.reflections > 0 && d < 4;
-      surround.every = s.reflections > 1 ? (s.quality === 'ultra' ? 1 : 2) : 3;
+      skies.clouds.quality([512, 768, 1024][s.volumes], [32, 52, 76][s.volumes], [100, 64, 100][s.volumes]);
+      skies.haze(s.distance * (d > 3 ? 0.8 : 1));
+      surround.enabled = s.reflections > 0 && d < 5;
+      surround.every = (s.reflections > 1 ? (s.quality === 'ultra' ? 1 : 2) : 3) * (d ? 2 : 1);
+      surround.far = lod > 1 ? 480 : 230;
       planarOn = s.reflections > 1 && d < 2;
       planar.every = d ? 2 : 1;
       planar.scale = s.volumes > 1 && !d ? 0.75 : 0.5;
-      sea.fine = d < 4;
+      sea.fine = s.reflections > 0 && d < 4;
+      sea.every = lod > 1 ? 1 : 3;
       rain.amount = [0.3, 0.6, 1][lod];
-      Field.gpu = s.gpuParticles && d < 2;
+      Field.gpu = s.gpuParticles;
       weather(s);
       mood();
       driveFx.density = s.smoke;
       driveFx.sparksOn = s.sparks;
-      view.mirrors.enabled = s.mirrors && d < 4;
+      view.mirrors.enabled = s.mirrors && d < 5;
+      view.mirrors.fine = lod > 1;
       view.trimmed = lod === 0; // habitacle allégé : compteurs et écran restent
-      view.mirrors.every = d ? 3 : 2;
+      view.mirrors.every = (lod > 1 ? 2 : 3) + (d ? 1 : 0);
+      pip.every = lod > 1 && !d ? 1 : 2;
       view.slowParts = s.slowParts;
       ARROWS.on = s.arrows;
       controls.steerSpeed = s.steerSpeed;
       if (touch && touchSteer !== s.touchSteer) touch.steering((touchSteer = s.touchSteer));
       if (play) play.drift.enabled = s.drift;
       document.body.classList.toggle('nolabels', !s.labels);
-      menu.setAuto(s.quality === 'auto' ? 'Si l’image ralentit, le jeu allège d’abord le lissage, puis la brume et les reflets, puis la ville, et enfin la netteté.' : '');
+      report(s);
     };
     let chosen = '';
+    /** Sous le choix de qualité : la carte utilisée, ce qu'Auto en a déduit, et la fluidité mesurée. */
+    const report = (s: Settings): void => {
+      const card = gpu.soft ? '⚠ Le navigateur dessine avec le processeur : active l’accélération matérielle dans ses paramètres, puis relance-le.' : `Carte graphique : ${gpu.name}.`;
+      const pick = s.quality === 'auto' ? ` Auto part de la qualité ${start}.` : '';
+      menu.setAuto(`${card}${pick} ${Math.round(auto.fps)} images par seconde${auto.drop ? `, décor allégé (${auto.drop} sur 5)` : ''}.`);
+    };
     let planarOn = true;
     let touchSteer = '';
     /** Temps affiché, et secondes avant le suivant quand il est changeant. */
@@ -387,9 +403,10 @@ async function boot(): Promise<void> {
     };
     const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }], new CloudBox(cloud).el, {
       wheel: () => wheelPage.show(),
-      wheelState: () => (!controls.wheel.profile.steer ? 'non réglé' : !controls.wheel.profile.on ? 'désactivé' : controls.wheel.present ? 'branché' : 'débranché'),
+      wheelState: () => (!controls.wheel.profile.steer ? 'non réglé' : !controls.wheel.profile.on ? 'désactivé' : !controls.wheel.present ? 'débranché' : { moteur: 'retour de force actif', manette: 'mode manette, sans retour de force', absent: 'branché', impossible: 'branché', 'a activer': 'retour de force à activer', 'sans moteur': 'sans retour de force' }[force.state]),
       version: () => (location.href = location.pathname),
     });
+    const wheelNote = PLAY.touch ? null : new WheelNote(controls.wheel, force, wheelPage);
     const play = PLAY.lab ? null : new PlayHud();
     /** Téléphone et tablette : commandes à l'écran. */
     const touch = PLAY.touch
@@ -433,6 +450,15 @@ async function boot(): Promise<void> {
       driveFx.onPop = (a) => sound.bang(0.3 + 0.5 * a);
       sound.dress(ride.config);
       gs.attachBeams(view.root, vehicle.plan.lamps.head, vehicle.spec.cgHeight);
+      pipe.shade = (on) => view.shade(on);
+      // la voiture est dessinée la première : ce qu'elle cache n'est alors pas calculé
+      view.root.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        for (const q of m ? (Array.isArray(m) ? m : [m]) : []) {
+          q.userData.rank = 0;
+          if (q.transparent) q.forceSinglePass = true; // vitre à deux faces : un seul passage au lieu de deux
+        }
+      });
       surround.collect(view.root);
       city.shadow.patch(view.root, 1);
       keepScreenColors(view.root);
@@ -774,6 +800,7 @@ async function boot(): Promise<void> {
       return true;
     };
     let wokeAt = 0;
+    let toldAt = 0;
     /** General et mobile : on n'est jamais bloqué. Panne sèche : un bidon ; batterie 12 V à plat : un booster ; réserve : où aller. */
     const stuck = { dry: 0, flat: 0, low: false };
     const help = (dt: number): void => {
@@ -819,6 +846,8 @@ async function boot(): Promise<void> {
       const spin = Math.max(...vehicle.corners.map((c) => (c.slipSpeed > 3 ? Math.min(1, c.slipSpeed / 12) : 0)));
       return {
         torque: -vehicle.steering.columnTorque,
+        speed: vehicle.speed,
+        lock: vehicle.steering.lock,
         heavy: clamp((jolt - 700) / 5200, 0, 1) + clamp((slide - 0.16) / 0.25, 0, 0.35) + (vehicle.crash.total > 2000 ? 1 : 0),
         fine: (vehicle.brakes.absActive.some(Boolean) ? 0.6 : 0) + (vehicle.engine.fuelCut ? 0.4 : 0) + 0.3 * spin,
       };
@@ -828,7 +857,8 @@ async function boot(): Promise<void> {
       const raw = (now - last) / 1000;
       const dt = (FRAME.dt = clamp(raw, 0, 0.05));
       last = now;
-      if ((settings.quality === 'auto' || settings.steady) && auto.update(raw, settings.quality === 'auto')) applySettings(settings);
+      if (auto.update(raw) && (settings.quality === 'auto' || settings.steady)) applySettings(settings);
+      if (menu.open && now - toldAt > 1000) (toldAt = now), report(settings);
       const { drive, ui: keys } = controls.update(dt, Math.abs(vehicle.speed), vehicle.steering.lock);
       const near = !visit.active && !tech && site.offers(vehicle.ch.pos, vehicle.speed);
       invite.classList.toggle('on', near && !menu.open && !maps.open);
@@ -977,7 +1007,7 @@ async function boot(): Promise<void> {
       const floor = hall ? ROOM.y : low < Infinity ? low : Math.max(city.floor(pos.x, pos.z), pos.y - 6);
       fx.ground = shards.ground = floor;
       contact.update(vehicle, pos, quat, floor);
-      view.cockpit.screenRate = rig.mode === 1 || screen.open ? 14 : 3;
+      view.cockpit.screenRate = screen.open ? 14 : rig.mode === 1 ? 10 : 3;
       view.glow.update(dt, vehicle, gs.night || hall, pos, quat, floor);
       // tombée à l'eau ou sortie du monde
       if (vehicle.flotation.drowned !== drowned) {
@@ -1020,6 +1050,7 @@ async function boot(): Promise<void> {
       play?.update(dt, simDt, vehicle, tech === null && !visit.active);
       touch?.update(dt, tech === null && !visit.active && !menu.open && !maps.open, !vehicle.assisted && vehicle.gearbox.gearCount > 1);
       if (!wheelPage.open) force.update(dt, controls.wheelNow && !paused && !visit.active ? feel() : null);
+      wheelNote?.update(dt, visit.active || menu.open || maps.open || wheelPage.open);
       audit.update();
       gs.followLamp(pos);
       ear.inside = rig.mode === 1;
@@ -1152,9 +1183,28 @@ async function boot(): Promise<void> {
       adjustments: () => (ride.model ? exportAdjustments(ride.model) : null),
     };
     await load('Préparation des matières et des lumières…', 0.7);
-    await pipe.warm(gs.scene, gs.camera, (n, of) => {
-      if (loadBar) loadBar.style.width = `${Math.round(70 + (30 * n) / Math.max(of, 1))}%`;
-    });
+    const tell = (from: number, to: number) => (n: number, of: number): void => {
+      if (loadBar) loadBar.style.width = `${Math.round(from + ((to - from) * n) / Math.max(of, 1))}%`;
+    };
+    await pipe.warm(gs.scene, gs.camera, tell(70, 90));
+    if (!PLAY.touch) {
+      // l'autre point de vue (mécanique ou route) et les rétroviseurs sont préparés maintenant : y passer en jeu ne fige pas l'image
+      const ready = async (on: boolean, see: number): Promise<void> => {
+        view.see.value = see;
+        view.setTechnical(on, see);
+        view.setFocus(on ? 'ensemble' : null);
+        view.update(pos.copy(curP), quat.copy(curQ), 0.001, 1, 0);
+        gs.scene.updateMatrixWorld();
+        await pipe.warm(gs.scene, gs.camera, tell(90, 98));
+        if (on || !settings.mirrors) return;
+        view.mirrors.render(pipe, gs.renderer, gs.scene, true);
+        await pipe.warm(gs.scene, gs.camera, tell(98, 99));
+        view.mirrors.render(pipe, gs.renderer, gs.scene, false);
+      };
+      const inTech = tech !== null;
+      await ready(!inTech, inTech ? 0 : 1);
+      await ready(inTech, inTech ? 1 : seeDrive);
+    }
     controls.flush();
     last = performance.now();
     requestAnimationFrame((now) => {

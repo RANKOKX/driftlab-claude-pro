@@ -34,6 +34,7 @@ export class GameScene {
 
   constructor(canvas: HTMLCanvasElement) {
     const r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }); // les bords sont lissés dans la chaîne d'image
+    r.debug.checkShaderErrors = import.meta.env.DEV; // jeu publié : la carte graphique n'est pas interrogée après chaque matière
     r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     r.setSize(window.innerWidth, window.innerHeight);
     r.shadowMap.enabled = true;
@@ -89,10 +90,14 @@ export class GameScene {
     this.light();
   }
 
-  /** Netteté de l'image : part de la définition de l'écran. @param budget millions de pixels calculés, au plus. */
+  /**
+   * Netteté de l'image : part de la définition de l'écran. @param budget millions de pixels calculés, au plus, sur un écran très dense ; jamais moins d'un
+   * pixel calculé par pixel de page, sinon l'image agrandie devient floue.
+   */
   setSharpness(k: number, budget = 4): void {
     const area = Math.max(window.innerWidth * window.innerHeight, 1);
-    const r = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt((budget * 1e6) / area)) * k;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const r = Math.min(dpr, Math.max(1, Math.sqrt((budget * 1e6) / area))) * k;
     if (Math.abs(r - this.renderer.getPixelRatio()) > 0.01) this.renderer.setPixelRatio(r);
   }
 
