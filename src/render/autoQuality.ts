@@ -1,7 +1,7 @@
 /**
- * Fluidité. L'image est toujours calculée à la définition de l'écran : elle ne devient jamais floue. Quand elle ralentit, c'est le reste qui s'allège,
- * par petites touches : reflets et rétroviseurs moins souvent refaits, creux assombris, distance des objets, circulation. Aucun de ces pas ne
- * refabrique une matière ou une texture, donc aucun ne provoque d'à-coup. Quand la carte graphique retrouve de la marge, tout revient.
+ * Fluidité. Quand l'image ralentit, le jeu s'allège par petites touches : reflets et rétroviseurs moins souvent refaits, creux assombris, distance des
+ * objets, circulation. Aucun de ces pas ne refabrique une matière ou une texture, donc aucun ne provoque d'à-coup. La définition de l'image n'est touchée
+ * qu'en dernier recours, et seulement là où `max` le permet. Quand la carte graphique retrouve de la marge, tout revient.
  */
 export const DROPS = 5;
 export class AutoQuality {
@@ -13,6 +13,12 @@ export class AutoQuality {
   fps = 60;
   /** Nombre de pas permis : 5, ou 7 sur téléphone, petite carte et qualité minimale (6 et 7 : image calculée un peu plus petite, puis agrandie). */
   max = DROPS;
+  /**
+   * Téléphone qui ne tient pas 60 images par seconde même allégé : trente images bien régulières valent mieux que quarante qui hésitent, et il chauffe
+   * moins. `mobile` l'autorise, `half` dit que c'est en cours.
+   */
+  mobile = false;
+  half = false;
   private bad = 0;
   private good = 0;
   /** Secondes avant de rendre un effet ; elles s'allongent chaque fois qu'un effet rendu fait de nouveau ramer. */
@@ -29,6 +35,7 @@ export class AutoQuality {
       return false;
     }
     this.fps += (1 / dt - this.fps) * (1 - Math.exp(-dt / 0.6));
+    if (this.half) return false;
     this.hold = Math.max(0, this.hold - dt);
     this.bad = this.fps < 52 ? this.bad + dt : 0;
     this.good = this.fps > 57.5 ? this.good + dt : 0;
@@ -38,7 +45,11 @@ export class AutoQuality {
       this.back = false;
       return this.set(this.drop + 1);
     }
-    if (this.bad > 4 && this.drop === this.max && !this.capped && this.fps < this.start + 3) {
+    if (this.mobile && this.bad > 5 && this.drop === this.max && this.fps < 48) {
+      this.half = true;
+      return this.set(this.drop);
+    }
+    if (this.bad > 4 && !this.mobile && this.drop === this.max && !this.capped && this.fps < this.start + 3) {
       // tout est allégé et rien n'a changé : ce n'est pas le dessin qui limite (économie d'énergie, écran à 30 images) ; on rend les effets
       this.capped = true;
       return this.set(1);
@@ -64,7 +75,7 @@ export class AutoQuality {
   reset(): void {
     this.bad = this.good = this.hold = this.drop = 0;
     this.wait = 12;
-    this.back = this.capped = false;
+    this.back = this.capped = this.half = false;
     this.warm = Math.max(this.warm, 1.5);
   }
 }

@@ -110,9 +110,9 @@ export function makePBR(size: number, fn: PixelFn, normalStrength = 2): PBR {
   return { map: tex(alb.c, true), normalMap: tex(nor.c, false), orm: tex(orm.c, false) };
 }
 
-export function groundTexture(): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
+/** @param S côté de l'image (px). */
+export function groundTexture(S = 2048): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
   // 10 m × 10 m : béton gris clair, joints tous les mètres (fins), tous les 10 m (marqués)
-  const S = 2048;
   const { c, ctx } = canvasOf(S);
   const img = ctx.createImageData(S, S);
   const hmap = new Float32Array(S * S);
@@ -132,7 +132,7 @@ export function groundTexture(): { map: THREE.CanvasTexture; normalMap: THREE.Ca
   ctx.putImageData(img, 0, 0);
   const px = S / 10;
   ctx.strokeStyle = 'rgba(70,74,80,0.55)';
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = (2.5 * S) / 2048;
   ctx.beginPath();
   for (let k = 0; k < 10; k++) {
     ctx.moveTo(k * px, 0);
@@ -142,7 +142,7 @@ export function groundTexture(): { map: THREE.CanvasTexture; normalMap: THREE.Ca
   }
   ctx.stroke();
   ctx.strokeStyle = 'rgba(45,48,54,0.85)';
-  ctx.lineWidth = 7;
+  ctx.lineWidth = (7 * S) / 2048;
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.lineTo(S, 0);
@@ -170,21 +170,23 @@ export function groundTexture(): { map: THREE.CanvasTexture; normalMap: THREE.Ca
 }
 
 /** Flanc de pneu : inscriptions en relief (hauteur -> normal map) sur la face extérieure (v > 0,5), caoutchouc granuleux. */
-export function tireSidewallTextures(): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; orm: THREE.CanvasTexture } {
-  const W = 2048;
-  const H = 1024;
+/** @param k finesse : 1 entière, 0,5 pour les téléphones. */
+export function tireSidewallTextures(k = 1): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; orm: THREE.CanvasTexture } {
+  const W = 2048 * k;
+  const H = 1024 * k;
   const text = canvasOf(W, H);
   const t = text.ctx;
+  t.scale(k, k); // le texte est placé sur une planche de 2048 × 1024
   t.fillStyle = '#000';
-  t.fillRect(0, 0, W, H);
+  t.fillRect(0, 0, 2048, 1024);
   t.fillStyle = '#fff';
   t.textBaseline = 'middle';
   const line = (s: string, vNorm: number, px: number, x: number): void => {
     t.font = `bold ${px}px "Arial Narrow", Arial, Helvetica, sans-serif`;
-    t.fillText(s, x, (1 - vNorm) * H);
+    t.fillText(s, x, (1 - vNorm) * 1024);
   };
   for (let rep = 0; rep < 2; rep++) {
-    const x0 = rep * (W / 2) + 30;
+    const x0 = rep * 1024 + 30;
     line('DRIFTLAB  SPORT  RADIAL', 0.885, 52, x0);
     line('TUBELESS  •  TREADWEAR 200  •  2,1 BAR À FROID', 0.83, 22, x0);
     line('ACIER + POLYAMIDE   3 NAPPES', 0.8, 20, x0 + 20);
@@ -192,8 +194,8 @@ export function tireSidewallTextures(): { map: THREE.CanvasTexture; normalMap: T
   }
   // nervures concentriques (hauteur) et petits losanges
   t.fillStyle = '#9a9a9a';
-  t.fillRect(0, (1 - 0.975) * H, W, 4);
-  t.fillRect(0, (1 - 0.76) * H, W, 5);
+  t.fillRect(0, (1 - 0.975) * 1024, 2048, 4);
+  t.fillRect(0, (1 - 0.76) * 1024, 2048, 5);
   const src = text.ctx.getImageData(0, 0, W, H);
   const h = new Float32Array(W * H);
   for (let y = 0; y < H; y++)
@@ -272,9 +274,11 @@ export interface Materials {
   discs: THREE.MeshStandardMaterial[];
 }
 
-export function createMaterials(maxAniso: number): Materials {
+/** @param k finesse des images : 1 entière, 0,5 pour les téléphones (chargement quatre fois plus court). */
+export function createMaterials(maxAniso: number, k = 1): Materials {
+  const size = Math.round(512 * k);
   const brushed = makePBR(
-    512,
+    size,
     (u, v, o) => {
       const streak = tileNoise(u * 2, v * 380, 380, 7) * 0.6 + tileNoise(u * 6, v * 90, 90, 3) * 0.4;
       const g = 0.72 + streak * 0.1;
@@ -288,7 +292,7 @@ export function createMaterials(maxAniso: number): Materials {
     1.5,
   );
   const cast = makePBR(
-    512,
+    size,
     (u, v, o) => {
       const n = fbm(u, v, 24, 4, 2);
       const m = fbm(u, v, 6, 3, 8);
@@ -303,7 +307,7 @@ export function createMaterials(maxAniso: number): Materials {
     3,
   );
   const fabricT = makePBR(
-    512,
+    size,
     (u, v, o) => {
       const a = Math.abs(Math.sin(u * Math.PI * 64));
       const b = Math.abs(Math.sin(v * Math.PI * 64));
@@ -319,7 +323,7 @@ export function createMaterials(maxAniso: number): Materials {
     2.5,
   );
   const leatherT = makePBR(
-    512,
+    size,
     (u, v, o) => {
       const n = fbm(u, v, 96, 2, 4);
       const g = 0.06 + n * 0.03;
@@ -333,7 +337,7 @@ export function createMaterials(maxAniso: number): Materials {
     2,
   );
   const carbonT = makePBR(
-    512,
+    size,
     (u, v, o) => {
       const d = (u + v) * 32;
       const cu = Math.floor(u * 32);
@@ -351,7 +355,7 @@ export function createMaterials(maxAniso: number): Materials {
     2.5,
   );
   const flake = makePBR(
-    512,
+    size,
     (u, v, o) => {
       const n = tileNoise(u * 256, v * 256, 256, 21);
       o[0] = 1;
@@ -364,7 +368,7 @@ export function createMaterials(maxAniso: number): Materials {
     0.6,
   );
   const rubberT = makePBR(
-    256,
+    size >> 1,
     (u, v, o) => {
       const n = fbm(u, v, 48, 3, 5);
       const g = 0.04 + n * 0.025;
@@ -377,7 +381,7 @@ export function createMaterials(maxAniso: number): Materials {
     },
     2,
   );
-  const side = tireSidewallTextures();
+  const side = tireSidewallTextures(k);
   const sideL = {
     map: side.map.clone(),
     normalMap: side.normalMap.clone(),

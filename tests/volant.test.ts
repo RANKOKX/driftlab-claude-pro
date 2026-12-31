@@ -120,6 +120,8 @@ describe('retour de force', () => {
   it('retour au centre : pousse vers le milieu en roulant, libre à l’arrêt, en marche arrière et en dérapage', () => {
     expect(homing(1, 2.4, 14, 0)).toBeLessThan(-0.5);
     expect(homing(-1, 2.4, 14, 0)).toBeCloseTo(-homing(1, 2.4, 14, 0), 6);
+    expect(homing(1, 2.4, 5, 0, 1)).toBeLessThan(1.5 * homing(1, 2.4, 5, 0, 0)); // à la relance, il revient plus tôt et plus fort
+    expect(Math.abs(homing(2.4, 2.4, 30, 0, 1))).toBeLessThanOrEqual(1);
     expect(Math.abs(homing(2, 2.4, 14, 0))).toBeGreaterThan(Math.abs(homing(0.3, 2.4, 14, 0)));
     for (const [turn, speed, slide] of [[0, 14, 0], [1, 0, 0], [1, -5, 0], [1, 14, 0.5]]) expect(Math.abs(homing(turn, 2.4, speed, slide))).toBe(0);
   });

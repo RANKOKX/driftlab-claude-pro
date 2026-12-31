@@ -22,6 +22,8 @@ export interface Feel {
   speed: number;
   /** Butée de la direction de la voiture (rad). */
   lock: number;
+  /** Accélérateur (0 à 1) : en relançant à la sortie d'un virage, la voiture se redresse et le volant avec elle. */
+  gas: number;
   /** Angle (rad) entre l'avant de la voiture et là où elle va vraiment : zéro en virage normal, grand en dérapage. */
   slide: number;
 }
@@ -61,17 +63,19 @@ export function shape(torque: number, speed: number): number {
 /** Part du moteur que le retour au centre peut prendre quand son curseur est à fond. */
 const PULL = 0.6;
 /**
- * Retour au centre : la chasse des roues avant ramène le volant droit dès que l'on roule. Rien à l'arrêt ni en marche arrière ; plein effet vers 35 km/h.
+ * Retour au centre : la chasse des roues avant ramène le volant droit dès que l'on roule. Rien à l'arrêt ni en marche arrière ; plein effet vers 35 km/h,
+ * et dès 18 km/h quand on accélère : la relance redresse la voiture, donc le volant.
  * En dérapage il s'efface : c'est alors le couple calculé des pneus qui emmène le volant en contre-braquage, comme en vrai.
  * @param turn angle du volant (rad, + = gauche). @param full butée (rad). @returns poussée de −1 à 1, + = vers la gauche.
  */
-export function homing(turn: number, full: number, speed: number, slide: number): number {
+export function homing(turn: number, full: number, speed: number, slide: number, gas = 0): number {
   const a = Math.abs(turn);
-  const v = clamp((speed - 1) / 9, 0, 1);
+  const g = clamp(gas, 0, 1);
+  const v = clamp((speed - 1) / (9 - 5 * g), 0, 1);
   const s = clamp((Math.abs(slide) - 0.1) / 0.2, 0, 1);
   // une part arrive dès les premiers degrés, pour vaincre les frottements du volant ; le reste monte avec l'angle
   const pull = 0.4 * Math.min(1, a / 0.2) + 0.6 * Math.min(1, a / Math.max(0.55 * full, 0.5));
-  return -Math.sign(turn) * pull * v * v * (3 - 2 * v) * (1 - s * s * (3 - 2 * s));
+  return -Math.sign(turn) * Math.min(1, pull * (1 + 0.45 * g)) * v * v * (3 - 2 * v) * (1 - s * s * (3 - 2 * s));
 }
 
 /** Essai du moteur : une petite poussée à gauche, une à droite, pour voir de quel côté le volant part vraiment. */
@@ -309,7 +313,7 @@ export class Force {
       // un peu de frein sur la vitesse du volant : il revient au centre sans se mettre à osciller
       const pull = p.recenter ? PULL * clamp(p.center, 0, 1) : 0;
       const full = Math.min((p.range * Math.PI) / 360, feel.lock);
-      target += pull * homing(this.turn, full, feel.speed, feel.slide);
+      target += pull * homing(this.turn, full, feel.speed, feel.slide, feel.gas);
       target -= clamp(this.rate * (0.014 + 0.07 * pull), -0.14 - 0.4 * pull, 0.14 + 0.4 * pull) * (0.35 + 0.65 * moving);
       // chocs, trottoirs, ABS : un tremblement court par-dessus
       const now = this.beat;

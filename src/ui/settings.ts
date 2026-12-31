@@ -171,7 +171,7 @@ export class SettingsMenu {
   private readonly sync: (() => void)[] = [];
   private readonly auto = document.createElement('p');
 
-  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void } = {}) {
+  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: () => HTMLElement } = {}) {
     const { lab, touch } = PLAY;
     this.el.id = 'settings';
     this.el.setAttribute('role', 'dialog');
@@ -197,6 +197,7 @@ export class SettingsMenu {
     this.el.append(this.auto);
     const custom = (): void => void (this.s.quality = 'perso');
     this.choice('Textures', 'textures', [[0, 'Simples'], [1, 'Moyennes'], [2, 'Fines'], [3, 'Très fines']], custom);
+    this.hint('Chaque choix change les images de tous les objets : rues, façades, mobilier, arbres, habitacle, mécanique. La carrosserie garde les siennes le plus longtemps.');
     this.choice('Ombres du soleil', 'shadows', [[0, 'Sans'], [1, 'Simples'], [2, 'Douces'], [3, 'Très douces']], custom);
     this.range('Netteté', 'sharpness', 0.5, 1, 0.05, (v) => `${Math.round(v * 100)} %`, custom);
     this.range('Distance d’affichage', 'distance', 400, 3000, 100, (v) => `${v} m`, custom);
@@ -209,7 +210,7 @@ export class SettingsMenu {
     this.toggleRow('Éclat autour des lumières vives', 'bloom', custom);
     this.toggleRow('Particules par la carte graphique', 'gpuParticles', custom);
 
-    this.hint('Minimale et Basse : la voiture garde sa qualité, le décor est simplifié, et la mécanique n’est dessinée qu’en vue mécanique.');
+    this.hint('Minimale et Basse : la voiture garde sa qualité ; le décor, l’habitacle et la lumière sont simplifiés, et la mécanique n’est dessinée qu’en vue mécanique.');
     this.toggleRow('Priorité à la fluidité', 'steady');
     this.hint('Si l’image ralentit, le jeu allège ce qui est loin, les reflets et la circulation. En qualité Minimale, sur mobile et sur les petites cartes, l’image est aussi calculée un peu plus petite, puis agrandie.');
 
@@ -237,6 +238,11 @@ export class SettingsMenu {
     this.toggleRow('Secousses de caméra', 'shake');
     this.range('Fumée et poussière', 'smoke', 0, 1.5, 0.1, (v) => (v === 0 ? 'aucune' : `${Math.round(v * 100)} %`));
 
+    if (more.dials) {
+      this.section('Voiture');
+      this.row('Compteurs').append(more.dials());
+    }
+
     this.section('Son');
     this.range('Volume général', 'volume', 0, 1, 0.05, (v) => (v === 0 ? 'coupé' : `${Math.round(v * 100)} %`));
     this.range('Moteur', 'engineSound', 0, 1.5, 0.05, (v) => `${Math.round(v * 100)} %`);
@@ -259,6 +265,18 @@ export class SettingsMenu {
         more.wheel!();
       });
       r.append(say, b);
+    }
+    if (more.homing && !touch) {
+      // même case que dans la page du volant : c'est ici qu'on la cherche d'abord
+      const { on, set } = more.homing;
+      const l = document.createElement('label');
+      l.className = 'row';
+      const i = document.createElement('input');
+      i.type = 'checkbox';
+      i.addEventListener('change', () => set(i.checked));
+      this.sync.push(() => (i.checked = on()));
+      l.append(Object.assign(document.createElement('span'), { textContent: 'Le volant revient au centre en roulant et en accélérant' }), i);
+      this.el.append(l);
     }
     if (!touch) this.hint('Une manette branchée marche toute seule : gâchettes pour accélérer et freiner, stick gauche pour tourner, A frein à main, gâchettes hautes pour les rapports, Y caméra, X vue technique.');
 

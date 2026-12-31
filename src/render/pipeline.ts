@@ -11,6 +11,8 @@ export interface ImageOptions {
   fxaa: boolean;
   /** Éclat calculé à partir du quart de l'image au lieu de la moitié : même halo, quatre fois moins de points. */
   light?: boolean;
+  /** Images intermédiaires deux fois plus légères (32 bits par pixel au lieu de 64), pour les petites cartes graphiques. */
+  thin?: boolean;
 }
 
 const VERT = /* glsl */ `
@@ -248,19 +250,22 @@ export class Pipeline {
 
   private size(w: number, h: number): void {
     const o = this.options;
-    const k = `${w}x${h}:${o.samples}:${o.ao > 0}:${o.bloom}:${o.fxaa}:${o.light}`;
+    const k = `${w}x${h}:${o.samples}:${o.ao > 0}:${o.bloom}:${o.fxaa}:${o.light}:${o.thin}`;
     if (k === this.key) return;
     this.key = k;
     for (const t of [this.hdr, this.mid, this.dist, this.half, this.aoA, this.aoB, this.ldr, ...this.down, ...this.up]) {
       t?.depthTexture?.dispose();
       t?.dispose();
     }
+    const real = this.r.extensions.has('EXT_color_buffer_float');
+    // rouge, vert et bleu sur 11, 11 et 10 bits : même plage de lumière, sans la transparence, dont ces images ne se servent pas
+    const slim: THREE.RenderTargetOptions = o.thin && real ? { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat } : {};
     const z = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     z.minFilter = z.magFilter = THREE.NearestFilter;
-    this.hdr = target(w, h, { depthBuffer: true, depthTexture: z, samples: o.samples });
-    this.mid = target(w, h, { depthBuffer: true, depthTexture: z });
+    this.hdr = target(w, h, { ...slim, depthBuffer: true, depthTexture: z, samples: o.samples });
+    this.mid = target(w, h, { ...slim, depthBuffer: true, depthTexture: z });
     // sans tampons flottants complets (vieux téléphones), des demi-flottants font l'affaire
-    const one = { type: this.r.extensions.has('EXT_color_buffer_float') ? THREE.FloatType : THREE.HalfFloatType, format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter } as const;
+    const one = { type: real && !o.thin ? THREE.FloatType : THREE.HalfFloatType, format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter } as const;
     this.dist = target(w, h, one);
     const [hw, hh] = [Math.ceil(w / 2), Math.ceil(h / 2)];
     this.half = target(hw, hh, one);
@@ -272,8 +277,8 @@ export class Pipeline {
     this.up = [];
     const levels = o.light ? LEVELS - 1 : LEVELS;
     if (o.bloom) for (let i = 0, [a, b] = o.light ? [Math.ceil(w / 4), Math.ceil(h / 4)] : [hw, hh]; i < levels && a > 4 && b > 4; i++, a = Math.ceil(a / 2), b = Math.ceil(b / 2)) {
-      this.down.push(target(a, b));
-      if (i < levels - 1) this.up.push(target(a, b));
+      this.down.push(target(a, b, slim));
+      if (i < levels - 1) this.up.push(target(a, b, slim));
     }
     this.up.length = Math.max(0, this.down.length - 1);
   }

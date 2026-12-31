@@ -32,7 +32,8 @@ export class GameScene {
   night = false;
   private readonly dynamicProps: { prop: MovingProp; mesh: THREE.Mesh }[] = [];
 
-  constructor(canvas: HTMLCanvasElement) {
+  /** @param small téléphone ou tablette : images de départ plus petites. */
+  constructor(canvas: HTMLCanvasElement, small = false) {
     const r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }); // les bords sont lissés dans la chaîne d'image
     r.debug.checkShaderErrors = import.meta.env.DEV; // jeu publié : la carte graphique n'est pas interrogée après chaque matière
     r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -63,7 +64,7 @@ export class GameScene {
     this.scene.add(this.hemi);
 
     // sol de l'aire d'essai : béton gris clair, quadrillage de 1 m, joints de 10 m
-    const gt = groundTexture();
+    const gt = groundTexture(small ? 1024 : 2048);
     const [w, d] = [PAD.x1 - PAD.x0, PAD.z1 - PAD.z0];
     gt.map.repeat.set(w / 10, d / 10);
     gt.normalMap.repeat.set(w / 10, d / 10);

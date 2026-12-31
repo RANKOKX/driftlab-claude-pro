@@ -10,10 +10,12 @@ import { SEA_Y } from './city/layout';
 import { CityMap } from './city/map';
 import { Controls } from './input/controls';
 import { Force, type Feel } from './input/force';
+import { saveProfile } from './input/wheel';
 import { TouchPad } from './input/touch';
 import { AutoQuality } from './render/autoQuality';
 import { readGpu } from './render/gpu';
 import type { BodyMode } from './render/carView';
+import { TexturePacks } from './render/texturePacks';
 import { CameraRig, type TechShot } from './render/cameras';
 import { createMaterials } from './render/materials';
 import { exportAdjustments } from './render/carModel';
@@ -47,6 +49,7 @@ import { Cloud } from './save/cloud';
 import { Store } from './save/store';
 import { AuditPanel } from './ui/auditPanel';
 import { CloudBox } from './ui/cloudBox';
+import { DashPicker } from './ui/dashPicker';
 import { DriveBar } from './ui/driveBar';
 import { PLAY, startEdition } from './ui/edition';
 import { GarageUi, type CatId } from './ui/garageUi';
@@ -100,7 +103,7 @@ async function boot(): Promise<void> {
 
     await load('Chargement de la physique…', 0.06);
     const physics = await PhysicsWorld.create();
-    const gs = new GameScene(canvas);
+    const gs = new GameScene(canvas, PLAY.touch);
     await load('Construction de la ville…', 0.14);
     const city = new City(physics, gs.renderer, gs.sunDir);
     gs.scene.add(city.group);
@@ -119,7 +122,8 @@ async function boot(): Promise<void> {
     gs.scene.add(sea.mesh, sea.plain);
     gs.addProps(physics);
     await load('Génération des pneus, jantes, freins, suspensions, moteur et carrosserie…', 0.42);
-    const mats = createMaterials(gs.renderer.capabilities.getMaxAnisotropy());
+    const mats = createMaterials(gs.renderer.capabilities.getMaxAnisotropy(), PLAY.touch ? 0.5 : 1);
+    const packs = new TexturePacks(gs.scene, Object.values(mats).flat());
     const contact = new ContactShadow();
     gs.scene.add(contact.group);
     const host = { renderer: gs.renderer, shade: city.shadow.uniforms, wind: skies.wind, heightAt: (x: number, z: number) => physics.terrain.height(x, z) };
@@ -333,10 +337,13 @@ async function boot(): Promise<void> {
       // image calculée plus petite : c'est la chaîne d'image qui l'agrandit, mieux que ne le ferait le navigateur
       const slim = PLAY.touch || s.quality === 'mini';
       auto.max = slim || gpu.tier === 0 ? 7 : 5;
+      auto.mobile = PLAY.touch && (s.quality === 'auto' || s.steady);
       gs.setSharpness(1, PIXELS[s.quality]);
       pipe.scale = clamp(s.sharpness * (d > 6 ? 0.72 : d > 5 ? 0.86 : 1), 0.45, 1);
       city.textures(s.textures, slim);
       light = s.details === 0 || PLAY.touch;
+      packs.use(slim ? 0 : s.textures === 0 ? 1 : s.textures === 1 ? 2 : 3);
+      view.cockpit.light = light;
       gs.setShadows(s.shadows);
       city.shadow.quality(s.shadows);
       contact.gain = s.shadows ? 1 : 1.55;
@@ -350,7 +357,7 @@ async function boot(): Promise<void> {
       city.life.wanted = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : 1));
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
       const mega = (gs.renderer.getPixelRatio() ** 2 * window.innerWidth * window.innerHeight) / 1e6;
-      pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2 };
+      pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2, thin: light };
       skies.air.steps = d > 1 || visit.inside ? 0 : [0, 16, 28][s.volumes];
       skies.clouds.quality(slim ? 384 : [512, 768, 1024][s.volumes], slim ? 24 : [32, 52, 76][s.volumes], [100, 64, 100][s.volumes]);
       skies.haze(s.distance * (d > 3 ? 0.8 : 1));
@@ -388,7 +395,7 @@ async function boot(): Promise<void> {
     const report = (s: Settings): void => {
       const card = gpu.soft ? '⚠ Le navigateur dessine avec le processeur : active l’accélération matérielle dans ses paramètres, puis relance-le.' : `Carte graphique : ${gpu.name}.`;
       const pick = s.quality === 'auto' ? ` Auto part de la qualité ${start}.` : '';
-      menu.setAuto(`${card}${pick} ${Math.round(auto.fps)} images par seconde${auto.drop ? `, décor allégé (${auto.drop} sur ${auto.max})` : ''}.`);
+      menu.setAuto(`${card}${pick} ${Math.round(auto.fps)} images par seconde${auto.half ? ', cadence régulière' : ''}${auto.drop ? `, décor allégé (${auto.drop} sur ${auto.max})` : ''}.`);
     };
     let planarOn = true;
     let touchSteer = '';
@@ -408,10 +415,14 @@ async function boot(): Promise<void> {
       }
       skies.set(name, s.hour === 'nuit' ? skies.hour : s.hour, first);
     };
+    /** Compteurs à aiguilles ou à écran, choisis voiture par voiture. */
+    const dashes = new DashPicker(() => ({ id: ride.config.id, electric: !!vehicle.power }), (on) => (view.cockpit.digital = on));
     const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }], new CloudBox(cloud).el, {
       wheel: () => wheelPage.show(),
       wheelState: () => (!controls.wheel.profile.steer ? 'non réglé' : !controls.wheel.profile.on ? 'désactivé' : !controls.wheel.present ? 'débranché' : { moteur: 'retour de force actif', manette: 'mode manette, sans retour de force', absent: 'branché', impossible: 'branché', 'a activer': 'retour de force à activer', 'sans moteur': 'sans retour de force' }[force.state]),
       version: () => (location.href = location.pathname),
+      homing: { on: () => controls.wheel.profile.recenter, set: (on) => ((controls.wheel.profile.recenter = on), saveProfile(controls.wheel.profile)) },
+      dials: () => dashes.chips('choice', ''),
     });
     const wheelNote = PLAY.touch ? null : new WheelNote(controls.wheel, force, wheelPage);
     const play = PLAY.lab ? null : new PlayHud();
@@ -449,6 +460,8 @@ async function boot(): Promise<void> {
     /** Branche la voiture du moment sur tout ce qui l'entoure : lumières, ombres, reflets, caméras, étiquettes, sons. */
     const mount = (): void => {
       ({ vehicle, view, windshield } = ride);
+      packs.car(view.stuff);
+      dashes.sync();
       setModes();
       gs.scene.add(view.root, view.looseWheels, view.glow.floor);
       gs.tintBeams(ride.config.beam);
@@ -550,6 +563,8 @@ async function boot(): Promise<void> {
     /** Nouvelle couleur, sans reconstruire : tout ce qui se voit, et ce qui s'entend. */
     const repaint = (c: CarConfig): void => {
       view.recolor(c);
+      packs.car(view.stuff);
+      packs.use();
       gs.tintBeams(c.beam);
       driveFx.smokeTint = c.smoke;
       sound.dress(c);
@@ -560,7 +575,12 @@ async function boot(): Promise<void> {
       const yaw = Math.atan2(-vehicle.ch.fwd.z, vehicle.ch.fwd.x);
       const ground = p.y - vehicle.spec.cgHeight;
       const sys = tech;
-      const next = await Ride.build(shop, config);
+      packs.lend(); // la nouvelle voiture copie des matières entières, pas leur version allégée
+      const next = await Ride.build(shop, config).catch((err: unknown) => {
+        packs.car(view.stuff);
+        packs.use();
+        throw err;
+      });
       if (sys) setTech(null);
       const old = ride;
       ride = next;
@@ -776,6 +796,7 @@ async function boot(): Promise<void> {
       canvas,
       import.meta.env.BASE_URL,
     );
+    dashes.attach(document.getElementById('garage'));
     const invite = document.createElement('button');
     invite.id = 'gsign';
     invite.type = 'button';
@@ -869,12 +890,14 @@ async function boot(): Promise<void> {
         speed: vehicle.speed,
         lock: vehicle.steering.lock,
         slide: drift(),
+        gas: vehicle.throttleEff,
         heavy: clamp((jolt - 700) / 5200, 0, 1) + clamp((slide - 0.16) / 0.25, 0, 0.35) + (vehicle.crash.total > 2000 ? 1 : 0),
         fine: (vehicle.brakes.absActive.some(Boolean) ? 0.6 : 0) + (vehicle.engine.fuelCut ? 0.4 : 0) + 0.3 * spin,
       };
     };
 
     const frame = (now: number): void => {
+      if (auto.half && now - last < 30) return void requestAnimationFrame(frame); // téléphone à la peine : une image sur deux, bien régulière
       const raw = (now - last) / 1000;
       const dt = (FRAME.dt = clamp(raw, 0, 0.05));
       last = now;
@@ -1011,6 +1034,7 @@ async function boot(): Promise<void> {
       view.plain = visit.active ? 0 : light ? 2 : PLAY.lab ? 0 : 1;
       city.ahead = rig.mode === 1 ? 2 : light ? 1 : 0;
       view.setDetail(gs.camera.position.distanceTo(pos), rig.mode === 1);
+      packs.watch(dt);
       view.update(pos, quat, simDt, rate, PHYSICS_DT - acc);
       if (hall) {
         room.update(dt);
@@ -1030,7 +1054,7 @@ async function boot(): Promise<void> {
       const floor = hall ? ROOM.y : low < Infinity ? low : Math.max(city.floor(pos.x, pos.z), pos.y - 6);
       fx.ground = shards.ground = floor;
       contact.update(vehicle, pos, quat, floor);
-      view.cockpit.screenRate = screen.open ? 14 : rig.mode === 1 ? 10 : 3;
+      view.cockpit.screenRate = screen.open ? 14 : rig.mode === 1 ? 10 : light ? 0.5 : 3;
       view.glow.update(dt, vehicle, gs.night || hall, pos, quat, floor);
       // tombée à l'eau ou sortie du monde
       if (vehicle.flotation.drowned !== drowned) {

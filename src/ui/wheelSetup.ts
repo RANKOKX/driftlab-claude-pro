@@ -167,7 +167,7 @@ export class WheelSetup {
   /** Reprend tout depuis le début. */
   private begin(): void {
     const old = (this.before = structuredClone(this.draft));
-    this.draft = { ...blankProfile(), range: old.range, force: old.force, motor: old.motor };
+    this.draft = { ...blankProfile(), range: old.range, force: old.force, recenter: old.recenter, center: old.center, motor: old.motor };
     this.taken = [];
     this.full = true;
     this.queue = ['mode', 'gauche', 'droite', 'centre', 'quart', 'throttle', 'brake', 'clutch', 'boite', 'essai'];

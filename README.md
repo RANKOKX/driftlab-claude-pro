@@ -12,6 +12,14 @@ npm test           # tests de formules et de géométrie (aucune partie lancée)
 npm run build      # production dans dist/
 ```
 
+## Version Windows
+
+`DriftLab.exe` : un seul fichier, sans installation. Il contient le jeu et l'ouvre dans sa propre fenêtre avec le moteur d'Edge (présent sur tous les Windows 10 et 11) ou de Chrome, donc avec la manette, le volant à retour de force et la carte graphique la plus forte de l'ordinateur. Les voitures et les réglages sont gardés dans `%LOCALAPPDATA%\DriftLab`. `F11` : plein écran.
+
+Pour le fabriquer : double-clic sur **Creer la version Windows.bat** dans le dossier du projet (il faut [Node.js](https://nodejs.org/fr/download), gratuit). Le programme arrive dans `windows/pret/`. Le lanceur est écrit en Go (`windows/lanceur/`) ; le jeu, collé à sa suite par `windows/assembler.mjs`.
+
+Le programme n'est pas signé : au premier lancement, Windows affiche « Windows a protégé votre ordinateur ». Cliquer sur « Informations complémentaires », puis « Exécuter quand même ».
+
 ## Menu de lancement et versions
 
 À l'arrivée, le jeu propose la connexion Google, puis **PC** ou **Version mobile**.
@@ -37,7 +45,7 @@ Un bâtiment de 76 × 44 m au bord du boulevard, 60 m après le départ, avec qu
 - **Géométrie** : carrossage, voies, fermeté, équilibre avant/arrière, répartition de freinage, pression des pneus.
 - **Style** : kits carrosserie, capot et rétroviseurs à part, coffre, galerie, rampe de LED ou surfs sur le toit, sorties d'échappement, lettrage des pneus, fumée de couleur.
 - **Lumières et sons** : LED d'habitacle et sous la caisse, couleur des phares, feux fumés, lignes d'échappement, klaxons.
-- **Intérieur** : quatre volants, baquets et harnais, surpiqûres.
+- **Intérieur** : compteurs à aiguilles ou écran numérique (en automatique, l'écran va aux hybrides et aux électriques), quatre volants, baquets et harnais, surpiqûres.
 - **Décor** : le hall aussi se change (sol, murs, lumière, enseigne au néon) ; les voitures enregistrées s'affichent au mur.
 - **Peinture** : 24 teintes ou couleur libre, 9 finitions, 28 motifs (bandes, flammes, camouflage, tigre, carbone forgé, bois, rouille, galaxie, néon…) avec deuxième couleur et taille réglable, numéro de course.
 - Chaque pièce porte ses vraies caractéristiques : la fiche de la voiture en est calculée, puis un essai est réellement conduit en arrière-plan (0 à 100, 400 mètres, freinage).
@@ -50,6 +58,10 @@ L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, 
 - **Énergie** : une hybride choisit entre recharge, électrique ou les deux, avec les flux en direct ; les autres voient leur puissance et leur consommation.
 - **Roues** : couple reçu par chaque roue ; avec quatre roues motrices, répartition automatique, ponts bloqués ou deux roues.
 - **Carte**, **Voiture** (pneus, phares, portières, vitres, nitro) et **Lumière** (couleur et effet des LED).
+
+## Compteurs
+
+Au garage, onglet Intérieur, ou dans Réglages → Voiture : **aiguilles**, **écran numérique**, ou **automatique**. Le choix est propre à chaque voiture et s'applique tout de suite. L'écran montre à gauche le régime, ou la puissance et l'énergie récupérée ; au milieu la vitesse ; à droite le carburant, la batterie, ou les deux pour une hybride, avec l'autonomie calculée d'après ce que la voiture consomme vraiment.
 
 ## Stations-service
 
@@ -83,7 +95,7 @@ Réglages → Commandes → **Volant, pédales et boîte**, ou directement depui
 
 **Retour de force.** « Activer le retour de force » ouvre la liste du navigateur : choisir le volant. Le jeu coupe alors le ressort propre du volant et envoie le couple de la colonne de direction simulée. Un essai trouve tout seul le bon sens du moteur. Trois forces (légère, normale, ferme) et un réglage fin ; le volant est libre à l'arrêt, dans les menus, et dès que le jeu ne répond plus. Le navigateur peut redemander l'accord quand on rebranche le volant : un bandeau le propose en jeu. Moteurs compris : norme PID (la plupart des volants récents en D-Input) et Logitech classiques (DFGT, G25, G27, G29…).
 
-**Retour au centre.** Case cochée au départ, sous le retour de force : en roulant, le volant revient tout seul vers le milieu après un virage (plein effet vers 35 km/h). Il reste où il est à l'arrêt, et s'efface en dérapage pour laisser les pneus emmener le contre-braquage. Sa force se règle à part. Il demande le mode force, et une force qui ne soit pas « Coupée ».
+**Retour au centre.** Case cochée au départ, sous le retour de force : en roulant, le volant revient tout seul vers le milieu après un virage (plein effet vers 35 km/h, dès 18 km/h en accélérant). La même case est dans Réglages → Commandes. Il reste où il est à l'arrêt, et s'efface en dérapage pour laisser les pneus emmener le contre-braquage. Sa force se règle à part. Il demande le mode force, et une force qui ne soit pas « Coupée ».
 
 **Vibrations.** Coupées au départ. Activées, ce sont de courtes secousses sur les chocs et l'ABS, jamais une vibration tenue.
 
@@ -126,7 +138,7 @@ La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, mont
 - La mer a de vraies vagues : la voiture y flotte, se remplit d'eau, puis coule. `R` pour revenir.
 
 ### Réglages (Échap)
-Qualité (auto, minimale, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. De basse à ultra, l'image est calculée en entier. En minimale et sur mobile, elle est calculée plus petite puis agrandie avec un ravivage des détails ; sur une carte graphique faible, ce n'est que le dernier recours. En minimale, basse et sur mobile, la mécanique n'est dessinée qu'en vue mécanique, et la ville est détaillée devant la voiture, là où le volant l'emmène, plutôt que derrière. En qualité auto, ou avec **Priorité à la fluidité**, si l'image ralentit, le jeu allège d'abord les reflets et les rétroviseurs, puis les creux assombris et la brume, puis le détail lointain et la circulation. La carte graphique utilisée et le nombre d'images par seconde s'affichent sous le choix de qualité.
+Qualité (auto, minimale, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines ; le choix change les images de tous les objets, du trottoir au tableau de bord, et allège l'éclairage du décor), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. De basse à ultra, l'image est calculée en entier. En minimale et sur mobile, elle est calculée plus petite puis agrandie avec un ravivage des détails ; sur une carte graphique faible, ce n'est que le dernier recours. En minimale, basse et sur mobile, la mécanique n'est dessinée qu'en vue mécanique, et la ville est détaillée devant la voiture, là où le volant l'emmène, plutôt que derrière. En qualité auto, ou avec **Priorité à la fluidité**, si l'image ralentit, le jeu allège d'abord les reflets et les rétroviseurs, puis les creux assombris et la brume, puis le détail lointain et la circulation. La carte graphique utilisée et le nombre d'images par seconde s'affichent sous le choix de qualité.
 
 ## Contrôles
 

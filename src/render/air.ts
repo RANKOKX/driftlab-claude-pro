@@ -34,9 +34,12 @@ vec4 airTo(vec3 d, float t, bool sky) {
   vec3 T = sky ? vec3(1.0) : exp(-uHaze * t);
   vec3 far = mix(skyAt(vec3(d.x, max(d.y, 0.025), d.z)), uGrey.rgb, uGrey.a);
   vec3 add = far * (1.0 - T);
-  float m = exp(-mistDepth(uCam.y, d.y, sky ? 30000.0 : t));
-  vec3 fog = mistLight(dot(d, uSunDir), uCam.y) * 0.55 + uSkyLight; // en ville, la moitié de la brume est à l'ombre
-  add = add * m + fog * (1.0 - m);
+  float m = 1.0;
+  if (uMist.x > 1e-7) { // air pur : rien à calculer
+    m = exp(-mistDepth(uCam.y, d.y, sky ? 30000.0 : t));
+    vec3 fog = mistLight(dot(d, uSunDir), uCam.y) * 0.55 + uSkyLight; // en ville, la moitié de la brume est à l'ombre
+    add = add * m + fog * (1.0 - m);
+  }
   float a = dot(T, vec3(0.3, 0.5, 0.2)) * m;
   float s = uStudio.w * t; s = exp(-s * s);
   return vec4(mix(uStudio.rgb, add, s), a * s);

@@ -111,7 +111,7 @@ describe('réglages', () => {
     expect(q.drop).toBe(DROPS);
     run(60, 900);
     expect(q.drop).toBe(0);
-    for (const p of Object.values(PRESETS)) expect(p.sharpness).toBeGreaterThanOrEqual(0.75);
+    for (const p of Object.values(PRESETS)) expect(p.sharpness).toBe(1);
   });
   it('chaque préréglage est complet et de plus en plus exigeant', () => {
     const { basse, moyenne, haute, ultra } = PRESETS;

@@ -44,6 +44,7 @@ import { wetPaint } from './wet';
 import { SeeThrough } from './seeThrough';
 import type { Shell } from './shell';
 import { createTechMaterials, type TechMaterials } from './techMaterials';
+import type { Stuff } from './texturePacks';
 import { TireShape } from './tireShape';
 
 /** 0 carrosserie (réglable de pleine à transparente), 1 sans carrosserie, 2 mécanique seule. */
@@ -1120,6 +1121,45 @@ export class CarView {
   /** Qualité basse : l'habitacle ne garde que le volant, les compteurs et l'écran. */
   trimmed = false;
 
+  /** Toutes les matières de cette voiture, par famille : c'est là que les packs de textures travaillent. */
+  get stuff(): Stuff {
+    const [body, cabin, works] = [new Set<THREE.Material>(), new Set<THREE.Material>(), new Set<THREE.Material>()];
+    const put = (to: Set<THREE.Material>, m: THREE.Material | THREE.Material[] | undefined, unless?: Set<THREE.Material>): void => {
+      for (const q of m ? (Array.isArray(m) ? m : [m]) : []) if (!unless?.has(q)) to.add(q);
+    };
+    const all = (to: Set<THREE.Material>, o: THREE.Object3D, unless?: Set<THREE.Material>): void => o.traverse((k) => put(to, (k as THREE.Mesh).material, unless));
+    for (const o of this.interior) put(cabin, o.material);
+    all(cabin, this.cockpit.group);
+    all(cabin, this.cabinGroup);
+    // ce que l'on voit du dehors : tôles, vitres, feux, pneus, jantes et disques
+    for (const s of this.skins) if (!s.trim) put(body, s.mat);
+    for (const c of this.corners) all(body, c.wheel);
+    for (const o of this.root.children) if (o !== this.cockpit.group && o !== this.cabinGroup && o !== this.mechGroup) all(body, o, cabin);
+    all(works, this.mechGroup);
+    all(works, this.drivelineGroup);
+    for (const o of this.mech.outer) all(works, o);
+    for (const q of Object.values(this.tech)) put(works, q as THREE.Material);
+    return { roots: [this.root, this.looseWheels], body, cabin, works };
+  }
+
+  /**
+   * Qualités basses, vu du siège : un pare-brise propre couvre tout l'écran, et la carte graphique le calcule en entier pour une teinte à peine visible.
+   * Tant qu'il est intact, les vitres ne sont plus dessinées depuis l'habitacle.
+   */
+  private airy: THREE.Mesh[] | null = null;
+  private openGlass(): void {
+    const on = this.inside && this.trimmed && !this.technical && this.v.windshieldOk;
+    if (on === !!this.airy) return;
+    if (on) {
+      const g = this.glazing;
+      this.airy = g ? [g.windshield, ...g.windows] : [];
+      for (const q of this.airy) q.layers.mask = 0;
+    } else {
+      for (const q of this.airy!) q.layers.mask = 1;
+      this.airy = null;
+    }
+  }
+
   /** Vitres : fumées vues du dehors, presque claires vues du siège, noircies par un incendie. */
   private tint(): void {
     const g = this.gen?.coats.glass;
@@ -1144,6 +1184,8 @@ export class CarView {
     // qualité basse : du siège, le poste garde ses compteurs, son écran et son volant ; pédales, leviers et boutons ne sont plus dessinés
     this.cockpit.fine.visible = n > 0 && !(this.trimmed && inside);
     this.cockpit.dash.visible = n > 0;
+    this.cockpit.close = inside || distance < 1.6;
+    this.openGlass();
     if (n === this.lod) return;
     this.lod = n;
     // de loin, l'ombre d'une roue est celle de son pneu et de sa jante : inutile d'y ajouter disque, étrier et fusée
