@@ -15,14 +15,8 @@ jobs:
           cp -a .github /tmp/github-backup
           rm -rf /tmp/x && mkdir /tmp/x
           unzip -o "browser-download-20261231T112950.694806749Z-0-driftlab-modifs.zip" -d /tmp/x
-          src=/tmp/x
-          entries=$(ls -A /tmp/x | wc -l)
-          if [ ! -f /tmp/x/package.json ] && [ "$entries" = "1" ]; then
-            inner=$(find /tmp/x -mindepth 1 -maxdepth 1 -type d)
-            if [ -n "$inner" ]; then src="$inner"; fi
-          fi
-          test -f "$src/package.json"
-          cp -a "$src"/. .
+          find /tmp/x -type f | sort
+          cp -a /tmp/x/. .
           rm -rf .github
           cp -a /tmp/github-backup .github
           mkdir -p public
