@@ -1,5 +1,6 @@
 name: extract-upload
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ['*.zip']
@@ -20,14 +21,7 @@ jobs:
           cp public/firebase-config.js /tmp/firebase-config.js.bak
           mkdir -p /tmp/extract
           for z in *.zip; do echo "ZIP: $z"; unzip -l "$z" | head -n 100; unzip -o "$z" -d /tmp/extract; rm "$z"; done
-          SRC=/tmp/extract
-          if [ ! -f "$SRC/package.json" ]; then
-            FOUND=$(find /tmp/extract -maxdepth 2 -name package.json | head -n 1)
-            test -n "$FOUND"
-            SRC=$(dirname "$FOUND")
-          fi
-          echo "Source: $SRC"
-          rsync -a --exclude='.git/' --exclude='node_modules/' --exclude='dist/' --exclude='.github/workflows/extract.yml' "$SRC"/ ./
+          rsync -a --exclude='.git/' --exclude='node_modules/' --exclude='dist/' --exclude='.github/workflows/extract.yml' /tmp/extract/ ./
           mkdir -p public
           cp /tmp/firebase-config.js.bak public/firebase-config.js
           rm -f .github/workflows/extract.yml
