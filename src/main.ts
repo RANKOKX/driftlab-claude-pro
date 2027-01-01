@@ -1012,7 +1012,7 @@ async function boot(): Promise<void> {
     let byShow = false;
     let kickAt = 0;
     /** Systèmes techniques montrés avec certaines pièces : on voit ce que l'on choisit, en marche. */
-    const STUDY: Partial<Record<CatId | 'accueil', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
+    const STUDY: Partial<Record<CatId | 'accueil' | 'options', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
     const study = (sys: System | null): void => {
       if (sys === studied && sys === null) return;
       studied = sys;
@@ -1037,7 +1037,7 @@ async function boot(): Promise<void> {
         const s = ui3d.shots[sys] ?? WIDE;
         return { ...s, dist: s.dist * (sys === 'moteur' || sys === 'transmission' ? 1 : clamp(0.52 / ui.room, 1, 1.55)) };
       }
-      const at: Partial<Record<CatId | 'accueil', TechShot>> = {
+      const at: Partial<Record<CatId | 'accueil' | 'options', TechShot>> = {
         accueil: { target: [0.1, -0.12, 0], az: 36, el: 8, dist: 1.5 * k + 0.35 },
         caisse: { target: [0, -0.12, 0], az: 40, el: 9, dist: 1.52 * k + 0.4 },
         peinture: { target: [0, -0.1, 0], az: 58, el: 13, dist: 1.36 * k + 0.4 },
