@@ -302,7 +302,7 @@ export class CarView {
   private buildFuelTank(): void {
     const { m, v } = this;
     const spec = v.spec.fuel;
-    const f = buildTank(v, portsOf(v).carburant, this.rooms);
+    const f = buildTank(v, portsOf(v).carburant ?? undefined, this.rooms);
     const FU: System[] = ['carburant'];
     const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
     shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
@@ -916,7 +916,7 @@ export class CarView {
     if (!on || this.bay.userData.built) return;
     this.bay.userData.built = true;
     this.bay.geometry.dispose();
-    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block() : null);
+    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block : null);
   }
   private bare = true;
   private expose(on: boolean): void {
