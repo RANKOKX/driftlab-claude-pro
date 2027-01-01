@@ -1,0 +1,61 @@
+name: Fix TS multijoueur
+on:
+  push:
+    paths:
+      - '.github/workflows/fix.yml'
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Apply minimal fixes
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def rep(path, old, new):
+              p = pathlib.Path(path)
+              t = p.read_text()
+              assert old in t, (path, old)
+              p.write_text(t.replace(old, new, 1))
+              print('fixed', path)
+          rep('src/main.ts', "Partial<Record<CatId | 'accueil', System>>", "Partial<Record<CatId | 'accueil' | 'options' | 'decor', System>>")
+          rep('src/render/carView.ts', 'buildTank(v, portsOf(v).carburant,', 'buildTank(v, portsOf(v).carburant ?? undefined,')
+          rep('src/render/carView.ts', 'this.mech.ports.block()', 'this.mech.ports.block')
+          p = pathlib.Path('firestore.rules')
+          t = p.read_text()
+          if '/salons/' not in t:
+              lines = [
+                  '    match /salons/{code} {',
+                  '      allow get: if request.auth != null;',
+                  "      allow create: if request.auth != null && code.matches('^[0-9]{6}$') && request.resource.data.hote == request.auth.uid;",
+                  '      allow update: if request.auth != null && resource.data.hote == request.auth.uid && request.resource.data.hote == request.auth.uid;',
+                  '      allow delete: if request.auth != null && resource.data.hote == request.auth.uid;',
+                  '      match /invites/{uid} {',
+                  '        allow read, write: if request.auth != null && request.auth.uid == uid;',
+                  '        allow read, write: if request.auth != null && request.auth.uid == get(/databases/$(database)/documents/salons/$(code)).data.hote;',
+                  '      }',
+                  '    }',
+              ]
+              t = t.rstrip()
+              assert t.endswith('  }\n}')
+              t = t[:-5] + '\n'.join(lines) + '\n  }\n}\n'
+              p.write_text(t)
+              print('fixed firestore.rules')
+          PY
+      - run: npm ci
+      - run: npm run build
+      - name: Commit fixes
+        run: |
+          rm -f .github/workflows/fix.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --quiet || git commit -m "Corriger les erreurs TS du multijoueur et synchroniser firestore.rules"
+          git push
