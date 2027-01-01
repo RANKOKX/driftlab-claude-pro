@@ -1,0 +1,24 @@
+.x-parts { margin-top:28px; padding-top:2px; border-top:1px solid var(--line); }
+.x-parts h2 { margin-top:18px !important; font-size:18px !important; }
+#garage .x-jump { display:block; width:100%; margin:10px 0 4px; padding:9px 12px; border:1px dashed rgba(255,255,255,.28); border-radius:11px; background:transparent; font-size:13px; line-height:1.4; text-align:left; }
+#garage .x-jump:hover { border-color:var(--accent); }
+.x-parts .g-opt .g-txt b { font-size:14px; }
+.x-val { max-width:46%; font-size:12.5px; line-height:1.4; }
+.x-val span { display:block; }
+.x-sum { display:grid; grid-template-columns:auto 1fr; margin:0; font-size:13.5px; }
+.x-sum dt { padding:5px 10px 5px 0; color:var(--dim); border-top:1px solid rgba(255,255,255,.08); }
+.x-sum dd { margin:0; padding:5px 0; text-align:right; font-weight:650; font-variant-numeric:tabular-nums; border-top:1px solid rgba(255,255,255,.08); }
+.x-sum dd small { margin-right:7px; font-weight:400; color:var(--dim); }
+.x-foot { margin-top:10px !important; }
+/* onglet Options : sa page couvre celle du garage, qui attend dessous */
+.x-options { position:absolute; inset:0; background:rgba(12,15,20,.98); }
+#garage[data-options] .g-data { display:none; }
+.x-options .g-opt .g-txt b { font-size:14px; }
+#garage .x-options .g-opt:disabled { opacity:1; border-style:dashed; background:transparent; }
+.x-options .g-opt:disabled b, .x-options .g-opt:disabled .x-val { color:var(--dim); }
+.x-options .g-opt:disabled small { color:#f3dcb0; }
+.x-parts .g-btn { margin-top:4px; }
+/* ce qui ne va pas avec la voiture reste lisible : c'est là qu'est écrit pourquoi */
+#garage .x-parts .g-opt:disabled { opacity:1; border-style:dashed; background:transparent; }
+.x-parts .g-opt:disabled b, .x-parts .g-opt:disabled .x-val { color:var(--dim); }
+.x-parts .g-opt:disabled small { color:#f3dcb0; }

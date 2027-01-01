@@ -15,6 +15,7 @@ import { TouchPad } from './input/touch';
 import { faults } from './faults';
 import { AutoQuality } from './render/autoQuality';
 import { Dolly } from './render/dolly';
+import { HeadUp } from './render/headUp';
 import { readGpu } from './render/gpu';
 import { GpuClock } from './render/gpuClock';
 import { chooseInk } from './render/ink';
@@ -54,6 +55,10 @@ import { GarageRoom, ROOM } from './garage/room';
 import { closeUp } from './garage/closeUp';
 import { GARAGE_PLACE, GarageSite } from './garage/site';
 import { GarageVisit, HOME } from './garage/visit';
+import { displayOf, hasOption, sheetOf, total, type CarFacts, type Option } from './garage/extras';
+import { Fitting, factsOf } from './garage/fitting';
+import { drawGuide } from './pilot/guide';
+import { Pilot } from './pilot/pilot';
 import { Ride, type Workshop } from './ride';
 import { Cloud } from './save/cloud';
 import { Store } from './save/store';
@@ -61,6 +66,11 @@ import { AuditPanel } from './ui/auditPanel';
 import { CloudBox } from './ui/cloudBox';
 import { DashPicker } from './ui/dashPicker';
 import { Diagnostic, type Fact } from './ui/diagnostic';
+import { Deck, type Tile } from './ui/deck';
+import { touchDeck } from './ui/deckTouch';
+import { Equipment } from './ui/equipment';
+import { ExtrasPanel } from './ui/extrasPanel';
+import { OptionsTab } from './ui/optionsTab';
 import { Loading } from './ui/loading';
 import { PanelFit } from './ui/fit';
 import { LEAN } from './ui/lean';
@@ -373,7 +383,42 @@ async function boot(): Promise<void> {
       } else if (!PLAY.lab && vehicle.assisted && still < 0.15 && q.throttle < 0.04 && q.brake < 0.04) held = true;
       return held ? { ...q, handbrake: 1 } : q;
     };
+    /** Pilote automatique : une option de la voiture, qui demande où aller sur la carte et y conduit. */
+    let manual = false;
+    const pilot = new Pilot({
+      town: () => ({ roads: city.roads, signals: city.signals, group: city.life.group, cars: () => city.life.traffic.cars }),
+      clear: (from, dir, max) => physics.clearance(from, dir, max),
+      say: (text, ms) => hud.notify(text, ms),
+      wet: () => physics.wet,
+      changed: (on) => {
+        // il conduit en boîte automatique, et rend la voiture comme il l'a trouvée
+        if (on) (manual = !vehicle.assisted), (vehicle.assisted = true);
+        else if (manual) vehicle.assisted = false;
+        view.cockpit.refreshDeck();
+      },
+    });
+    /** La carte est ouverte pour choisir où il doit aller, et non pour s'y transporter. */
+    let aiming = false;
+    let picked = false;
+    const aim = document.createElement('div');
+    aim.id = 'aim';
+    aim.setAttribute('role', 'status');
+    document.body.append(aim);
+    const choose = (): void => {
+      if (visit.active) return hud.notify('Le pilote automatique se lance sur la route, pas au garage.', 2800);
+      if (screen.open) screen.toggle(false);
+      aiming = true;
+      aim.textContent = pilot.net ? 'Pilote automatique : touche l’endroit où aller' : 'Pilote automatique : relevé des rues…';
+      if (!maps.open) maps.toggle();
+      // la première fois, les rues sont relevées une fois la carte affichée : une à deux secondes sur un téléphone
+      window.setTimeout(() => {
+        faults.run('pilote automatique', () => void pilot.ready());
+        aim.textContent = 'Pilote automatique : touche l’endroit où aller';
+      }, 80);
+    };
+
     const travel = (p: Place, clean = true): void => {
+      pilot.stop();
       held = true;
       home = p;
       city.life.makeRoom(p.x, p.z);
@@ -393,6 +438,13 @@ async function boot(): Promise<void> {
     };
     const map = new CityMap(city.plan);
     const maps = new MapPanel(map, (p) => {
+      if (aiming) {
+        aiming = false;
+        picked = true;
+        if (PLAY.lab && !vehicle.engine.ignition) controls.tap('i');
+        faults.run('pilote automatique', () => void pilot.go(vehicle, p));
+        return;
+      }
       travel(p);
       if (tech) setTech(null);
     }, canvas);
@@ -572,6 +624,8 @@ async function boot(): Promise<void> {
         ['Carrosserie', `${count(paint)} points pour la tôle peinte, ${count(points)} avec l’habitacle et les garnitures (${count(triangles)} triangles), palier ${MESH.level} sur 5`],
         ['Écran', `${pace.known ? `${Math.round(pace.hertz)} rafraîchissements par seconde${pace.steady ? '' : ' (cadence variable)'}` : 'pas encore mesuré'}, une image calculée ${pace.every === 1 ? 'à chaque fois' : `toutes les ${pace.every} fois`}${pace.ahead ? ', avec une image d’avance' : ''}`],
         ...(ink ? [['Écrans de bord', `${ink.card.toFixed(1).replace('.', ',')} ms par la carte graphique, ${ink.core.toFixed(1).replace('.', ',')} ms par le processeur : ${ink.soft ? 'dessinés par le processeur' : 'dessinés par la carte'}`] as const] : []),
+        ['Pilote automatique', pilot.report],
+        ['Pièces complémentaires', `${fitting.report}${gear.size ? ` ; options : ${[...gear].join(', ')}` : ''} ; boîte ${fitting.facts.box}, ${fitting.facts.gears} rapports`],
         ['Pannes rattrapées', faults.list.length ? faults.list.map((f) => `${f.where} (${f.count} fois) : ${f.text}`).join(' ; ') : 'aucune'],
       ];
     };
@@ -599,10 +653,127 @@ async function boot(): Promise<void> {
     };
     /** Compteurs à aiguilles ou à écran, et affichage de cet écran, choisis voiture par voiture. */
     const dashes = new DashPicker(() => ({ id: ride.config.id, electric: !!vehicle.power }), (d) => (view.cockpit.gauges = d));
+    /** Pièces complémentaires de la voiture du moment, et ses options : choisies au garage, voiture par voiture, par-dessus le catalogue. */
+    const factsNow = (): CarFacts => factsOf(vehicle, !!portsOf(vehicle).charge, { made: !!view.gen, roof: view.gen?.roofing ?? 'impossible' });
+    let fitting = new Fitting(vehicle, factsNow());
+    const gear = new Set<Option>();
+    /** Options éteintes d'un appui sur l'écran de la voiture : elles y restent affichées, et se rallument de même. */
+    const asleep = new Set<Option>();
+    const has = (o: Option): boolean => gear.has(o) && !asleep.has(o);
+    const fitAll = (): void => {
+      const sheet = sheetOf(ride.config.id);
+      fitting.fit(total(sheet, fitting.facts));
+      gear.clear();
+      for (const o of sheet.options) if (hasOption(sheet, o, fitting.facts)) gear.add(o);
+      for (const o of asleep) if (!gear.has(o)) asleep.delete(o);
+      equipment.mount(vehicle);
+    };
+    /** Vitres électrochromes : claires, teintées ou sombres, et où elles en sont ; elles mettent une seconde ou deux à changer. */
+    const shades = [0.12, 0.48, 0.9] as const;
+    let shade = 0;
+    let dim: number = shades[0];
+    const tintGlass = (dt: number): void => {
+      dim += (shades[shade] - dim) * (1 - Math.exp(-2.5 * dt));
+      if (Math.abs(shades[shade] - dim) < 0.004) dim = shades[shade];
+      view.dimmed = gear.has('vitres') ? dim : null;
+    };
+    /** Ce que montre et commande l'écran de la voiture : les options choisies au garage, et elles seules. */
+    const tiles = (): Tile[] => {
+      const out: Tile[] = [];
+      const add = (id: string, name: string, state: string, on: boolean, act: () => void): void => void out.push({ id, name, sign: id, state, on, act: () => (act(), view.cockpit.refreshDeck()) });
+      const flip = (id: Option): void => {
+        const on = !asleep.has(id);
+        if (gear.has(id)) add(id, { 'une-pedale': 'Une pédale', radar: 'Radar', 'tete-haute': 'Tête haute', temoins: 'Témoins' }[id as string] ?? id, on ? 'En marche' : 'Coupé', on, () => void (on ? asleep.add(id) : asleep.delete(id)));
+      };
+      if (gear.has('pilote')) add('pilote', 'Pilote auto', pilot.goal ? pilot.goal.name || 'En route' : 'Où aller ?', pilot.active, () => (pilot.active ? pilot.stop('Pilote automatique coupé.') : choose()));
+      const sun = view.gen?.sun;
+      if (sun) add('toit-ouvrant', 'Toit ouvrant', sun.target > 0.5 ? 'Ouvert' : sun.target > 0 ? 'Entrouvert' : 'Fermé', sun.target > 0, () => (sun.target = sun.target > 0.5 ? 0 : sun.target > 0 ? 1 : 0.14));
+      if (gear.has('vitres')) add('vitres', 'Vitres', ['Claires', 'Teintées', 'Sombres'][shade], shade > 0, () => (shade = (shade + 1) % 3));
+      if (gear.has('regulateur')) {
+        const { held } = equipment;
+        for (const by of ['regulateur', 'limiteur'] as const) add(by, by === 'regulateur' ? 'Régulateur' : 'Limiteur', held?.by === by ? `${Math.round(held.speed * 3.6)} km/h` : 'Coupé', held?.by === by, () => equipment.toggle(by));
+      }
+      for (const o of ['une-pedale', 'radar', 'tete-haute', 'temoins'] as const) flip(o);
+      // dans les portes et le plancher : rien à commander, mais elle est là
+      if (gear.has('insonorisation')) add('insonorisation', 'Insonorisation', 'Toujours active', true, () => undefined);
+      return out;
+    };
+    /** Carte autour de la voiture. Sans grossissement demandé, celui que la carte prend d'elle-même. */
+    const chart = (c: CanvasRenderingContext2D, w: number, h: number, v: typeof vehicle, zoom?: number): void => {
+      const at = [c, w, h, v.ch.pos.x, v.ch.pos.z, Math.atan2(-v.ch.fwd.z, v.ch.fwd.x)];
+      (map.draw as (...a: unknown[]) => void).apply(map, zoom === undefined && map.draw.length < 7 ? at : [...at, zoom ?? 1]);
+    };
+    const deck = new Deck({ tiles, map: chart, wide: () => visit.active || maps.toggle(), guide: () => (pilot.active ? (c, w, h) => drawGuide(c, w, h, vehicle, pilot) : null) });
+    touchDeck({
+      deck,
+      canvas,
+      camera: gs.camera,
+      near: () => rig.mode === 1 && (!visit.active || deck.preview) && !menu.open && !maps.open,
+      panes: () => [view.cockpit.centre.panel, view.cockpit.centre.lower],
+      big: () => fit.canvas,
+      pressed: () => view.cockpit.refreshDeck(),
+    });
+    const equipment = new Equipment({
+      has,
+      clear: (from, dir, max) => physics.clearance(from, dir, max),
+      say: (text, ms) => hud.notify(text, ms),
+      volume: () => settings.volume * settings.effectSound,
+      piloting: () => (pilot.active ? pilot.line : ''),
+      takeOver: () => pilot.stop('Pilote automatique coupé : la voiture est à toi.'),
+    });
+    const headUp = new HeadUp();
+    const extras = new ExtrasPanel(
+      () => ({ id: ride.config.id, fitting }),
+      async () => {
+        // la caméra ne doit jamais empêcher la pièce de se poser
+        if (visit.inside) await approach(sheet()).catch((err: unknown) => void faults.note('gros plan du garage', err));
+      },
+      () => void faults.run('pièces complémentaires', fitAll),
+    );
+    /** Ce qui reste des bruits derrière une insonorisation renforcée. */
+    const hushed = { ...settings };
+    const heard = (): Settings => {
+      const open = ear.inside ? (view.gen?.sun?.open ?? 0) : 0;
+      const wall = ear.inside && gear.has('insonorisation');
+      if (!wall && !open) return settings;
+      // toit ouvert : la ville entre, et l'échappement avec elle
+      const k = (shut: number): number => (wall ? shut : 1) * (1 - open) + 1.25 * open;
+      return Object.assign(hushed, settings, { engineSound: k(0.5) * settings.engineSound, effectSound: k(0.65) * settings.effectSound, citySound: k(0.45) * settings.citySound });
+    };
+    /** Onglet Options du garage : l'écran de la voiture, puis ce qu'il commandera. */
+    const choices = new OptionsTab({
+      car: () => ({ id: ride.config.id, facts: fitting.facts }),
+      changed: (what) => {
+        if (what === 'ecran') return void (view.cockpit.display = displayOf(ride.config.id));
+        const roof = what === 'toit-ouvrant';
+        faults.run('options', fitAll);
+        view.cockpit.refreshDeck();
+        // l'ouverture est découpée dans la tôle : la voiture est refabriquée, et la caméra vient voir son toit
+        if (roof) void swap(null).then(() => (peek(), choices.sync())).catch((err: unknown) => void faults.note('toit ouvrant', err));
+        else if (rig.mode !== 1) rig.cabin();
+      },
+      shown: (on) => {
+        deck.preview = on;
+        if (on) look('options');
+        // le garage ne redemande pas la vue de l'onglet qu'il croyait déjà ouvert
+        else window.setTimeout(() => shown === 'options' && visit.inside && look((document.getElementById('garage')?.dataset.cat as CatId | undefined) ?? 'accueil'), 0);
+        view.cockpit.refreshDeck();
+      },
+    });
+    /** Le toit, vu de trois quarts en hauteur, qui s'ouvre et se referme une fois. */
+    const peek = (): void => {
+      const sun = view.gen?.sun;
+      rig.technical({ target: [-0.05, vehicle.plan.reach.top - 0.1, 0], az: 52, el: 34, dist: 3 });
+      if (!sun) return;
+      sun.target = 1;
+      window.setTimeout(() => (sun.target = 0), 4200);
+    };
     const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }], new CloudBox(cloud).el, {
       wheel: () => wheelPage.show(),
       wheelState: () => (!controls.wheel.profile.steer ? 'non réglé' : !controls.wheel.profile.on ? 'désactivé' : !controls.wheel.present ? 'débranché' : { moteur: 'retour de force actif', manette: 'mode manette, sans retour de force', absent: 'branché', impossible: 'branché', 'a activer': 'retour de force à activer', 'sans moteur': 'sans retour de force' }[force.state]),
       version: () => (location.href = location.pathname),
+      // la page repart sur ce seul choix : la qualité et la partie restent
+      device: () => (location.href = `${location.pathname}?version=optimisee&qualite=${settings.lean}&appareil=choisir`),
       homing: { on: () => controls.wheel.profile.recenter, set: (on) => ((controls.wheel.profile.recenter = on), saveProfile(controls.wheel.profile)) },
       dials: [dashes.chips('kind', 'choice', ''), dashes.chips('face', 'choice', '')],
       diagnose: () => void diag.run(),
@@ -645,6 +816,15 @@ async function boot(): Promise<void> {
     /** Branche la voiture du moment sur tout ce qui l'entoure : lumières, ombres, reflets, caméras, étiquettes, sons. */
     const mount = (): void => {
       ({ vehicle, view, windshield } = ride);
+      fitting = new Fitting(vehicle, factsNow());
+      pilot.stop('Pilote automatique coupé : la voiture vient de changer.');
+      faults.run('pièces complémentaires', fitAll);
+      extras.sync();
+      choices.sync();
+      deck.reset();
+      view.cockpit.deck = deck;
+      view.cockpit.display = displayOf(ride.config.id);
+      headUp.mount(view.root, view.eye);
       packs.car(view.stuff);
       dashes.sync();
       setModes();
@@ -679,7 +859,7 @@ async function boot(): Promise<void> {
       };
       Object.assign(view.cockpit.tablet, { page: page });
       view.cockpit.tablet.link = {
-        drawMap: (c, w, h, v, zoom) => map.draw(c, w, h, v.ch.pos.x, v.ch.pos.z, Math.atan2(-v.ch.fwd.z, v.ch.fwd.x), zoom),
+        drawMap: chart,
         drive: () => driveMode,
         setDrive: (m) => ((driveMode = m), setModes()),
         hybrid: () => energyMode,
@@ -825,7 +1005,7 @@ async function boot(): Promise<void> {
 
     // ================================================================ garage
     /** Ce que montre l'atelier en ce moment, et le système technique ouvert avec lui. */
-    let shown: CatId | 'accueil' = 'accueil';
+    let shown: CatId | 'accueil' | 'options' = 'accueil';
     let studied: System | null = null;
     /** Moteur en marche dans l'atelier ? Et est-ce la pièce montrée qui l'a demandé, plutôt que le joueur ? */
     let lively = false;
@@ -846,8 +1026,8 @@ async function boot(): Promise<void> {
       if (sys) void openTech();
     };
     /** Point de vue d'un onglet ; `null` : depuis le siège. */
-    const framing = (cat: CatId | 'accueil'): TechShot | null => {
-      if (cat === 'interieur') return null;
+    const framing = (cat: CatId | 'accueil' | 'options'): TechShot | null => {
+      if (cat === 'interieur' || cat === 'options') return null;
       const k = vehicle.spec.length * clamp(0.52 / ui.room, 1, 1.45);
       const [cf, , cr] = vehicle.corners;
       const wheelY = -vehicle.spec.cgHeight + vehicle.spec.front.tire.radius;
@@ -893,11 +1073,11 @@ async function boot(): Promise<void> {
       // la caméra arrive d'abord ; la pièce change ensuite, sous les yeux du joueur
       await pause(frozen ? 0 : dolly.seconds * 1000 + 60);
     };
-    const look = (cat: CatId | 'accueil'): void => {
-      const fromCabin = shown === 'interieur';
+    const look = (cat: CatId | 'accueil' | 'options'): void => {
+      const fromCabin = shown === 'interieur' || shown === 'options';
       shown = cat;
       close = null;
-      const sys = STUDY[cat] ?? null;
+      const sys = (cat !== 'options' && STUDY[cat]) || null;
       study(sys);
       // pour voir un moteur, une boîte ou un pont, autant qu'ils tournent
       const spin = cat === 'moteur' || cat === 'electrique' || cat === 'boite';
@@ -1075,6 +1255,8 @@ async function boot(): Promise<void> {
       import.meta.env.BASE_URL,
     );
     dashes.attach(document.getElementById('garage'));
+    extras.attach(document.getElementById('garage'));
+    choices.attach(document.getElementById('garage'));
     levels.attach(document.getElementById('garage'));
     const invite = document.createElement('button');
     invite.id = 'gsign';
@@ -1169,7 +1351,8 @@ async function boot(): Promise<void> {
       });
       const spin = Math.max(...vehicle.corners.map((c) => (c.slipSpeed > 3 ? Math.min(1, c.slipSpeed / 12) : 0)));
       return {
-        torque: -vehicle.steering.columnTorque,
+        // pilote automatique : le volant du joueur reste libre, sinon ses propres mouvements passeraient pour une reprise en main
+        torque: pilot.active ? 0 : -vehicle.steering.columnTorque,
         speed: vehicle.speed,
         lock: vehicle.steering.lock,
         slide: drift(),
@@ -1206,7 +1389,7 @@ async function boot(): Promise<void> {
       if (visit.active) {
         // au garage, seules quelques touches gardent un sens
         if (visit.phase === 'dedans') {
-          if (keys.menu && !menu.open && !ui.back()) visit.leave();
+          if (keys.menu && !menu.open && !choices.close() && !ui.back()) visit.leave();
           else if (keys.menu && menu.open) menu.toggle(false);
         } else if (keys.menu || keys.toggleTech) visit.skip();
         for (const k of Object.keys(keys) as (keyof typeof keys)[]) (keys[k] as boolean | number) = typeof keys[k] === 'number' ? 0 : false;
@@ -1255,8 +1438,8 @@ async function boot(): Promise<void> {
       }
       if (keys.manual) vehicle.assisted = false;
       // sans pédale d'embrayage, elle s'occupe d'elle-même
-      vehicle.autoClutch = controls.wheelNow ? !controls.wheel.profile.clutch : !PLAY.lab;
-      if (wake(now, drive.throttle)) drive.toggleIgnition = true;
+      vehicle.autoClutch = pilot.active || (controls.wheelNow ? !controls.wheel.profile.clutch : !PLAY.lab);
+      if (wake(now, pilot.active ? 1 : drive.throttle)) drive.toggleIgnition = true;
       if (keys.toggleSteerAssist) vehicle.steerAssist = !vehicle.steerAssist;
       if (keys.toggleDebug) hud.toggleDebug();
       if (keys.toggleHelp) hud.toggleHelp();
@@ -1303,6 +1486,13 @@ async function boot(): Promise<void> {
         if (drive.toggleIgnition) kickAt = now;
       }
       let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : stations.hold ? { ...keep(drive), throttle: 0, brake: 0.5, handbrake: 1, steer: 0, shiftUp: false, shiftDown: false } : keep(drive);
+      // la carte s'est peut-être refermée d'elle-même après le choix ; sinon, c'est fait ici, et le choix abandonné est oublié
+      if (picked && maps.open) maps.toggle(false);
+      picked = false;
+      if (aiming && !maps.open) aiming = false;
+      aim.classList.toggle('on', aiming);
+      if (pilot.active && (visit.active || stations.hold || !gear.has('pilote'))) pilot.stop();
+      if (!visit.active && !menu.open && !maps.open && !stations.hold) input = pilot.active ? (faults.run('pilote automatique', () => void (input = pilot.drive(input, simDt))), input) : equipment.drive(input, simDt);
       let steps = 0;
       diag.mark('commandes');
       while (acc >= PHYSICS_DT && steps < 24) {
@@ -1334,7 +1524,7 @@ async function boot(): Promise<void> {
       view.night = gs.night;
       view.live = pip.visible;
       lighten();
-      view.cockpit.preview = visit.active && shown === 'interieur';
+      view.cockpit.preview = visit.active && (shown === 'interieur' || shown === 'options');
       city.ahead = rig.mode === 1 ? 2 : light ? 1 : 0;
       // travaux qui ne sont pas refaits à chaque image : à chacun son tour, pour que toutes les images soient aussi longues les unes que les autres
       const mirror = rig.mode === 1 && !tech && view.mirrors.enabled;
@@ -1355,6 +1545,8 @@ async function boot(): Promise<void> {
       faults.run('voiture', () => view.update(pos, quat, simDt, rate, PHYSICS_DT - acc));
       diag.mark('voiture');
       if (hall) {
+        // l'essai des pièces avance un peu à chaque image, sans la retarder
+        if (!visit.busy) faults.run('essai des pièces', () => extras.update(small ? 4 : 7));
         room.update(dt);
         skies.lampLevel(room.level);
         surround.fix(room.env, room.level * 0.95);
@@ -1362,7 +1554,9 @@ async function boot(): Promise<void> {
         city.life.rear = rig.mode === 1 && view.mirrors.enabled;
         faults.run('ville', () => city.update(simDt, vehicle, pos, gs.camera));
         site.update(simDt, pos, city.uniforms.uDim.value);
+        const charge = vehicle.power?.battery.soc ?? 0;
         if (simDt > 0) stations.update(simDt, vehicle, pos, gs.camera.position, drive.throttle, !visit.active, city.uniforms.uDim.value, gs.night);
+        fitting.charged(charge);
       }
       diag.mark('ville');
       gs.street.intensity = gs.night && !tech && !hall ? 46 : 0;
@@ -1422,6 +1616,19 @@ async function boot(): Promise<void> {
       dolly.update(dt, gs.camera, pos, quat);
       hud.quiet = stations.hold;
       if (fresh) hud.update(since, vehicle, rig.name, bodyMode);
+      equipment.update(dt, tech === null && !visit.active && !menu.open && !maps.open && !screen.open && !stations.hold, fresh);
+      headUp.update(dt, seat && has('tete-haute'), vehicle, equipment.held);
+      tintGlass(dt);
+      const sun = view.gen?.sun;
+      if (sun) {
+        // un toit oublié ouvert sous la pluie se ferme de lui-même
+        if (sun.target > 0 && !hall && skies.weather.now.rain * roof > 0.05) {
+          sun.target = 0;
+          hud.notify('Il pleut : le toit ouvrant se ferme.', 2600);
+          view.cockpit.refreshDeck();
+        }
+        sun.update(hall ? dt : simDt);
+      }
       seeBar.update(view.see.value);
       play?.update(dt, simDt, vehicle, tech === null && !visit.active);
       fit.sync();
@@ -1433,13 +1640,14 @@ async function boot(): Promise<void> {
       ear.inside = rig.mode === 1;
       ear.distance = gs.camera.position.distanceTo(pos);
       ear.behind = ear.distance > 0.1 ? 0.5 - 0.5 * clamp(gs.camera.position.clone().sub(pos).normalize().dot(vehicle.ch.fwd), -1, 1) : 0.5;
-      sound.update(dt, rate, vehicle, ear, bangs, settings, paused);
+      const volumes = heard();
+      sound.update(dt, rate, vehicle, ear, bangs, volumes, paused);
       if (sound.city) {
         cityEar.pos.copy(gs.camera.position);
         cityEar.right.set(1, 0, 0).applyQuaternion(gs.camera.quaternion);
         cityEar.inside = ear.inside;
         const m = city.mood(cityEar.pos.x, cityEar.pos.z);
-        const street = hall ? 0 : settings.citySound;
+        const street = hall ? 0 : volumes.citySound;
         sound.city.update(city.life.traffic.cars, cityEar, pos, m.town, m.shore, street, rate);
         const w = skies.weather;
         const wash = vehicle.corners.reduce((a, c, i) => a + (c.inContact ? vehicle.tires[i].film : 0), 0) / 4;
@@ -1669,6 +1877,7 @@ async function boot(): Promise<void> {
       crash,
       setRate: (i: number) => (rateIdx = i),
       travel,
+      pilot,
       maps,
       driveFx,
       fx,

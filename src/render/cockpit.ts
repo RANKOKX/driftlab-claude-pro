@@ -5,9 +5,11 @@ import type { Vehicle } from '../sim/vehicle';
 import { SHIFT_TRAVEL, SHIFT_Z } from './shiftGate';
 import type { CarConfig } from '../garage/config';
 import { dialsOf, isDigital, type Dials } from '../garage/dash';
+import { displayOf, type Display } from '../garage/extras';
 import { CarScreen, SCREEN } from '../ui/carScreen';
 import { DIAL_START, DIAL_SWEEP, FONT, ICONS, canvasTex, dialFace } from '../ui/cluster';
 import { DigitalCluster, type Light } from '../ui/digitalCluster';
+import { CentreScreen, LOWER } from './centreScreen';
 import { fuse } from './fuse';
 import { box, cyl, merge, roundedBox, setUV, tubeBetween, v3 } from './geo';
 import type { Materials } from './materials';
@@ -198,6 +200,12 @@ export class Cockpit {
   /** Écran central tactile, et la dalle où il est dessiné. */
   readonly tablet = new CarScreen();
   panel!: THREE.Mesh;
+  /** La dalle elle-même, horizontale ou verticale, et l'image de sa partie basse. */
+  centre!: CentreScreen;
+  readonly below: { c: CanvasRenderingContext2D; t: THREE.CanvasTexture; m: THREE.MeshBasicMaterial };
+  /** Options de la voiture : elles s'ajoutent aux pages du jeu, et occupent la partie basse d'un écran vertical. */
+  deck: { paint(c: CanvasRenderingContext2D, page: string, power: number): void; below(c: CanvasRenderingContext2D, v: Vehicle, power: number): void; readonly live: boolean } | null = null;
+  private belowAcc = 1;
   /** Images par seconde de l'écran : davantage quand on le regarde. */
   screenRate = 6;
   private screenAcc = 1;
@@ -436,12 +444,12 @@ export class Cockpit {
 
     // ------------------------------------------------------------ écran central et boutons
     this.screen = paper(SCREEN.w * SCREEN.k, SCREEN.h * SCREEN.k);
-    const sg = new THREE.Group();
-    // grande dalle de 38 cm de diagonale, tournée vers le conducteur
+    this.below = paper(LOWER.w, LOWER.h);
+    // grande dalle tournée vers le conducteur : 38 cm de diagonale au départ, son sens et sa taille se choisissent au garage
+    this.centre = new CentreScreen(this.screen.m, this.below.m, piano.clone());
+    const sg = this.centre.group;
     facing(sg, v3(0.234, 0.326, 0.064), 0.16, -0.22);
-    put(roundedBox(0.346, 0.204, 0.014, 0.01).translate(0, 0, -0.008), piano, sg);
-    this.panel = put(new THREE.PlaneGeometry(0.332, 0.1906).translate(0, 0, 0.0006), this.screen.m, sg);
-    this.panel.name = 'écran';
+    this.panel = this.centre.panel;
     this.controls.add(sg);
     const knob = (p: THREE.Vector3, r: number, tilt = 0.12): THREE.Group => {
       const g = new THREE.Group();
@@ -589,7 +597,9 @@ export class Cockpit {
     });
     // une centaine de petites pièces fixes, fondues par matière ; ce qui bouge garde son repère
     this.lever.updateMatrix();
-    fuse(this.group, [this.trim, this.controls, this.fine, this.dash, this.wheel, this.wheelSpin, this.lever, this.handbrake, this.stalkL, this.needled, this.lightKnob.userData.k as THREE.Group, ...this.pedals]);
+    fuse(this.group, [this.trim, this.controls, this.fine, this.dash, this.wheel, this.wheelSpin, this.lever, this.handbrake, this.stalkL, this.needled, this.lightKnob.userData.k as THREE.Group, this.centre.group, ...this.pedals]);
+    this.centre.settle();
+    this.display = look ? displayOf(look.id) : { form: 'horizontal', size: 'normal' };
   }
 
   /** Jauge à flotteur : lit la hauteur de liquide là où elle est posée, donc elle bouge un peu en virage, comme une vraie. */
@@ -663,14 +673,23 @@ export class Cockpit {
     const tablet = this.tablet.dirty ? 99 : watched ? this.screenAcc * this.screenRate : 0;
     const figures = this.figures.mesh.visible && seen ? this.figures.stale * (this.close ? (this.lean ? 15 : 30) : this.lean ? 2 : 6) : 0;
     const lcd = this.needled.visible && seen ? this.acc / 0.125 : 0;
+    this.belowAcc += dt;
+    // la carte et les options n'ont pas besoin d'aller vite : trois images par seconde, davantage quand le pilote conduit
+    const below = this.centre.tall && seen && this.deck ? this.belowAcc * (this.close ? (this.deck.live ? 9 : 3) : 0.7) * (this.lean ? 0.5 : 1) + (this.freshDeck ? 99 : 0) : 0;
     // un seul écran redessiné et envoyé à la fois, et seulement à son tour
-    const most = Math.max(tablet, figures, lcd);
+    const most = Math.max(tablet, figures, lcd, below);
     if (most < 1 || (!this.turn && most < 99)) return;
     if (most === tablet) {
       this.tablet.draw(this.screen.c, v, live, Math.min(this.screenAcc, 0.4));
+      this.deck?.paint(this.screen.c, String(this.tablet.page), live);
       this.screenAcc = 0;
       this.screen.t.needsUpdate = true;
       this.onDraw?.();
+    } else if (most === below) {
+      this.belowAcc = 0;
+      this.freshDeck = false;
+      this.deck?.below(this.below.c, v, live);
+      this.below.t.needsUpdate = true;
     } else if (most === figures) this.figures.draw(v, power, this.lights, gearLetter(v), this.odometer);
     else {
       this.acc = 0;
@@ -681,6 +700,18 @@ export class Cockpit {
   turn = true;
   /** Prévenu à chaque nouveau dessin (copie agrandie de l'écran). */
   onDraw: (() => void) | null = null;
+
+  /** Écran central choisi au garage : son sens et sa taille. */
+  set display(d: Display) {
+    this.centre.set(d);
+    this.refreshDeck();
+  }
+  /** Une option vient de changer : tout ce qui la montre est redessiné sans attendre. */
+  refreshDeck(): void {
+    this.freshDeck = true;
+    this.tablet.dirty = true;
+  }
+  private freshDeck = false;
 
   /** Cuirs et coutures changés au garage, sans rien reconstruire. */
   dress(c: CarConfig): void {

@@ -5,10 +5,10 @@ import { CloudBox } from './cloudBox';
 import { EDITIONS, askedEdition, keepEdition, lastEdition, type Edition } from './edition';
 import { room, settle, type Area } from './fit';
 import { icon } from './icons';
-import { LEVELS, advised, askedLean, leanEdition, startLean, wasLean, type Level } from './lean';
+import { DEVICES, LEVELS, advised, askedDevice, askedLean, deviceOf, keepDevice, lastDevice, leanEdition, likelyDevice, startLean, wasLean, type Device, type Level } from './lean';
 import { padName } from '../input/wheel';
 
-type Step = 'accueil' | 'pc' | 'mobile' | 'optimisee';
+type Step = 'accueil' | 'pc' | 'mobile' | 'optimisee' | 'appareil';
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...kids: (Node | string)[]): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -40,7 +40,7 @@ const bars = (n: number): string => [0, 1, 2].map((i) => `<path d="M${6 + 6 * i}
 
 /**
  * Menu de lancement : compte Google, puis PC (General ou Experimental for developer), Mobile (téléphone ou tablette), ou la version optimisée, pour tous les
- * appareils, avec ses trois qualités. Rien de lourd n'est encore chargé : les boutons répondent tout de suite, et le jeu se fabrique ensuite pour la
+ * appareils : sa qualité d'abord, puis l'appareil. Rien de lourd n'est encore chargé : les boutons répondent tout de suite, et le jeu se fabrique ensuite pour la
  * version choisie.
  */
 export class Launch {
@@ -49,6 +49,8 @@ export class Launch {
   private readonly account = el('div', 'l-account');
   private readonly cloud: CloudBox;
   private step: Step = 'accueil';
+  /** Version optimisée : qualité choisie à l'écran précédent ; `null`, celle de la dernière fois. */
+  private level: Level | null = null;
   private readonly wheelLink = button('l-link', () => this.wheel(), 'J’ai un volant : le régler maintenant');
   private spy = 0;
   private details = false;
@@ -65,16 +67,24 @@ export class Launch {
   }
 
   private readonly key = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.step !== 'accueil' && !document.getElementById('wheel')) this.go('accueil');
+    if (e.key === 'Escape' && this.step !== 'accueil' && !document.getElementById('wheel')) this.go(this.step === 'appareil' ? 'optimisee' : 'accueil');
   };
 
   /** Demande la version ; se résout quand le joueur a choisi. */
   ask(): Promise<Edition> {
     const lean = askedLean();
-    const direct = lean === undefined ? askedEdition() : leanEdition();
-    if (direct) {
-      startLean(lean);
-      return Promise.resolve(direct);
+    const device = askedDevice();
+    if (lean !== undefined && device === 'choisir') {
+      // « Changer d'appareil », dans les réglages : on revient droit à ce choix, et la page suivante repart du menu
+      this.level = lean;
+      this.step = 'appareil';
+      history.replaceState(null, '', location.pathname);
+    } else {
+      const direct = lean === undefined ? askedEdition() : leanEdition(device && device !== 'choisir' ? device : undefined);
+      if (direct) {
+        startLean(lean);
+        return Promise.resolve(direct);
+      }
     }
     document.body.append(this.root);
     window.addEventListener('resize', this.fit);
@@ -101,7 +111,7 @@ export class Launch {
   private go(s: Step): void {
     this.step = s;
     this.render();
-    this.stage.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    this.stage.querySelector<HTMLButtonElement>(s === 'appareil' ? '.l-card' : 'button')?.focus({ preventScroll: true });
   }
 
   /** Petit écran : les versions se mettent côte à côte, puis perdent leur explication ; en dernier, l'ensemble est montré un peu plus petit. */
@@ -168,7 +178,7 @@ export class Launch {
       const opt = this.card(glyph(BOLT), 'Version optimisée', 'Pour tous les appareils : le jeu entier et son garage, en bien plus léger', () => this.go('optimisee'));
       opt.classList.add('l-wide');
       s.replaceChildren(
-        ...(last ? [button('l-resume', () => this.pick(last, light ? null : undefined), el('span', '', 'Reprendre'), el('small', '', `${light ? 'Version optimisée' : EDITIONS[last].short} · ${car}`))] : []),
+        ...(last ? [button('l-resume', () => this.pick(last, light ? null : undefined), el('span', '', 'Reprendre'), el('small', '', `${light ? `Version optimisée, ${DEVICES.find((d) => d.id === deviceOf(last))!.name.toLowerCase()}` : EDITIONS[last].short} · ${car}`))] : []),
         el('h2', '', 'Sur quoi joues-tu ?'),
         ...(coarse ? [mob, pc] : [pc, mob]),
         opt,
@@ -186,7 +196,41 @@ export class Launch {
       s.replaceChildren(
         back,
         el('h2', '', 'Version optimisée : quelle qualité ?'),
-        ...LEVELS.map(({ id, name, says }, i) => this.card(glyph(bars(i + 1)), name, says, () => this.pick(leanEdition(), id), id === best ? 'Conseillé ici' : '')),
+        ...LEVELS.map(({ id, name, says }, i) =>
+          this.card(
+            glyph(bars(i + 1)),
+            name,
+            says,
+            () => {
+              this.level = id;
+              this.go('appareil');
+            },
+            id === best ? 'Conseillé ici' : '',
+          ),
+        ),
+      );
+    } else if (this.step === 'appareil') {
+      const last = lastDevice();
+      const here = likelyDevice();
+      const quality = LEVELS.find((l) => l.id === this.level)?.name;
+      // le dernier choix, ou ce que l'appareil a l'air d'être, vient en premier : un seul geste suffit
+      const list = [...DEVICES].sort((a, b) => Number(b.id === (last ?? here)) - Number(a.id === (last ?? here)));
+      const signs: Record<Device, string> = { ordinateur: 'ecran', tactile: 'tactile' };
+      s.replaceChildren(
+        button('l-link', () => this.go('optimisee'), '← Changer la qualité'),
+        el('h2', '', `Version optimisée${quality ? `, qualité ${quality}` : ''} : sur quel appareil ?`),
+        ...list.map(({ id, name, says }) =>
+          this.card(
+            signs[id],
+            name,
+            id === 'ordinateur' && here === 'tactile' ? 'Il faut un clavier, une manette ou un volant : aucun bouton à l’écran' : says,
+            () => {
+              keepDevice(id);
+              this.pick(leanEdition(id), this.level);
+            },
+            id === last ? 'Dernier choix' : !last && id === here ? 'Conseillé ici' : '',
+          ),
+        ),
       );
     } else {
       s.replaceChildren(

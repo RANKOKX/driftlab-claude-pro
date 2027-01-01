@@ -32,11 +32,11 @@ Le programme n'est pas signé : au premier lancement, Windows affiche « Windows
 | Mobile, **tablette** | jouer | volant à l'écran, plus de boutons avec leur nom |
 | **Optimisée** | les appareils que les autres versions font ramer | le jeu entier, garage et vue mécanique compris, avec trois qualités à elle : Bas, Moyen, Haut |
 
-La physique est la même partout. La dernière version jouée est proposée en premier ; « Changer de version » est en bas des réglages. Lien direct : `?version=general`, `labo`, `telephone`, `tablette` ou `optimisee` (et `&qualite=bas`, `moyen` ou `haut`).
+La physique est la même partout. La dernière version jouée est proposée en premier ; « Changer de version » est en bas des réglages. Lien direct : `?version=general`, `labo`, `telephone`, `tablette` ou `optimisee` (et `&qualite=bas`, `moyen` ou `haut`, `&appareil=ordinateur` ou `tactile`).
 
 ### Version optimisée
 
-C'est la version GENERAL, téléphone ou tablette, choisie d'après l'appareil, entièrement allégée (`ui/lean.ts`). Ses réglages sont gardés à part. **Haut** est la qualité Basse des autres versions ; les deux autres sont en dessous.
+Deux questions, l'une après l'autre : la qualité (Bas, Moyen, Haut), puis l'appareil (**Ordinateur** ou **Téléphone / tablette**). C'est alors la version GENERAL, téléphone ou tablette, entièrement allégée (`ui/lean.ts`). L'appareil décide des commandes et de la taille de l'interface, jamais de la qualité. Il est retenu : au lancement suivant il vient en premier, et « Reprendre » le garde. Pour en changer : le même écran, ou Réglages → Version du jeu → **Changer d'appareil**. Ses réglages sont gardés à part. **Haut** est la qualité Basse des autres versions ; les deux autres sont en dessous.
 
 | | Pixels calculés, au plus | Textures | Tôle peinte | Circulation au départ (PC) |
 |---|---|---|---|---|
@@ -69,8 +69,62 @@ Un bâtiment de 76 × 44 m au bord du boulevard, 60 m après le départ, avec qu
 - **Intérieur** : compteurs à aiguilles ou écran numérique (en automatique, l'écran va aux hybrides et aux électriques), quatre volants, baquets et harnais, surpiqûres.
 - **Décor** : le hall aussi se change (sol, murs, lumière, enseigne au néon) ; les voitures enregistrées s'affichent au mur.
 - **Peinture** : 24 teintes ou couleur libre, 9 finitions, 28 motifs (bandes, flammes, camouflage, tigre, carbone forgé, bois, rouille, galaxie, néon…) avec deuxième couleur et taille réglable, numéro de course.
+- **Pièces complémentaires** et **options** : voir plus bas.
 - Quand une pièce change, la caméra vient la voir de près, la regarde se poser, puis reprend sa vue (`garage/closeUp.ts`), dans toutes les qualités ; tourner autour de la voiture à la souris l'interrompt. Ce chemin et ceux de la vue mécanique sont joués par `render/dolly.ts`, par-dessus la caméra du jeu : le point de vue demandé est toujours atteint.
 - Chaque pièce porte ses vraies caractéristiques : la fiche de la voiture en est calculée, puis un essai est réellement conduit en arrière-plan (0 à 100, 400 mètres, freinage).
+
+### Pièces complémentaires
+
+Au bas des onglets Boîte, Moteur, Électrique, Batterie et Réservoir. Elles règlent la pièce choisie plus haut sans la remplacer, sont gratuites comme tout le garage, et se posent d'un clic sur la voiture déjà montrée, sans la refabriquer. Chacune donne quelque chose et en retire une autre.
+
+| Onglet | Emplacement | Ce qui change vraiment |
+|---|---|---|
+| Boîte | étagement (courts, longs, serrés) | force aux roues, régime, consommation, vitesse de pointe |
+| | un ou deux rapports de plus | régime et consommation à vitesse stable, poids |
+| | commande rapide ou de course | durée des passages, poids |
+| | réducteur court ou long (électriques) | force au démarrage, vitesse de pointe |
+| Moteur | sobre, couple, sport, course | courbe de couple, consommation, poids |
+| Électrique | sobre, sport, course | force, courant demandé, poids |
+| Batterie | taille de la batterie de traction | autonomie, poids, puissance, temps de recharge |
+| | cellules | puissance contre énergie |
+| | recharge rapide ou ultra-rapide | temps à la borne, poids |
+| Réservoir | poche de course, appoint, endurance | litres, autonomie, poids de l'essence |
+
+Ce qui ne va pas avec la voiture est expliqué dans l'onglet (pas de réservoir sur une électrique, pas de batterie de traction sur une thermique, pas d'étagement sur une variation continue…). Une pièce devenue impossible est gardée de côté et revient si la voiture redevient compatible.
+
+**Effet mesuré** : dès qu'une pièce est posée, la voiture est essayée en arrière-plan, sans puis avec ses pièces, sur la vraie simulation : 0 à 100, reprise de 80 à 120 dans le même rapport, vitesse de pointe, consommation et autonomie à 110 km/h. La fiche du garage, elle, décrit la voiture sans ces pièces.
+
+Le choix est gardé voiture par voiture sur l'appareil (`driftlab-pieces`), à part des fiches : les anciennes sauvegardes ne changent pas. Il ne suit pas encore la connexion Google.
+
+Dans le code : `garage/extras.ts` (catalogue, compatibilités, sauvegarde), `garage/fitting.ts` (pose sur la voiture), `garage/extrasTrial.ts` (essai), `ui/extrasPanel.ts` (onglets). Pour ajouter une pièce, une ligne dans `extras.ts` suffit : ses chiffres, son effet et son essai suivent.
+
+### Options
+
+Dernier onglet du garage. Une voiture n'en a **aucune au départ** : seules celles choisies ici existent, et elles apparaissent sur son écran. Tout est gratuit et gardé voiture par voiture, avec les pièces complémentaires.
+
+**Écran de la voiture** : horizontal (12, 15, 17 ou 20 pouces) ou vertical (12, 15, 17 ou 19 pouces). Il change tout de suite, sans refabriquer la voiture. Le vertical garde les pages du jeu en haut ; dessous, la carte et les options restent toujours visibles. Ce choix ne se fait qu'ici, pas dans les réglages.
+
+| Option | Ce qu'elle fait |
+|---|---|
+| **Pilote automatique** | conduit jusqu'à l'endroit touché sur la carte (voir plus bas) |
+| **Régulateur et limiteur** | touche `<` (une fois : régulateur ; encore : limiteur ; encore : arrêt), boutons à l'écran avec + et −, ou écran de la voiture ; freiner coupe le régulateur, accélérer le dépasse |
+| **Radar de recul** | distance de l'obstacle et bips, en marche arrière, sous 18 km/h |
+| **Conduite à une pédale** | hybrides et électriques : lâcher l'accélérateur freine et recharge |
+| **Toit ouvrant** | un panneau de verre qui s'entrouvre, puis coulisse au-dessus du toit ; on entend mieux la ville, et il se ferme seul quand il pleut. Il faut une voiture créée au garage, avec un toit fixe, assez long, et rien dessus |
+| **Vitres électrochromes** | claires, teintées ou sombres, à la demande |
+| **Insonorisation renforcée** | depuis le siège, moteur, route et ville s'entendent moins |
+| **Affichage tête haute** | vitesse, rapport et régulateur projetés devant la route, dans la vue intérieure |
+| **Témoins de passage** | rampe de voyants, sur les voitures qui ont des rapports |
+
+Ce qui ne va pas avec la voiture est expliqué dans l'onglet. Dans le code : `garage/extras.ts` (catalogue), `ui/optionsTab.ts` (onglet), `ui/deck.ts` et `ui/deckTouch.ts` (écran de la voiture), `render/centreScreen.ts` (sens et taille), `render/sunroof.ts` (toit), `ui/equipment.ts` (affichages à l'écran). Une option de plus : une ligne dans `extras.ts`, et sa case dans `tiles` (`main.ts`).
+
+### Pilote automatique
+
+Sur l'écran de la voiture, page **Voiture**, bouton **Options**, case **Pilote auto** (en bas de l'écran s'il est vertical) : la carte s'ouvre, on touche un lieu ou une rue, elle se referme et la voiture y va. Il reste dans sa voie, tient la limite (50 en ville, 80 sur route, 90 sur voie rapide, 110 sur autoroute), s'arrête aux feux et aux lignes d'arrêt, laisse passer ceux qui ont la priorité, garde ses distances, met ses clignotants et change de voie quand la place est libre. L'écran montre ce qu'il voit : rues, trajet, feux, voitures, limite. **Freiner, tourner le volant ou « Arrêter » rend la voiture** ; il la rend aussi à l'arrivée, au garage, et s'il ne peut plus avancer.
+
+Il n'a pas de plan à lui. La première fois, il **relève les rues** dans leur dessin : chaque morceau de chaussée porte, pour son marquage, sa position en travers et le long de la rue et son genre (`groundMaterial`), d'où la ligne exacte de chaque voie. Une rue ajoutée à la ville est donc connue d'office. La couleur des feux se lit sur leurs lampes ; un feu illisible est traité comme un stop. Les autres voitures se reconnaissent à ce qu'elles avancent sur les voies.
+
+Dans le code : `pilot/survey.ts` (relevé), `pilot/route.ts` (chemin et tracé), `pilot/driver.ts` (conduite), `pilot/lamps.ts` (feux), `pilot/others.ts` (circulation), `pilot/guide.ts` (vue à l'écran), `pilot/pilot.ts` (tout ensemble). Échap → « Mesurer ce qui bloque » donne une ligne **Pilote automatique** : voies et feux relevés, feux déjà lus, circulation reconnue ou non.
 
 ## Écran de la voiture
 
@@ -80,6 +134,7 @@ L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, 
 - **Énergie** : une hybride choisit entre recharge, électrique ou les deux, avec les flux en direct ; les autres voient leur puissance et leur consommation.
 - **Roues** : couple reçu par chaque roue ; avec quatre roues motrices, répartition automatique, ponts bloqués ou deux roues.
 - **Carte**, **Voiture** (pneus, phares, portières, vitres, nitro) et **Lumière** (couleur et effet des LED).
+- **Options** : bouton sur la page Voiture, si la voiture en a (voir plus haut). Sur un écran vertical, elles sont toujours en bas.
 
 ## Compteurs
 
@@ -221,6 +276,7 @@ Version de développement. En GENERAL, `K` montre les touches utiles pour jouer.
 | Écran de la voiture en grand | ù (à droite du M) |
 | Mode éco, confort, sport | * (à droite du ù) |
 | Nitro (maintenir) | Maj droite |
+| Régulateur, puis limiteur, puis arrêt (si la voiture en est équipée) | `<` (à gauche du W) |
 | Automatique ⇄ manuel | T |
 | Manuel : embrayage | Maj gauche (maintenir) |
 | Manuel : rapport | E / F (suivant / précédent) ou 1–6, N point mort, V marche arrière |

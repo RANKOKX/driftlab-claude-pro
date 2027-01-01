@@ -17,6 +17,9 @@ import { Soup } from './soup';
 import { buildStreets } from './streets';
 import { bend, placed, unbend } from './warp';
 
+/** Même colonne de nombres, tenue à part, sans la recopier. */
+const hold = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.BufferAttribute | THREE.InterleavedBufferAttribute => (a instanceof THREE.BufferAttribute && !(a instanceof THREE.Float16BufferAttribute) ? new THREE.BufferAttribute(a.array, a.itemSize, a.normalized) : a);
+
 /** La ville : un seul plan, dessiné et posé dans le moteur physique. */
 export class City {
   readonly group = new THREE.Group();
@@ -82,6 +85,9 @@ export class City {
     this.spot.set(ex + Math.cos(to) * s, ez + Math.sin(to) * s);
     return r;
   }
+  /** Dessin des rues et feux tricolores : ce que lit le pilote automatique pour connaître les voies (voir `pilot/survey.ts`). */
+  roads: THREE.BufferGeometry[] = [];
+  readonly signals: { x: number; y: number; z: number; rot: number }[];
   /** Assises des sols, inutiles au loin. */
   private readonly seats: { m: THREE.Mesh; x: number; z: number; r: number }[] = [];
   private readonly look = new THREE.Vector3();
@@ -111,6 +117,14 @@ export class City {
       this.still.add(...q.meshes);
       casters.push(...q.full);
     }
+    // les mêmes tableaux, sans copie : ils restent lisibles même si la carte graphique rend les siens
+    this.roads = [...this.quarters[0].full].map((g) => {
+      const same = new THREE.BufferGeometry();
+      for (const name of ['position', 'aRoad', 'aSol']) if (g.hasAttribute(name)) same.setAttribute(name, hold(g.getAttribute(name)));
+      if (g.index) same.setIndex(new THREE.BufferAttribute(g.index.array, 1));
+      return same;
+    });
+    this.signals = this.plan.props.filter((p) => (p.kind as string) === 'feu').map(placed).map(({ x, y, z, rot }) => ({ x, y, z, rot }));
     this.signs = signMaterial(aniso);
     const add = (s: Soup, mat: THREE.Material): void => {
       const m = new THREE.Mesh(s.build(), mat);

@@ -178,6 +178,12 @@ export class PanelFit<T extends Panel> {
     for (const ms of [40, 160, 420]) window.setTimeout(() => this.fit(), ms);
   }
 
+  /** Dessin montré dans la fenêtre ; `null` si elle est fermée. */
+  get canvas(): HTMLCanvasElement | null {
+    if (!this.panel.open || !this.el) return null;
+    return this.el instanceof HTMLCanvasElement ? this.el : this.el.querySelector('canvas');
+  }
+
   /** La fenêtre elle-même : l'élément qui porte le dessin, sans le voile qui couvre éventuellement toute la page autour. */
   private find(): HTMLElement | null {
     const list = this.nodes.filter(shown);

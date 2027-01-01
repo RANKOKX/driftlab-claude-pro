@@ -2,7 +2,7 @@ import type { Edition } from './edition';
 
 /*
  * Version optimisée : le jeu entier, garage compris, pour les appareils que les autres versions mettent à genoux. Ce n'est pas une version de plus à
- * entretenir : c'est celle de l'ordinateur, du téléphone ou de la tablette, d'après l'appareil, avec ses trois qualités à elle.
+ * entretenir : c'est celle de l'ordinateur, du téléphone ou de la tablette, au choix du joueur, avec ses trois qualités à elle.
  */
 
 /** Qualités de la version optimisée. « Haut » vaut la qualité Basse des autres versions ; les deux autres sont en dessous. */
@@ -73,11 +73,46 @@ export function askedLean(search = location.search): Level | null | undefined {
   return isLevel(level) ? level : null;
 }
 
-/** La version dont celle-ci part : des boutons à l'écran si l'appareil se commande au doigt, clavier, manette ou volant sinon. */
-export function leanEdition(): Edition {
-  if (!window.matchMedia('(pointer: coarse)').matches) return 'general';
+/** Appareil choisi après la qualité : il décide des commandes et de la taille de l'interface, jamais de la qualité. */
+export type Device = 'ordinateur' | 'tactile';
+export const DEVICES: readonly { id: Device; name: string; says: string }[] = [
+  { id: 'ordinateur', name: 'Ordinateur', says: 'Clavier, souris, manette ou volant, et l’affichage d’un grand écran' },
+  { id: 'tactile', name: 'Téléphone / tablette', says: 'Boutons à l’écran et affichage de petit écran, à tenir à l’horizontale' },
+];
+const WITH = 'driftlab-optimisee-appareil';
+const isDevice = (q: string | null): q is Device => DEVICES.some((d) => d.id === q);
+
+/** Appareil choisi la dernière fois ; `null` : jamais choisi. */
+export function lastDevice(): Device | null {
+  try {
+    const q = localStorage.getItem(WITH);
+    return isDevice(q) ? q : null;
+  } catch {
+    return null;
+  }
+}
+export function keepDevice(d: Device): void {
+  try {
+    localStorage.setItem(WITH, d);
+  } catch {
+    // navigation privée : il sera redemandé
+  }
+}
+/** Ce que l'appareil a l'air d'être : il se commande au doigt, ou non. */
+export const likelyDevice = (): Device => (window.matchMedia('(pointer: coarse)').matches ? 'tactile' : 'ordinateur');
+
+/** Lien direct : `&appareil=ordinateur` ou `tactile`. `choisir` ouvre le menu de lancement sur ce choix-là : c'est le bouton des réglages. */
+export function askedDevice(search = location.search): Device | 'choisir' | null {
+  const q = new URLSearchParams(search).get('appareil');
+  return q === 'choisir' || isDevice(q) ? q : null;
+}
+
+/** La version dont celle-ci part, sur cet appareil : des boutons à l'écran, à la taille d'un téléphone ou d'une tablette, ou rien de tout cela. */
+export function leanEdition(d: Device = lastDevice() ?? likelyDevice()): Edition {
+  if (d === 'ordinateur') return 'general';
   return Math.min(screen.width, screen.height) < 600 ? 'telephone' : 'tablette';
 }
+export const deviceOf = (e: Edition): Device => (e === 'telephone' || e === 'tablette' ? 'tactile' : 'ordinateur');
 
 /** Qualité à conseiller, d'après le peu que le navigateur dit de l'appareil avant que le jeu ne démarre. */
 export function advised(): Level {

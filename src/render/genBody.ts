@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { sheetOf } from '../garage/extras';
 import { mendNormals } from './geo';
+import { Sunroof, cutOpening, makeSunroof, roomFor, type Opening } from './sunroof';
 import { BODIES, bodyOf } from '../bodies/catalog';
 import { BodyMesh, type Design, type PartId } from '../bodies/build';
 import { kit, rollCage, topGear, type ExtraMat } from '../bodies/extras';
@@ -245,6 +247,10 @@ export class GenBody {
 
   /** Rampe de toit : elle s'allume avec les phares. */
   bar: THREE.MeshStandardMaterial | null = null;
+  /** Toit ouvrant, si la voiture en est équipée. */
+  sun: Sunroof | null = null;
+  /** Ce que ce toit permet : ouvrir un panneau, ou non parce qu'il n'y en a pas, qu'il porte déjà quelque chose, ou que sa forme ne s'y prête pas. */
+  readonly roofing: 'ferme' | 'ouvert' | 'charge' | 'impossible';
 
   /** @param strip matière des filets lumineux de l'habitacle, `null` s'il n'y en a pas. */
   constructor(readonly config: CarConfig, private readonly v: Vehicle, private readonly deform: Deformer | null, m: Materials, strip: THREE.Material | null = null) {
@@ -340,10 +346,18 @@ export class GenBody {
       const q = portsOf(v)[k];
       return q ? [new THREE.Vector3(q.at[0] - ox, q.at[1] - oy, q.at[2])] : [];
     });
-    const put = (shape: THREE.BufferGeometry, mat: THREE.Material, to: PanelId | Bumper | null, out: boolean, fold: number, o: { hood?: boolean; scratch?: boolean; gain?: number } = {}): THREE.Mesh => {
+    // toit ouvrant : l'ouverture est cherchée sur la tôle de cette carrosserie, avant tout le reste
+    const skins = body.pieces.filter((p) => p.mat === 'roof').map((p) => p.geo);
+    const tops = topGear(body.surface, config.top);
+    const hole = plan.open || tops.length || !skins.length ? null : roomFor(skins, plan.cab.eye[0] - ox);
+    this.roofing = plan.open ? 'ouvert' : tops.length ? 'charge' : hole ? 'ferme' : 'impossible';
+    const cut = hole && sheetOf(config.id).options.includes('toit-ouvrant') ? hole : null;
+    const made = cut ? { roof: skins.map((g) => g.clone()), liner: [] as THREE.BufferGeometry[] } : null;
+    const put = (shape: THREE.BufferGeometry, mat: THREE.Material, to: PanelId | Bumper | null, out: boolean, fold: number, o: { hood?: boolean; scratch?: boolean; gain?: number; cut?: Opening | null } = {}): THREE.Mesh => {
       // sous la qualité haute, moins de points : autant que le dessin et le froissement de ce palier en demandent ; les vitres gardent les leurs
       const whole = mendNormals(shape);
-      const geo = (mat === glass || mat === this.shieldMat ? whole : thin(whole, out ? 1 : 1.6, near, DARK.test(mat.name))).translate(ox, oy, 0);
+      const fine = mat === glass || mat === this.shieldMat ? whole : thin(whole, out ? 1 : 1.6, near, DARK.test(mat.name));
+      const geo = (o.cut ? cutOpening(fine, o.cut) : fine).translate(ox, oy, 0);
       if (o.scratch) keepRest(geo);
       deform?.add(geo, fold * FOLD[MESH.level], o);
       if (!deform && o.scratch) geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));
@@ -360,7 +374,7 @@ export class GenBody {
       const mat = p.part === 'capot' && p.mat === 'paint' ? hood : p.mat === 'led' ? led[i] : p.mat === 'projector' ? proj[i] : p.mat === 'amber' ? amber[i] : (plain[p.mat] ?? plain.black);
       const to = target(p.part, p.side);
       const isPaint = p.mat === 'paint' || p.mat === 'roof' || p.mat === 'shell';
-      const q = put(p.geo, mat, to, true, isPaint ? 1 : p.mat === 'glass' ? 0 : 0.55, { hood: p.part === 'capot', scratch: isPaint });
+      const q = put(p.geo, mat, to, true, isPaint ? 1 : p.mat === 'glass' ? 0 : 0.55, { hood: p.part === 'capot', scratch: isPaint, cut: p.mat === 'roof' ? cut : null });
       if (p.mat === 'glass' && (p.part === 'porte' || p.part === 'porteAR')) this.windows[to as PanelId] = q;
       if (p.mat === 'lens') this.lens[i] = q;
       if (isPaint) {
@@ -388,7 +402,7 @@ export class GenBody {
       bande: std({ color: 0xe8501e, roughness: 0.4 }, 'nid'), bidon: std({ color: 0x2f7f86, roughness: 0.4 }, 'nid'), phare: std({ color: 0xf4f7fa, roughness: 0.1, emissive: 0xfff3dc, emissiveIntensity: 0.05 }, 'LED'),
     };
     if (config.top === 'rampe') this.bar = gear.phare as THREE.MeshStandardMaterial;
-    for (const p of [...kit(design, body.surface, config.kit), ...topGear(body.surface, config.top)]) {
+    for (const p of [...kit(design, body.surface, config.kit), ...tops]) {
       if (p.mat === 'kit') p.geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(p.geo.getAttribute('position').count * 2).map((_, i) => 5 * (i % 2 ? p.geo.getAttribute('position').getX(i >> 1) : p.geo.getAttribute('position').getZ(i >> 1) + p.geo.getAttribute('position').getY(i >> 1))), 2));
       put(p.geo, gear[p.mat]!, target(p.part, 0), true, p.part === 'caisse' && config.top && p.mat !== 'kit' ? 0.2 : 0.7);
     }
@@ -411,8 +425,24 @@ export class GenBody {
     if (config.cage) for (const p of rollCage(design, body.surface, eye, floor)) put(p.geo, cage, null, false, 0.5);
     for (const p of buildInterior({ design, surface: body.surface, eye, led: !!strip, bucket: config.seats === 'baquet', rear: trim.rear, bare: trim.bare, dash: { x: 0.7 + cab.dx - ox, top: 0.41 + cab.dy - oy, half: 0.7 * cab.k }, floor, tunnel })) {
       const to = target(p.part, p.side);
-      const q = put(p.geo, trims[p.mat], to, p.mat === 'bac', 0.4, { gain: p.part === 'caisse' ? 1 : 1.3 });
+      const liner = p.mat === 'plafond' && p.part === 'caisse';
+      if (liner) made?.liner.push(p.geo.clone());
+      const q = put(p.geo, trims[p.mat], to, p.mat === 'bac', 0.4, { gain: p.part === 'caisse' ? 1 : 1.3, cut: liner ? cut : null });
       q.castShadow = p.mat !== 'plafond';
+    }
+    if (cut && made) {
+      const s = makeSunroof(made.roof, made.liner, cut);
+      const sealM = std({ color: 0x0a0b0d, roughness: 0.55, side: THREE.DoubleSide }, 'joint');
+      const pane = phys({ color: 0x0c1216, roughness: 0.03, transparent: true, opacity: 0.78, envMapIntensity: 1.6, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false }, 'Vitre-toit');
+      put(s.seal, sealM, null, true, 0.3);
+      put(s.wall, sealM, null, true, 0.3);
+      const panel = new THREE.Group();
+      this.holder.add(panel);
+      const verre = put(s.glass, pane, null, true, 0);
+      verre.castShadow = false;
+      panel.add(verre, put(s.band, sealM, null, true, 0));
+      this.sun = new Sunroof(panel, s.travel, s.lift);
+      for (const g of [...made.roof, ...made.liner]) g.dispose();
     }
   }
 

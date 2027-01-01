@@ -307,7 +307,7 @@ export class CarView {
   private buildFuelTank(): void {
     const { m, v } = this;
     const spec = v.spec.fuel;
-    const f = buildTank(v, portsOf(v).carburant!, this.rooms);
+    const f = buildTank(v, portsOf(v).carburant, this.rooms);
     const FU: System[] = ['carburant'];
     const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
     shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
@@ -937,7 +937,7 @@ export class CarView {
     if (!this.plain || this.bay.userData.built) return;
     this.bay.userData.built = true;
     this.bay.geometry.dispose();
-    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block : null, this.grade > 2 ? 2 : this.grade > 1 ? 1 : 0);
+    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block() : null, this.grade > 2 ? 2 : this.grade > 1 ? 1 : 0);
     this.deform.add(this.bay.geometry, 0.55 * FOLD[this.grade]);
   }
   private bare = true;
@@ -1236,10 +1236,20 @@ export class CarView {
     }
   }
 
+  /** Vitres qui s'assombrissent à la demande : teinte du moment (0 claire à 1 noire) ; `null` : celles de la fiche de la voiture. */
+  set dimmed(s: number | null) {
+    if (s === this.dim) return;
+    this.dim = s;
+    this.tint();
+  }
+  private dim: number | null = null;
+
   /** Vitres : fumées vues du dehors, presque claires vues du siège, noircies par un incendie. */
   private tint(): void {
     const g = this.gen?.coats.glass;
-    if (g) g.opacity = Math.min((((g.userData.tint as number | undefined) ?? 0.4) + Math.max(this.lastChar, 0) * 0.4) * (this.inside ? 0.3 : 1), 0.97);
+    // assombries à la demande, elles se voient aussi du siège
+    const seat = this.dim === null ? 0.3 : 0.25 + 0.45 * this.dim;
+    if (g) g.opacity = Math.min((this.dim ?? (g.userData.tint as number | undefined) ?? 0.4) * (this.inside ? seat : 1) + Math.max(this.lastChar, 0) * 0.4 * (this.inside ? 0.3 : 1), 0.97);
     else this.m.glass.opacity = (0.38 + Math.max(this.lastChar, 0) * 0.4) * (this.inside ? 0.3 : 1);
   }
 

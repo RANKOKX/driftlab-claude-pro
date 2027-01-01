@@ -2,7 +2,7 @@ import type { TouchSteer } from '../input/touch';
 import type { Rhythm } from '../render/pace';
 import type { Hour, WeatherName } from '../render/weather';
 import { EDITIONS, PLAY } from './edition';
-import { LEAN, THRIFT, type Level, type Thrift } from './lean';
+import { DEVICES, LEAN, THRIFT, deviceOf, type Level, type Thrift } from './lean';
 import { qualities } from './qualityPicker';
 
 /** Réglages du jeu : gardés dans le navigateur, appliqués aussitôt. */
@@ -226,7 +226,7 @@ export class SettingsMenu {
   private readonly sync: (() => void)[] = [];
   private readonly auto = document.createElement('p');
 
-  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: [HTMLElement, HTMLElement]; diagnose?: () => void } = {}) {
+  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; device?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: [HTMLElement, HTMLElement]; diagnose?: () => void } = {}) {
     const { lab, touch } = PLAY;
     this.el.id = 'settings';
     this.el.setAttribute('role', 'dialog');
@@ -357,12 +357,15 @@ export class SettingsMenu {
     }
     if (more.version) {
       this.section('Version du jeu');
-      const r = this.row(LEAN.on ? 'Version optimisée' : EDITIONS[PLAY.edition].short);
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = 'Changer de version';
-      b.addEventListener('click', more.version);
-      r.append(b);
+      const line = (name: string, text: string, act: () => void): void => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        b.addEventListener('click', act);
+        this.row(name).append(b);
+      };
+      line(LEAN.on ? 'Version optimisée' : EDITIONS[PLAY.edition].short, 'Changer de version', more.version);
+      if (LEAN.on && more.device) line(`Appareil : ${DEVICES.find((d) => d.id === deviceOf(PLAY.edition))!.name.toLowerCase()}`, 'Changer d’appareil', more.device);
     }
 
     const foot = document.createElement('footer');

@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BufferAttribute, BufferGeometry } from 'three';
 import { evenTire } from '../src/render/evenTire';
 import { nudge, shrink } from '../src/ui/fit';
-import { LEVELS, THRIFT, askedLean } from '../src/ui/lean';
+import { DEVICES, LEVELS, THRIFT, askedDevice, askedLean, deviceOf, leanEdition } from '../src/ui/lean';
 import { PICTURES, draw } from '../src/ui/loading';
 import { LEAN_PRESETS, PRESETS } from '../src/ui/settings';
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('version optimisée', () => {
   it('« Haut » est la qualité Basse, et chaque qualité demande plus que celle d’en dessous', () => {
@@ -21,6 +23,17 @@ describe('version optimisée', () => {
     expect(askedLean('?version=optimisee&qualite=bas')).toBe('bas');
     expect(askedLean('?version=optimisee&qualite=ultra')).toBe(null);
     expect(askedLean('?version=general')).toBe(undefined);
+  });
+  it('l’appareil choisi après la qualité décide des commandes, pas de la qualité', () => {
+    expect(DEVICES.map((d) => d.id)).toEqual(['ordinateur', 'tactile']);
+    vi.stubGlobal('screen', { width: 844, height: 390 });
+    expect([leanEdition('ordinateur'), leanEdition('tactile')]).toEqual(['general', 'telephone']);
+    vi.stubGlobal('screen', { width: 1180, height: 820 });
+    expect([leanEdition('ordinateur'), leanEdition('tactile')]).toEqual(['general', 'tablette']);
+    expect((['general', 'telephone', 'tablette'] as const).map(deviceOf)).toEqual(['ordinateur', 'tactile', 'tactile']);
+    const link = '?version=optimisee&qualite=haut&appareil=';
+    expect([askedDevice(`${link}tactile`), askedDevice(`${link}choisir`), askedDevice(`${link}grille-pain`), askedDevice('?version=optimisee')]).toEqual(['tactile', 'choisir', null, null]);
+    expect(askedLean(`${link}tactile`)).toBe('haut');
   });
   it('un pneu à peu de facettes est parfaitement rond, et un pneu rangé autrement n’est pas touché', () => {
     const [cols, rows] = [25, 6];
