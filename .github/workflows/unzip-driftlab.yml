@@ -1,0 +1,48 @@
+name: Extract zip Driftlab a la racine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/unzip-driftlab.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extraire le zip a la racine en preservant firebase-config.js
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -f driftlab-modifs__5.zip
+          test -f public/firebase-config.js
+          cp public/firebase-config.js /tmp/firebase-config.js.preserve
+          python3 -c "import zipfile,sys; z=zipfile.ZipFile('driftlab-modifs__5.zip'); bad=[n for n in z.namelist() if n.startswith('/') or '..' in n.split('/')]; print('Entrees:', len(z.namelist())); print(chr(10).join(z.namelist()[:50])); sys.exit('Chemins dangereux: '+str(bad)) if bad else None"
+          rm -rf /tmp/extract && mkdir -p /tmp/extract
+          unzip -o -q driftlab-modifs__5.zip -d /tmp/extract
+          SRC=/tmp/extract
+          COUNT=$(find /tmp/extract -mindepth 1 -maxdepth 1 | wc -l)
+          if [ "$COUNT" -eq 1 ]; then
+            ONLY=$(find /tmp/extract -mindepth 1 -maxdepth 1)
+            if [ -d "$ONLY" ] && { [ -f "$ONLY/package.json" ] || [ -f "$ONLY/index.html" ]; }; then SRC="$ONLY"; fi
+          fi
+          echo "Source extraction: $SRC"
+          rsync -a --exclude '/public/firebase-config.js' --exclude '/.git/' --exclude '/driftlab-modifs__5.zip' "$SRC"/ ./
+          mkdir -p public
+          cp /tmp/firebase-config.js.preserve public/firebase-config.js
+          rm -f driftlab-modifs__5.zip .github/workflows/unzip-driftlab.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then echo "Aucun changement"; exit 0; fi
+          git commit -m "Extraction zip driftlab-modifs__5 a la racine (firebase-config preserve)"
+          git push origin HEAD:main
+          gh workflow run deploy.yml --ref main
