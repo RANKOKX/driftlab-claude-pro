@@ -22,12 +22,12 @@ jobs:
           p.write_text(s)
           p=pathlib.Path('src/render/carView.ts'); s=p.read_text()
           s=s.replace('portsOf(v).carburant,', 'portsOf(v).carburant!,')
+          s=s.replace('this.mech.ports.block()', 'this.mech.ports.block')
           p.write_text(s)
           PY
-          sed -n '305,315p;935,950p' src/render/carView.ts
-          grep -n '"scripts"' -A 10 package.json
           npm ci
           npx tsc --noEmit
+          npm test
       - name: Commit fixes
         run: |
           rm -f .github/workflows/fix6.yml
