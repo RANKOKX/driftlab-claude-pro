@@ -1226,7 +1226,7 @@ async function boot(): Promise<void> {
     let byShow = false;
     let kickAt = 0;
     /** Systèmes techniques montrés avec certaines pièces : on voit ce que l'on choisit, en marche. */
-    const STUDY: Partial<Record<CatId | 'accueil', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
+    const STUDY: Partial<Record<CatId | 'accueil' | 'options' | 'decor', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
     const study = (sys: System | null): void => {
       if (sys === studied && sys === null) return;
       studied = sys;
