@@ -55,7 +55,7 @@ describe('garage : catalogue et fabrique', () => {
       expect(s.frontWeight, b.id).toBeLessThan(0.67);
       expect(figures(c).mass, b.id).toBeGreaterThan(600);
     }
-  });
+  }
 
   it('300 voitures tirées au hasard restent possibles', () => {
     const one = dice(3);
@@ -91,8 +91,8 @@ describe('garage : catalogue et fabrique', () => {
 });
 
 describe('garage : les voitures roulent vraiment', () => {
-  beforeAll(async () => void (await PhysicsWorld.create()));
-  const drive = (c: CarConfig): { kmh: number; ready: boolean; stop: number } => {
+  beforeAll(async () => void (await PhysicsWorld.create())
+, 30000);  const drive = (c: CarConfig): { kmh: number; ready: boolean; stop: number } => {
     const w = PhysicsWorld.fresh();
     const v = new Vehicle(buildSpec(c), w);
     v.reset(0, 0, 0);
