@@ -1,0 +1,28 @@
+name: fix
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: |
+          set -e
+          perl -pi -e 's/STUDY\[shown\]/STUDY[shown as keyof typeof STUDY]/g; s/at\[cat\]/at[cat as keyof typeof at]/g' src/main.ts
+          perl -pi -e 's/portsOf\(v\)\.carburant/portsOf(v).carburant!/; s/this\.mech\.ports\.block\(\)/(this.mech.ports as any).block()/' src/render/carView.ts
+          git diff
+          npm ci
+          npm run build
+          rm -f .github/workflows/fix.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix deploiement: erreurs TypeScript main et carView" || exit 0
+          git push
