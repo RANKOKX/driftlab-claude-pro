@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import './diagnostic.css';
+import { recipes } from '../render/cityShadow';
 import type { Gpu } from '../render/gpu';
 import { Pass, blit, target } from '../render/pipeline';
 
@@ -88,8 +89,12 @@ interface Query {
  */
 export class Diagnostic {
   private on = false;
-  private busy = false;
+  private running = false;
   private at = 0;
+  /** Étapes de l'image en cours, et toutes les images du relevé : ce sont les plus longues qui expliquent les saccades. */
+  private now: Partial<Record<Step, number>> = {};
+  private all: { ms: number; steps: Partial<Record<Step, number>> }[] = [];
+  private cooked = 0;
   private last = 0;
   private frames = 0;
   private gaps: number[] = [];
@@ -112,6 +117,10 @@ export class Diagnostic {
   get open(): boolean {
     return this.el.classList.contains('full');
   }
+  /** Un relevé est en cours : il a besoin du chronomètre de la carte graphique pour lui seul. */
+  get busy(): boolean {
+    return this.running;
+  }
 
   // ---------------------------------------------------------------- relevé, appelé par la boucle de jeu
 
@@ -120,6 +129,7 @@ export class Diagnostic {
     const t = performance.now();
     if (this.last) this.gaps.push(t - this.last);
     this.last = this.at = t;
+    this.now = {};
     this.r.info.reset();
     const q = this.query;
     if (!q || q.sent.length > 6) return;
@@ -134,12 +144,14 @@ export class Diagnostic {
     if (!this.on) return;
     const t = performance.now();
     this.sums.set(step, (this.sums.get(step) ?? 0) + t - this.at);
+    this.now[step] = (this.now[step] ?? 0) + t - this.at;
     this.at = t;
   }
 
   end(): void {
     if (!this.on) return;
     this.frames++;
+    this.all.push({ ms: Object.values(this.now).reduce((a, b) => a + b, 0), steps: this.now });
     this.calls += this.r.info.render.calls;
     this.tris += this.r.info.render.triangles;
     const q = this.query;
@@ -162,8 +174,8 @@ export class Diagnostic {
   // ---------------------------------------------------------------- mesure
 
   async run(seconds = 8): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
+    if (this.running) return;
+    this.running = true;
     const wait = (ms: number): Promise<void> => new Promise((f) => setTimeout(f, ms));
     this.el.className = 'run';
     const text = document.createElement('p');
@@ -175,6 +187,7 @@ export class Diagnostic {
     const gl = this.r.getContext() as WebGL2RenderingContext;
     this.query = gl.getExtension('EXT_disjoint_timer_query_webgl2') ? { gl, free: [], sent: [] } : null;
     this.sums.clear();
+    this.all = [];
     this.gaps = [];
     this.card = { ms: 0, n: 0 };
     this.frames = this.calls = this.tris = this.last = 0;
@@ -182,17 +195,36 @@ export class Diagnostic {
     await wait(900); // l'image reprend son rythme avant que l'on compte
     const auto = this.r.info.autoReset;
     this.r.info.autoReset = false;
+    this.cooked = recipes.n;
     this.on = true;
     for (let s = seconds; s > 0; s--) {
       text.textContent = `Mesure : roule normalement… ${s}`;
       await wait(1000);
     }
     this.on = false;
+    this.cooked = (recipes.n - this.cooked) / Math.max(this.frames, 1);
     this.r.info.autoReset = auto;
     for (const id of [...(this.query?.free ?? []), ...(this.query?.sent ?? [])]) gl.deleteQuery(id);
     this.query = null;
     this.show(core, card);
-    this.busy = false;
+    this.running = false;
+  }
+
+  /** Saccades : images nettement plus longues que les autres, et l'étape qui les allonge. */
+  private hitches(): { part: number; step: Step | null; more: number; worst: number } {
+    const { all } = this;
+    if (all.length < 30) return { part: 0, step: null, more: 0, worst: 0 };
+    const mid = [...all].sort((a, b) => a.ms - b.ms)[all.length >> 1].ms;
+    const long = all.filter((f) => f.ms > mid * 1.35 + 1.2);
+    const rest = all.filter((f) => !long.includes(f));
+    const mean = (of: typeof all, k: Step): number => of.reduce((a, f) => a + (f.steps[k] ?? 0), 0) / Math.max(of.length, 1);
+    let step: Step | null = null;
+    let more = 0;
+    for (const k of Object.keys(STEPS) as Step[]) {
+      const d = mean(long, k) - mean(rest, k);
+      if (long.length && d > more) [step, more] = [k, d];
+    }
+    return { part: long.length / all.length, step, more, worst: Math.max(...all.map((f) => f.ms)) };
   }
 
   private show(core: number, card: number): void {
@@ -204,11 +236,17 @@ export class Diagnostic {
     const cpu = steps.reduce((a, [, ms]) => a + ms, 0);
     const gpu = this.card.n > 10 ? this.card.ms / this.card.n : null;
     const calls = this.calls / n;
-    const verdict = this.explain(T, cpu, gpu, calls, steps);
+    const mid = gaps[gaps.length >> 1] ?? T;
+    const uneven = gaps.filter((g) => Math.abs(g - mid) > 0.35 * mid).length / Math.max(gaps.length, 1);
+    const jolt = this.hitches();
+    const verdict = this.explain(T, cpu, gpu, calls, steps, uneven, jolt);
 
     const facts: Fact[] = [
       ['Images par seconde', `${fr(1000 / T, 0)} en moyenne, ${fr(1000 / slow, 0)} dans les pires moments`],
       ['Durée d’une image', `${fr(T)} ms (16,7 pour 60 images par seconde)`],
+      ['Régularité', `${fr(100 * uneven)} % d’images en avance ou en retard sur les autres`],
+      ['Saccades', jolt.step ? `${fr(100 * jolt.part)} % d’images plus longues, surtout pendant « ${STEPS[jolt.step]} » (${fr(jolt.more)} ms de plus), la pire ${fr(jolt.worst)} ms` : 'aucune image nettement plus longue que les autres'],
+      ['Matières recalculées', `${fr(this.cooked)} par image (zéro ou presque attendu)`],
       ['Processeur', `${fr(cpu)} ms par image, indice ${whole(core)}`],
       ['Carte graphique', `${gpu === null ? 'durée inconnue avec ce navigateur' : `${fr(gpu)} ms par image`}, indice ${whole(card)}`],
       ['Carte utilisée', this.gpu.name],
@@ -259,11 +297,13 @@ export class Diagnostic {
   }
 
   /** Ce qui limite, en clair, et quoi faire. Première phrase : la cause. */
-  private explain(T: number, cpu: number, gpu: number | null, calls: number, steps: readonly (readonly [Step, number])[]): string[] {
+  private explain(T: number, cpu: number, gpu: number | null, calls: number, steps: readonly (readonly [Step, number])[], uneven: number, jolt: { part: number; step: Step | null; more: number }): string[] {
     const fps = 1000 / T;
     if (this.gpu.soft) return ['Le navigateur dessine avec le processeur : ta carte graphique ne travaille pas du tout.', 'Dans les paramètres du navigateur, cherche « accélération », active l’accélération graphique (ou matérielle), puis ferme-le et relance-le.'];
     const out: string[] = [];
     if (this.gpu.inner) out.push(`Le jeu est dessiné par « ${this.gpu.name} », la puce graphique du processeur.`, 'Si cet ordinateur a une vraie carte graphique, elle ne travaille pas. Branche l’écran sur la prise de la carte, pas sur celle de la carte mère. Puis, dans Windows : Paramètres, Système, Écran (ou Affichage), Graphiques, ajoute ton navigateur et choisis « Hautes performances ». Relance-le ensuite. La version Windows de DriftLab, elle, demande toujours la carte la plus forte.');
+    if (uneven > 0.05) out.push(`Le jeu montre ${fr(fps, 0)} images par seconde, mais ${fr(100 * uneven, 0)} % n’arrivent pas à l’heure : c’est ce qui se voit comme une saccade.`, ...(jolt.step && jolt.part > 0.01 ? [`Les images longues le sont surtout pendant « ${STEPS[jolt.step]} ».`] : []));
+    if (fps > 57 && uneven > 0.05) return out;
     if (fps > 57) return [...out, `Ici, le jeu tient ${fr(fps, 0)} images par seconde : rien ne bloque. Refais la mesure à l’endroit où ça rame.`];
     const [worst, ms] = [...steps].sort((a, b) => b[1] - a[1])[0];
     if (gpu !== null && gpu > 0.72 * T && gpu >= cpu) out.push(`C’est la carte graphique qui limite : ${fr(gpu)} ms par image, alors que le processeur n’en prend que ${fr(cpu)}.`, 'Baisse la netteté, ou prends la qualité en dessous : ce sont les pixels qui coûtent, pas la physique.');

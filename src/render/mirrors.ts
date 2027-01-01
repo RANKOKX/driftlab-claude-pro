@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MIRROR } from './hdr';
 import { target, type Pipeline } from './pipeline';
+import { without } from './without';
 
 const VERT = /* glsl */ `
 uniform vec3 uN;
@@ -53,7 +54,7 @@ interface Glass {
  * réflexion, d'après sa propre orientation et sa courbure.
  */
 export class Mirrors {
-  /** Réglage du joueur, et cadence (une image sur n). */
+  /** Réglage du joueur, et rythme : une image tous les `every` soixantièmes de seconde. */
   enabled = true;
   every = 2;
   /** Image large et lissée, vue jusqu'à 900 m ; sinon plus petite et jusqu'à 260 m : dans une glace de vingt centimètres, on voit la même chose. */
@@ -92,15 +93,16 @@ export class Mirrors {
     return this.glasses.some((g) => g.mesh === mesh);
   }
 
-  /** À appeler avant l'image principale. @param inside vrai quand on regarde depuis le siège. */
-  render(pipe: Pipeline, r: THREE.WebGLRenderer, scene: THREE.Scene, inside: boolean): void {
+  /** À appeler avant l'image principale. @param inside vrai quand on regarde depuis le siège. @param turn c'est au tour de ce travail (voir `Turns`). */
+  render(pipe: Pipeline, r: THREE.WebGLRenderer, scene: THREE.Scene, inside: boolean, turn = true): void {
     const on = inside && this.enabled && this.glasses.length > 0;
     if (on !== this.live) {
       this.live = on;
       this.count = 0;
       if (!on) for (const g of this.glasses) this.swap(g.mesh, g.plain);
     }
-    if (!on || this.count++ % this.every) return;
+    if (!on || (this.count > 0 && !turn)) return;
+    this.count++;
     const { cam, root } = this;
     cam.layers.enable(MIRROR);
     // vue prise entre les trois glaces, vers l'arrière, voiture masquée
@@ -127,14 +129,11 @@ export class Mirrors {
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
     this.view.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-    const was = root.visible;
-    root.visible = false;
     r.shadowMap.autoUpdate = false;
     r.setRenderTarget(this.raw);
-    r.render(scene, cam);
+    without(root, () => r.render(scene, cam));
     pipe.through(this.raw!, this.image, cam); // la brume est aussi dans le rétroviseur
     r.shadowMap.autoUpdate = true;
-    root.visible = was;
     if (this.count === 1) for (const g of this.glasses) this.swap(g.mesh, g.live);
   }
 

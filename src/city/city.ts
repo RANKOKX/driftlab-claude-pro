@@ -86,7 +86,8 @@ export class City {
   private readonly seats: { m: THREE.Mesh; x: number; z: number; r: number }[] = [];
   private readonly look = new THREE.Vector3();
 
-  constructor(private readonly physics: PhysicsWorld, renderer: THREE.WebGLRenderer, sun: THREE.Vector3, textureSize = 1024) {
+  /** @param shadowSize côté de la grande carte d'ombres de la ville. */
+  constructor(private readonly physics: PhysicsWorld, renderer: THREE.WebGLRenderer, sun: THREE.Vector3, textureSize = 1024, shadowSize = 4096) {
     const aniso = renderer.capabilities.getMaxAnisotropy();
     buildCityPhysics(physics, this.plan);
     const { material: facade, skin: walls } = facadeMaterial(this.uniforms, aniso, renderer);
@@ -141,7 +142,7 @@ export class City {
     this.machines = buildMachines(this.plan, kitMaterial(this.uniforms));
     this.group.add(this.life.group, this.machines.beams!, this.machines.wheel, this.machines.rotors, this.machines.beacon);
 
-    this.shadow = new CityShadow(renderer, sun, { x0: -700, x1: 1500, z0: -2150, z1: 500, top: 235 }, this.life.leafMap);
+    this.shadow = new CityShadow(renderer, sun, { x0: -700, x1: 1500, z0: -2150, z1: 500, top: 235 }, this.life.leafMap, shadowSize);
     for (const g of casters) {
       this.shadow.addStatic(g);
       this.shadow.addNear(g);

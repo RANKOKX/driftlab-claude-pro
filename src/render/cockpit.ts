@@ -654,20 +654,31 @@ export class Cockpit {
       for (const l of this.lamps) if (l.lit) this.lights.push(l);
       this.figures.mesh.material.color.setScalar(night ? 0.72 : 1);
       this.figures.demo = show;
-      this.figures.update(dt, v, power, show ? 9 : this.selfTest, this.lights, gearLetter(v), this.odometer, seen, this.close ? (this.lean ? 15 : 30) : this.lean ? 2 : 6);
+      this.figures.update(dt, v, show ? 9 : this.selfTest, seen);
     }
     this.acc += dt;
     this.screenAcc += dt;
-    if (this.tablet.dirty || this.screenAcc > 1 / this.screenRate) {
+    // l'écran central ne se redessine que si quelqu'un peut le voir : à sa place, ou agrandi devant le joueur
+    const watched = seen || this.screenRate > 12;
+    const tablet = this.tablet.dirty ? 99 : watched ? this.screenAcc * this.screenRate : 0;
+    const figures = this.figures.mesh.visible && seen ? this.figures.stale * (this.close ? (this.lean ? 15 : 30) : this.lean ? 2 : 6) : 0;
+    const lcd = this.needled.visible && seen ? this.acc / 0.125 : 0;
+    // un seul écran redessiné et envoyé à la fois, et seulement à son tour
+    const most = Math.max(tablet, figures, lcd);
+    if (most < 1 || (!this.turn && most < 99)) return;
+    if (most === tablet) {
       this.tablet.draw(this.screen.c, v, live, Math.min(this.screenAcc, 0.4));
       this.screenAcc = 0;
       this.screen.t.needsUpdate = true;
       this.onDraw?.();
+    } else if (most === figures) this.figures.draw(v, power, this.lights, gearLetter(v), this.odometer);
+    else {
+      this.acc = 0;
+      this.drawLcd(v, power);
     }
-    if (this.acc < 0.125) return;
-    this.acc = 0;
-    if (this.needled.visible && seen) this.drawLcd(v, power);
   }
+  /** Cette image a la place de redessiner un écran (voir `Turns`). */
+  turn = true;
   /** Prévenu à chaque nouveau dessin (copie agrandie de l'écran). */
   onDraw: (() => void) | null = null;
 

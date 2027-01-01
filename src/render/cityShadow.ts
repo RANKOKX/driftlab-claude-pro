@@ -2,17 +2,44 @@ import * as THREE from 'three';
 
 /** Demi-largeur (m) de la carte proche : palmiers, voitures, mobilier. */
 const NEAR = 95;
+/** Triangles dessinés au plus dans une image quand une carte se prépare en roulant, et temps (ms) laissé au choix des arbres et des voitures. */
+const SLICE = 160_000;
+const PICK = 0.7;
+
+/** Combien de fois three.js a refait la recette d'une matière. En jeu, ce nombre doit rester à peu près immobile (voir `without.ts`). */
+export const recipes = { n: 0 };
+
+/** Carte en préparation : elle remplacera l'autre d'un coup, une fois finie. */
+interface Job {
+  target: THREE.WebGLRenderTarget;
+  cam: THREE.OrthographicCamera;
+  scene: THREE.Scene;
+  /** Ce qu'il reste à choisir (arbres, mobilier), puis à dessiner. */
+  picks: (() => void)[];
+  list: THREE.Mesh[] | null;
+  at: number;
+  /** La carte est finie : ses réglages entrent en service avec elle. */
+  done: () => void;
+}
 
 /**
  * Ombres de la ville. Le soleil ne bouge pas : on photographie donc l'ombre des bâtiments et du relief une seule fois, en grand, et celle des
  * arbres et du mobilier autour de la voiture quand elle s'est assez déplacée. Toutes les matières éclairées lisent ces deux cartes ; l'ombre
- * fine de la voiture elle-même reste calculée à chaque image par la lumière du soleil.
+ * fine de la voiture elle-même reste calculée à chaque image par la lumière du soleil. En roulant, ces cartes se préparent à l'écart, un morceau par image :
+ * refaites d'un bloc tous les vingt-six mètres, elles faisaient sauter une image par seconde.
  */
 export class CityShadow {
-  private readonly far: THREE.WebGLRenderTarget;
+  private far: THREE.WebGLRenderTarget;
   private near: THREE.WebGLRenderTarget;
+  /** Deuxième carte de chaque sorte, où la suivante se prépare ; fabriquée à la première qui sert en roulant. */
+  private spareFar: THREE.WebGLRenderTarget | null = null;
+  private spareNear: THREE.WebGLRenderTarget | null = null;
+  private jobNear: Job | null = null;
+  private jobFar: Job | null = null;
+  /** La carte du moment a déjà servi : la suivante peut se préparer à l'écart. */
+  private farOnce = false;
   private readonly basis = new THREE.Matrix4();
-  private readonly camFar = new THREE.OrthographicCamera();
+  private camFar = new THREE.OrthographicCamera();
   private readonly camNear = new THREE.OrthographicCamera();
   private readonly staticScene = new THREE.Scene();
   private readonly nearScene = new THREE.Scene();
@@ -57,6 +84,7 @@ export class CityShadow {
   private follow(p: THREE.Vector3): void {
     const { town: t, box: b } = this;
     const m = 260;
+    if (this.jobFar) return;
     if (p.x > t.x0 + m && p.x < t.x1 - m && p.z > t.z0 + m && p.z < t.z1 - m) {
       if (b !== t) (this.box = t), (this.low = -8), (this.farReady = false);
       return;
@@ -87,8 +115,9 @@ export class CityShadow {
     const r = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), d).normalize();
     const u = new THREE.Vector3().crossVectors(d, r).normalize();
     this.basis.set(r.x, r.y, r.z, 0, u.x, u.y, u.z, 0, d.x, d.y, d.z, 0, 0, 0, 0, 1);
-    this.farReady = false;
+    this.farReady = this.farOnce = false;
     this.center.x = 1e9;
+    this.jobNear = this.jobFar = null;
   }
 
   /** @param open la carte garde aussi ses distances en clair, pour mesurer à quelle hauteur se trouve ce qui fait de l'ombre. */
@@ -105,9 +134,12 @@ export class CityShadow {
   quality(level: 0 | 1 | 2 | 3): void {
     const n = [1024, 2048, 2048, 3072][level];
     if (this.near.width !== n) {
-      this.near.dispose();
-      this.near.depthTexture?.dispose();
+      for (const t of [this.near, this.spareNear]) {
+        t?.depthTexture?.dispose();
+        t?.dispose();
+      }
       this.near = this.target(n, true);
+      this.spareNear = this.jobNear = null;
       this.center.x = 1e9;
     }
     this.level = level;
@@ -157,7 +189,7 @@ export class CityShadow {
       Object.assign(sh.uniforms, this.uniforms);
     };
     const k = key();
-    m.customProgramCacheKey = () => `${k}|ville`;
+    m.customProgramCacheKey = () => (recipes.n++, `${k}|ville`);
     m.needsUpdate = true;
   }
 
@@ -181,53 +213,164 @@ export class CityShadow {
   private depthFar = [0, 1];
   private depthNear = [0, 1];
 
-  private shoot(scene: THREE.Scene, cam: THREE.OrthographicCamera, t: THREE.WebGLRenderTarget): void {
+  /** @param first premier morceau : la carte est vidée d'abord. */
+  private shoot(scene: THREE.Scene, cam: THREE.OrthographicCamera, t: THREE.WebGLRenderTarget, first = true): void {
     const r = this.renderer;
     const old = r.getRenderTarget();
     const auto = r.shadowMap.autoUpdate;
+    const clear = r.autoClear;
     r.shadowMap.autoUpdate = false;
     r.setRenderTarget(t);
-    r.clear();
+    if (first) r.clear();
+    r.autoClear = first && clear;
     r.render(scene, cam);
+    r.autoClear = clear;
     r.setRenderTarget(old);
     r.shadowMap.autoUpdate = auto;
+  }
+
+  /** Un morceau de la carte en préparation. @returns vrai quand elle est finie, et mise en service. */
+  private advance(j: Job): boolean {
+    if (j.picks.length) {
+      const t0 = performance.now();
+      while (j.picks.length && performance.now() - t0 < PICK) j.picks.pop()!();
+      return false;
+    }
+    if (!j.list) {
+      // ce que le soleil voit dans cette carte, et rien d'autre
+      const view = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(j.cam.projectionMatrix, j.cam.matrixWorldInverse));
+      j.list = (j.scene.children as THREE.Mesh[]).filter((m) => ((m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).count > 0 : !m.frustumCulled || view.intersectsObject(m)));
+    }
+    const from = j.at;
+    for (const m of j.scene.children) m.visible = false;
+    for (let n = 0; j.at < j.list.length && (n === 0 || n < SLICE); j.at++) {
+      const m = j.list[j.at];
+      const g = m.geometry;
+      n += ((g.index?.count ?? g.getAttribute('position')?.count ?? 0) / 3) * ((m as THREE.InstancedMesh).isInstancedMesh ? (m as THREE.InstancedMesh).count : 1);
+      m.visible = true;
+    }
+    this.shoot(j.scene, j.cam, j.target, from === 0);
+    for (const m of j.scene.children) m.visible = true;
+    if (j.at < j.list.length) return false;
+    j.done();
+    return true;
+  }
+
+  /** Une carte se prépare en ce moment : cette image a déjà son travail en plus. */
+  get busy(): boolean {
+    return !!(this.jobNear ?? this.jobFar);
   }
 
   update(p: THREE.Vector3): void {
     const u = this.uniforms;
     u.uCityOn.value = this.level > 0 && !this.muted ? 1 : 0;
     if (!u.uCityOn.value) return;
-    const v = new THREE.Vector3();
     this.follow(p);
     if (!this.farReady) {
       this.farReady = true;
-      const b = this.box;
-      const lo = new THREE.Vector3(1e9, 1e9, 1e9);
-      const hi = new THREE.Vector3(-1e9, -1e9, -1e9);
-      for (const x of [b.x0, b.x1]) for (const y of [this.low, b.top]) for (const z of [b.z0, b.z1]) {
-        v.set(x, y, z).applyMatrix4(this.basis);
-        lo.min(v);
-        hi.max(v);
-      }
-      // en hauteur, seul le sol compte pour le cadrage du bas
-      this.frame(this.camFar, lo.x, hi.x, lo.y, hi.y, lo.z - 5, hi.z + 5 + (b === this.town ? 0 : 500), u.uCityA.value);
-      this.depthFar = [lo.z - 5, hi.z + 5 + (b === this.town ? 0 : 500)];
-      this.shoot(this.staticScene, this.camFar, this.far);
-      u.uCityFar.value = this.far.depthTexture;
+      this.startFar();
     }
-    if (Math.hypot(p.x - this.center.x, p.z - this.center.z) > 26) {
-      this.center.copy(p);
-      for (const f of this.fills) f.fill(f.m, p.x, p.z, NEAR * 1.25);
-      v.copy(p).applyMatrix4(this.basis);
-      const step = (2 * NEAR) / this.near.width;
-      const cx = Math.round(v.x / step) * step;
-      const cy = Math.round(v.y / step) * step;
-      this.depthNear = [v.z - 260, v.z + 420];
-      this.frame(this.camNear, cx - NEAR, cx + NEAR, cy - NEAR, cy + NEAR, this.depthNear[0], this.depthNear[1], u.uCityB.value);
+    const off = Math.hypot(p.x - this.center.x, p.z - this.center.z);
+    if (off > 70) this.startNear(p, true);
+    else if (off > 21 && !this.jobNear) this.startNear(p, false);
+    // un seul morceau par image
+    if (this.jobNear) {
+      if (this.advance(this.jobNear)) this.jobNear = null;
+    } else if (this.jobFar && this.advance(this.jobFar)) this.jobFar = null;
+  }
+
+  /** Carte lointaine : d'un bloc la première fois ou quand le soleil a changé de place, à l'écart quand on passe d'une région à l'autre. */
+  private startFar(): void {
+    const v = new THREE.Vector3();
+    const b = this.box;
+    const lo = new THREE.Vector3(1e9, 1e9, 1e9);
+    const hi = new THREE.Vector3(-1e9, -1e9, -1e9);
+    for (const x of [b.x0, b.x1]) for (const y of [this.low, b.top]) for (const z of [b.z0, b.z1]) {
+      v.set(x, y, z).applyMatrix4(this.basis);
+      lo.min(v);
+      hi.max(v);
+    }
+    // en hauteur, seul le sol compte pour le cadrage du bas
+    const depth = [lo.z - 5, hi.z + 5 + (b === this.town ? 0 : 500)];
+    const at = new THREE.Vector4();
+    const cam = new THREE.OrthographicCamera();
+    this.frame(cam, lo.x, hi.x, lo.y, hi.y, depth[0], depth[1], at);
+    const use = (t: THREE.WebGLRenderTarget): void => {
+      const u = this.uniforms;
+      u.uCityA.value.copy(at);
+      this.depthFar = depth;
+      this.camFar = cam;
+      this.far = t;
+      this.farOnce = true;
+      u.uCityFar.value = t.depthTexture;
+    };
+    if (!this.farOnce) {
+      this.jobFar = null;
+      this.shoot(this.staticScene, cam, this.far);
+      return use(this.far);
+    }
+    const t = (this.spareFar ??= this.target(this.far.width, false));
+    this.jobFar = {
+      target: t,
+      cam,
+      scene: this.staticScene,
+      picks: [],
+      list: null,
+      at: 0,
+      done: () => {
+        this.spareFar = this.far;
+        use(t);
+      },
+    };
+  }
+
+  /** Carte proche, autour de la voiture. @param whole d'un bloc : la voiture vient d'être posée là. */
+  private startNear(p: THREE.Vector3, whole: boolean): void {
+    this.center.copy(p);
+    const v = new THREE.Vector3().copy(p).applyMatrix4(this.basis);
+    const step = (2 * NEAR) / this.near.width;
+    const cx = Math.round(v.x / step) * step;
+    const cy = Math.round(v.y / step) * step;
+    const depth = [v.z - 260, v.z + 420];
+    const at = new THREE.Vector4();
+    const [x, z] = [p.x, p.z];
+    const picks = this.fills.map((f) => () => f.fill(f.m, x, z, NEAR * 1.25));
+    this.frame(this.camNear, cx - NEAR, cx + NEAR, cy - NEAR, cy + NEAR, depth[0], depth[1], at);
+    const use = (t: THREE.WebGLRenderTarget): void => {
+      const u = this.uniforms;
+      u.uCityB.value.copy(at);
+      this.depthNear = depth;
+      this.near = t;
+      u.uCityNear.value = t.depthTexture;
+      u.uCityNearZ.value = t.texture;
+    };
+    if (whole) {
+      this.jobNear = null;
+      for (const f of picks) f();
       this.shoot(this.nearScene, this.camNear, this.near);
-      u.uCityNear.value = this.near.depthTexture;
-      u.uCityNearZ.value = this.near.texture;
+      if (!this.spareNear) {
+        // la carte de rechange est réservée tout de suite, pendant que rien ne bouge encore
+        this.spareNear = this.target(this.near.width, true);
+        const old = this.renderer.getRenderTarget();
+        this.renderer.setRenderTarget(this.spareNear);
+        this.renderer.clear();
+        this.renderer.setRenderTarget(old);
+      }
+      return use(this.near);
     }
+    const t = (this.spareNear ??= this.target(this.near.width, true));
+    this.jobNear = {
+      target: t,
+      cam: this.camNear,
+      scene: this.nearScene,
+      picks,
+      list: null,
+      at: 0,
+      done: () => {
+        this.spareNear = this.near;
+        use(t);
+      },
+    };
   }
 
   /** Vue de dessus des bâtiments, ponts et auvents : dit où la pluie s'arrête. */

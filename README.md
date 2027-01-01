@@ -48,7 +48,7 @@ Un bâtiment de 76 × 44 m au bord du boulevard, 60 m après le départ, avec qu
 - **Intérieur** : compteurs à aiguilles ou écran numérique (en automatique, l'écran va aux hybrides et aux électriques), quatre volants, baquets et harnais, surpiqûres.
 - **Décor** : le hall aussi se change (sol, murs, lumière, enseigne au néon) ; les voitures enregistrées s'affichent au mur.
 - **Peinture** : 24 teintes ou couleur libre, 9 finitions, 28 motifs (bandes, flammes, camouflage, tigre, carbone forgé, bois, rouille, galaxie, néon…) avec deuxième couleur et taille réglable, numéro de course.
-- Quand une pièce change, la caméra vient la voir de près, la regarde se poser, puis reprend sa vue (`garage/closeUp.ts`) ; tourner autour de la voiture à la souris l'interrompt.
+- Quand une pièce change, la caméra vient la voir de près, la regarde se poser, puis reprend sa vue (`garage/closeUp.ts`), dans toutes les qualités ; tourner autour de la voiture à la souris l'interrompt. Ce chemin et ceux de la vue mécanique sont joués par `render/dolly.ts`, par-dessus la caméra du jeu : le point de vue demandé est toujours atteint.
 - Chaque pièce porte ses vraies caractéristiques : la fiche de la voiture en est calculée, puis un essai est réellement conduit en arrière-plan (0 à 100, 400 mètres, freinage).
 
 ## Écran de la voiture
@@ -149,17 +149,37 @@ Qualité (auto, minimale, basse, moyenne, haute, ultra), puis chaque effet sépa
 
 Changer de qualité ouvre un **écran de chargement** avec une barre et un pourcentage : textures de la ville et des objets, carrosserie, matières. Le jeu reprend ensuite au même endroit, avec le même plein et la même charge ; la voiture est refabriquée, donc réparée.
 
-**Mesurer ce qui bloque** (sous le choix de qualité) chronomètre huit secondes de jeu, étape par étape, processeur et carte graphique à part, et dit en clair ce qui limite. Le résultat se copie, pour comparer deux ordinateurs (`ui/diagnostic.ts`).
+**Mesurer ce qui bloque** (sous le choix de qualité) chronomètre huit secondes de jeu, étape par étape, processeur et carte graphique à part, et dit en clair ce qui limite, si les images arrivent à l'heure, et quelle étape allonge celles qui n'y arrivent pas. Le résultat se copie, pour comparer deux ordinateurs (`ui/diagnostic.ts`).
 
-| Voiture d'origine | Points de la tôle peinte | Points en tout (caisse, habitacle, garnitures) | Triangles |
-|---|---|---|---|
-| Haute, ultra | 23 231 | 92 870 | 122 548 |
-| Moyenne | 11 058 | 59 531 | 74 512 |
-| Basse, minimale, mobile | 9 999 | 55 289 | 67 479 |
+Chaque qualité a son nombre de points, donc de plis possibles, et son moteur sous le capot :
 
-Chaque point est recalculé quand la tôle se froisse. En moyenne et en basse, ceux qui ne changent presque rien à la forme sont retirés à la fabrication (`render/thin.ts`) ; aucune arête ne dépasse 9 ou 11 cm, pour que la tôle garde de quoi plier.
+| Voiture d'origine | Tôle peinte | En tout (caisse, habitacle, garnitures) | Triangles | Plus longue arête | Moteur, capot ouvert |
+|---|---|---|---|---|---|
+| Ultra | 32 357 points | 101 996 | 139 764 | 4,2 cm | le vrai, partout |
+| Haute | 23 231 | 92 870 | 122 548 | 5,5 cm | le vrai ; grand, derrière une tôle arrachée |
+| Moyenne | 11 500 | 59 431 | 74 352 | 9 cm | grand |
+| Basse | 8 580 | 47 825 | 56 856 | 13 cm | moyen |
+| Minimale | 7 532 | 41 127 | 46 511 | 19 cm | petit |
+| Mobile | 6 288 | 32 720 | 34 375 | 30 cm | petit |
 
-Le garage suit la même qualité, réglable dans sa barre du haut. De minimale à moyenne, moteur, batterie, boîte et câbles ne sont chargés que si on les demande (vue mécanique, ou pièce choisie au garage) ; capot ouvert ou tôle arrachée, un seul petit maillage les remplace et se froisse avec le reste (`render/bay.ts`). Le calcul, lui, ne change pas. Roues, disques, étriers et plaquettes restent.
+Chaque point est recalculé quand la tôle se froisse. Sous la qualité haute, ceux qui ne changent presque rien à la forme ni aux reflets sont retirés à la fabrication (`render/thin.ts`). Le moteur simplifié est un seul maillage, qui se froisse avec le reste (`render/bay.ts`). Le calcul de la voiture, lui, ne change pas. Roues, disques, étriers et plaquettes restent partout.
+
+En vue mécanique et au garage, toutes les vraies pièces sont là, dans toutes les qualités. Le garage garde la qualité d'image choisie, réglable dans sa barre du haut.
+
+### Images régulières
+
+Un jeu peut montrer 100 images par seconde et saccader quand même : il suffit qu'elles n'arrivent pas toutes à l'heure. Ce qui s'en occupe :
+
+- `render/pace.ts` mesure l'écran (60, 100, 144 images par seconde…), compte le temps en rafraîchissements entiers, et garde une image d'avance quand la machine finit trop près de l'heure. Si elle n'y arrive pas, une image sur deux, mais toujours à l'heure. Réglages → Image → **Cadence** : régulière, ou sans attente.
+- `render/turns.ts` répartit les travaux qui ne sont pas refaits à chaque image (rétroviseurs, rue reflétée dans la peinture, écrans de bord, affichages) : un nombre constant par image, à leur propre rythme.
+- `render/without.ts` : cacher la voiture pour dessiner un rétroviseur ou un reflet ne cache plus ses phares. Le nombre de lumières changeait, et three.js recalculait alors toutes les matières de la scène, deux fois par photo de la rue. Règle à garder : **jamais de `visible = false` sur un objet qui porte une lampe**.
+- `render/cityShadow.ts` prépare les ombres de la ville un morceau par image, dans une carte de rechange.
+- `render/rehearsal.ts` : pendant le chargement, tout ce que la ville peut montrer est dessiné une fois ; plus rien n'est envoyé à la carte graphique en pleine course.
+- `render/ink.ts` mesure comment envoyer les écrans de bord à la carte graphique sans la faire attendre.
+
+### Pannes
+
+Une étape du jeu qui échoue n'arrête plus les autres (`faults.ts`) : un petit mot apparaît en haut de l'écran, avec un bouton qui copie le message exact. Si la page se fige pendant un changement de vue, le lancement suivant le dit et fait cette étape plus simplement.
 
 ## Contrôles
 

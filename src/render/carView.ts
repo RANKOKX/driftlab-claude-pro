@@ -3,6 +3,7 @@ import type { PanelId } from '../sim/body';
 import type { Corner } from '../sim/corner';
 import { clamp, smoothstep } from '../sim/math';
 import type { Vehicle } from '../sim/vehicle';
+import { faults } from '../faults';
 import type { CarConfig } from '../garage/config';
 import { TIRES, byId, type RimStyle } from '../garage/parts';
 import { Cockpit, stationOf, type Station } from './cockpit';
@@ -48,6 +49,7 @@ import { SeeThrough } from './seeThrough';
 import type { Shell } from './shell';
 import { createTechMaterials, type TechMaterials } from './techMaterials';
 import type { Stuff } from './texturePacks';
+import { FOLD, MESH } from './thin';
 import { TireShape } from './tireShape';
 
 /** 0 carrosserie (réglable de pleine à transparente), 1 sans carrosserie, 2 mécanique seule. */
@@ -302,7 +304,7 @@ export class CarView {
   private buildFuelTank(): void {
     const { m, v } = this;
     const spec = v.spec.fuel;
-    const f = buildTank(v, portsOf(v).carburant!, this.rooms);
+    const f = buildTank(v, portsOf(v).carburant, this.rooms);
     const FU: System[] = ['carburant'];
     const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
     shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
@@ -841,19 +843,22 @@ export class CarView {
     const bare = this.bared();
     if (this.live && this.drivelineGroup.parent !== this.mechGroup) this.mechGroup.add(this.drivelineGroup);
     this.expose(bare);
+    // chaque organe à part : si l'un d'eux échoue, les autres et la voiture restent à l'écran, et le message dit lequel
     if (bare || this.live) {
-      this.mech.update(dt, rate, this.slowParts);
-      this.links.update();
-      this.updateFuelTank();
-    } else this.mech.idle(dt, rate);
-    this.filling?.update(dt, bare || this.live);
+      faults.run('mécanique : moteur et boîte', () => this.mech.update(dt, rate, this.slowParts));
+      faults.run('mécanique : tringles et conduits', () => this.links.update());
+      faults.run('mécanique : réservoir', () => this.updateFuelTank());
+    } else faults.run('mécanique au repos', () => this.mech.idle(dt, rate));
+    faults.run('plein', () => this.filling?.update(dt, bare || this.live));
     this.showBay(!bare && this.plain > 0 && this.away < 32 && (this.lifted() || this.holed()));
-    this.cockpit.update(real, v, this.night, this.mech.shift);
+    faults.run('poste de conduite', () => this.cockpit.update(real, v, this.night, this.mech.shift));
     this.flaps?.update(real);
-    this.updateBody(dt);
+    faults.run('carrosserie', () => this.updateBody(dt));
 
-    this.updateCornersAll(lag);
-    this.placeWheels();
+    faults.run('roues et suspension', () => {
+      this.updateCornersAll(lag);
+      this.placeWheels();
+    });
     this.updateChar();
     const braking = v.brakeEff > 0.05 && v.electrical.voltage > 6;
     const hs = v.harness;
@@ -884,13 +889,17 @@ export class CarView {
   /** Fenêtre « moteur en direct » ouverte : la mécanique travaille même si la caisse la cache. */
   live = false;
   /**
-   * Hors de la vue mécanique, ce qui reste dessiné sous la tôle : 0 tout ce qu'un choc ou un capot découvre ; 1 seulement capot ou coffre ouvert, une
-   * forme simple derrière une tôle arrachée ; 2 cette forme simple dans tous les cas : moteur, batterie, boîte et câbles quittent la carte graphique
-   * (moyenne, basse, minimale, mobile).
+   * Hors de la vue mécanique, ce qui reste dessiné sous la tôle : 0 tout ce qu'un choc ou un capot découvre (ultra, et le garage dans toutes les
+   * qualités) ; 1 la vraie mécanique capot ou coffre ouvert, le moteur simplifié derrière une tôle arrachée (haute) ; 2 ce moteur simplifié dans tous les
+   * cas : moteur, batterie, boîte et câbles quittent la carte graphique (moyenne, basse, minimale, mobile). Sa taille suit la qualité (voir `bay.ts`).
    */
   plain: 0 | 1 | 2 = 0;
   /** Roues simplifiées même de près (basse, minimale, mobile) ; disques, étriers et plaquettes restent. */
   coarse = false;
+  /** Pneus sans sculpture, même au garage (mobile) : la gomme entière pèse trop lourd pour un téléphone. */
+  smooth = false;
+  /** Finesse avec laquelle cette voiture a été fabriquée. */
+  private readonly grade = MESH.level;
   /** Recul de la caméra à la dernière image (m), et trou dans la tôle assez grand pour voir dedans (relevé à chaque nouvelle déformation). */
   private away = 0;
   private torn = { version: -1, open: false };
@@ -922,8 +931,8 @@ export class CarView {
     if (!this.plain || this.bay.userData.built) return;
     this.bay.userData.built = true;
     this.bay.geometry.dispose();
-    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block : null);
-    this.deform.add(this.bay.geometry, 0.55);
+    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block() : null, this.grade > 2 ? 2 : this.grade > 1 ? 1 : 0);
+    this.deform.add(this.bay.geometry, 0.55 * FOLD[this.grade]);
   }
   private bare = true;
   /** La carte graphique garde en ce moment les formes de la mécanique. */
@@ -949,7 +958,7 @@ export class CarView {
     const { v } = this;
     this.panels?.update();
     if (!this.panels) this.deform.update();
-    this.bodyTech.update(dt, this.see.open || this.mode > 0 ? (this.focus.current ?? 'ensemble') : null);
+    faults.run('mécanique : faisceau électrique', () => this.bodyTech.update(dt, this.see.open || this.mode > 0 ? (this.focus.current ?? 'ensemble') : null));
     if (!this.modelRes && !this.gen) return;
     for (const s of this.skins) if (s.mesh.userData.gone !== undefined) s.mesh.visible = !!s.mesh.userData.base && !s.mesh.userData.gone;
     const w = this.panels!.windshield;
@@ -1249,7 +1258,7 @@ export class CarView {
     this.cockpit.dash.visible = n > 0 || seat;
     this.cockpit.close = near;
     this.openGlass();
-    const sharp = n === 1 && !this.coarse;
+    const sharp = n === 1 && !this.coarse && !this.smooth;
     const padded = n === 1 || (n === 0 && distance < 4);
     if (n === this.lod && sharp === this.sharp && padded === this.padded) return;
     this.lod = n;
@@ -1263,6 +1272,11 @@ export class CarView {
     for (const m of this.across) m.visible = n !== 2;
     for (const t of this.tireLod) t.mesh.geometry = sharp ? t.fine() : t.lite;
     for (const g of this.guts) g.visible = n === 1;
+  }
+
+  /** Fabrique d'avance ce qui ne se voit que de près : la sculpture des pneus, sinon faite la première fois que la caméra s'approche. */
+  ready(): void {
+    if (!this.coarse && !this.smooth) for (const t of this.tireLod) t.fine();
   }
 
   /** Isole un système (vue technique) ; `null` : toutes les pièces en matière réelle. */

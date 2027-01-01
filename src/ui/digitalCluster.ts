@@ -103,7 +103,8 @@ export class DigitalCluster {
   private chart: { c: HTMLCanvasElement; at: number } | null = null;
   private shape: Face = 'classique';
   private k = 0;
-  private acc = 1;
+  /** Secondes depuis le dernier dessin. */
+  stale = 1;
   private age = 0;
   private clock = 0;
   private figure = 0;
@@ -146,7 +147,7 @@ export class DigitalCluster {
     this.canvas.height = Math.round(H * k);
     this.back = this.chart = null;
     this.t.dispose();
-    this.acc = 1;
+    this.stale = 1;
   }
 
   /** Affichage choisi par le conducteur. */
@@ -154,7 +155,7 @@ export class DigitalCluster {
     if (f === this.shape) return;
     this.shape = f;
     this.back = this.chart = null;
-    this.acc = 1;
+    this.stale = 1;
   }
   get face(): Face {
     return this.shape;
@@ -171,10 +172,10 @@ export class DigitalCluster {
   }
 
   /**
-   * @param power part de tension au tableau de bord : 0, tout est noir. @param test secondes depuis le contact. @param lights voyants allumés.
-   * @param seen faux si personne ne peut le voir : seules les mesures continuent. @param rate images par seconde.
+   * Les mesures, à chaque image ; le dessin, lui, attend son tour (`draw`).
+   * @param test secondes depuis le contact. @param seen faux si personne ne peut le voir.
    */
-  update(dt: number, v: Vehicle, power: number, test: number, lights: readonly Light[], gear: string, odometer: number, seen: boolean, rate: number): void {
+  update(dt: number, v: Vehicle, test: number, seen: boolean): void {
     const p = v.power;
     const n = this.now;
     const dx = Math.abs(v.speed) * dt;
@@ -206,11 +207,7 @@ export class DigitalCluster {
       this.hold = 0.1;
       this.figure = Math.round(n.speed);
     }
-    this.acc += dt;
-    if (!seen || this.acc < 1 / rate) return;
-    this.acc = 0;
-    this.draw(v, power, lights, gear, odometer);
-    this.t.needsUpdate = true;
+    this.stale = seen ? Math.min(this.stale + dt, 1) : 1;
   }
 
   /** Force G et chrono de 0 à 100, d'après le mouvement de la caisse. */
@@ -411,7 +408,10 @@ export class DigitalCluster {
 
   // ---------------------------------------------------------------- image
 
-  private draw(v: Vehicle, power: number, lights: readonly Light[], gear: string, odometer: number): void {
+  /** Redessine l'écran et le confie à la carte graphique. @param power part de tension au tableau de bord : 0, tout est noir. @param lights voyants allumés. */
+  draw(v: Vehicle, power: number, lights: readonly Light[], gear: string, odometer: number): void {
+    this.stale = 0;
+    this.t.needsUpdate = true;
     const { c } = this;
     c.setTransform(1, 0, 0, 1, 0, 0);
     if (!(power > 0)) {

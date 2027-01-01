@@ -1,15 +1,26 @@
 import * as THREE from 'three';
 
 /*
- * Nombre de points de la carrosserie. Chaque point est recalculé quand la tôle se froisse, et chaque triangle est dessiné à chaque image : en qualité
- * moyenne et basse, ceux qui ne changent presque rien à la forme sont retirés. La tôle garde de quoi plier : aucune arête ne dépasse la longueur permise.
+ * Nombre de points de la carrosserie. Chaque point est recalculé quand la tôle se froisse, et chaque triangle est dessiné à chaque image : sous la qualité
+ * haute, ceux qui ne changent presque rien à la forme sont retirés, de plus en plus à chaque palier. La tôle garde de quoi plier : aucune arête ne dépasse
+ * la longueur permise.
  */
 
-/** Finesse de la prochaine voiture fabriquée : 0 légère (minimale, basse, mobile), 1 moyenne, 2 entière. */
-export const MESH: { level: 0 | 1 | 2 } = { level: 2 };
-/** Plus longue arête laissée à la tôle (m), et écart d'angle permis entre l'ancienne surface et la nouvelle (rad). */
-export const LONG = [0.11, 0.09, 0.055] as const;
-const TURN = [0.22, 0.18] as const;
+/** Finesse d'une carrosserie, un palier par qualité : 0 mobile, 1 minimale, 2 basse, 3 moyenne, 4 haute (forme d'origine), 5 ultra (encore plus de plis). */
+export type Grade = 0 | 1 | 2 | 3 | 4 | 5;
+/** Finesse de la prochaine voiture fabriquée. */
+export const MESH: { level: Grade } = { level: 4 };
+/** Plus longue arête laissée à la tôle (m) : c'est elle qui fixe le nombre de plis possibles. */
+export const LONG = [0.3, 0.19, 0.13, 0.09, 0.055, 0.042] as const;
+/** Écart d'angle permis entre l'ancienne surface et la nouvelle (rad). */
+const TURN = [0.46, 0.34, 0.25, 0.18] as const;
+/** Écart permis au contour d'une pièce (m), et nombre de passages : chacun retire au plus un point sur trois. */
+const EDGE = [0.008, 0.005, 0.003, 0.0012] as const;
+const PASSES = [14, 10, 7, 4] as const;
+/** Reflets : écart permis (rad) entre l'éclairage d'origine et celui de la surface allégée, là où un point a été retiré. */
+const SHINE = [0.11, 0.045, 0.04, 0.045] as const;
+/** Force des petits plis d'un choc : avec peu de points, de grands plis nets valent mieux qu'un froissement fin qui n'aurait pas la place de se dessiner. */
+export const FOLD = [0.3, 0.5, 0.75, 1, 1, 1] as const;
 
 /** Triangles déjà choisis, par pièce : changer de jantes ne fait pas recompter la carrosserie. */
 const known = new Map<string, Uint32Array>();
@@ -21,13 +32,13 @@ const known = new Map<string, Uint32Array>();
  */
 export function thin(g: THREE.BufferGeometry, rough = 1, keep: readonly THREE.Vector3[] = [], dark = false, level = MESH.level): THREE.BufferGeometry {
   const p = g.getAttribute('position') as THREE.BufferAttribute | undefined;
-  if (level === 2 || !p || p.count < 120) return g;
+  if (level === 4 || level === 5 || !p || p.count < 120) return g;
   let sum = 0;
   for (let i = 0; i < p.count; i++) sum += p.getX(i) * 1.7 + p.getY(i) * 3.1 + p.getZ(i) * ((i % 97) + 1);
   const key = `${level} ${rough} ${dark} ${p.count} ${g.index?.count ?? 0} ${sum.toFixed(4)}`;
   let tris = known.get(key);
   if (!tris) {
-    tris = reduce(g, p, TURN[level] * rough, LONG[level] * rough, keep, dark);
+    tris = reduce(g, p, TURN[level] * rough, LONG[level] * rough, EDGE[level], PASSES[level], SHINE[level] * rough * rough, keep, dark);
     if (known.size > 500) known.clear();
     known.set(key, tris);
   }
@@ -60,7 +71,7 @@ function pick(g: THREE.BufferGeometry, tris: Uint32Array): THREE.BufferGeometry 
 }
 
 /** @returns les triangles gardés, écrits avec les points d'origine. */
-function reduce(g: THREE.BufferGeometry, p: THREE.BufferAttribute, turn: number, long: number, keep: readonly THREE.Vector3[], dark: boolean): Uint32Array {
+function reduce(g: THREE.BufferGeometry, p: THREE.BufferAttribute, turn: number, long: number, edge: number, passes: number, shine: number, keep: readonly THREE.Vector3[], dark: boolean): Uint32Array {
   const n = p.count;
   const P = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) (P[3 * i] = p.getX(i)), (P[3 * i + 1] = p.getY(i)), (P[3 * i + 2] = p.getZ(i));
@@ -109,7 +120,46 @@ function reduce(g: THREE.BufferGeometry, p: THREE.BufferAttribute, turn: number,
   const fixed = (a: number): boolean => keep.some((q) => Math.hypot(P[3 * a] - q.x, P[3 * a + 1] - q.y, P[3 * a + 2] - q.z) < 0.2);
   const least = Math.cos(turn);
   const soft = Math.cos(0.6 * turn);
+  // le long d'un contour, les retours de tôle sont des rubans de quelques millimètres : leur angle compte bien moins que celui d'un panneau
+  const loose = long > 0.1;
+  const [leastRim, softRim] = loose ? [Math.cos(Math.min(1, 2 * turn)), Math.cos(Math.min(0.9, 1.6 * turn))] : [least, soft];
+  const gloss = Math.cos(shine);
+  const glossRim = loose ? Math.cos(3 * shine) : gloss;
   const tmp = new Float32Array(3);
+  /** Points déjà retirés, rangés avec celui qui les remplace : la surface allégée doit encore renvoyer la lumière comme eux. */
+  const gone: number[][] = Array.from({ length: n }, () => []);
+  const sides: number[][] = Array.from({ length: n }, () => []);
+  for (let i = 0; i < n; i++) if (corner[i] === i) sides[point[i]].push(i);
+  /** Un point retiré (ou qui va l'être) est-il bien éclairé par les triangles `d` ? Ceux qui tombent ailleurs ne regardent pas ces triangles. */
+  const lit = (q: number, d: readonly number[][], must: boolean, goal: number): boolean => {
+    let best = must ? -9 : -0.02;
+    let [u, v, w] = [0, 0, 0];
+    let t: readonly number[] | null = null;
+    const [x, y, z] = [P[3 * q], P[3 * q + 1], P[3 * q + 2]];
+    for (const c of d) {
+      const [a, b, e] = [3 * c[0], 3 * c[1], 3 * c[2]];
+      const [e0x, e0y, e0z, e1x, e1y, e1z, px, py, pz] = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2], P[e] - P[a], P[e + 1] - P[a + 1], P[e + 2] - P[a + 2], x - P[a], y - P[a + 1], z - P[a + 2]];
+      const d00 = e0x * e0x + e0y * e0y + e0z * e0z;
+      const d01 = e0x * e1x + e0y * e1y + e0z * e1z;
+      const d11 = e1x * e1x + e1y * e1y + e1z * e1z;
+      const d20 = px * e0x + py * e0y + pz * e0z;
+      const d21 = px * e1x + py * e1y + pz * e1z;
+      const k = d00 * d11 - d01 * d01;
+      if (k < 1e-14) continue;
+      const v1 = (d11 * d20 - d01 * d21) / k;
+      const w1 = (d00 * d21 - d01 * d20) / k;
+      const in_ = Math.min(v1, w1, 1 - v1 - w1);
+      if (in_ > best) [best, v, w, t] = [in_, v1, w1, c];
+    }
+    if (!t || !N) return true;
+    [v, w] = [Math.min(1, Math.max(0, v)), Math.min(1, Math.max(0, w))];
+    u = Math.max(0, 1 - v - w);
+    const nx = u * N.getX(t[0]) + v * N.getX(t[1]) + w * N.getX(t[2]);
+    const ny = u * N.getY(t[0]) + v * N.getY(t[1]) + w * N.getY(t[2]);
+    const nz = u * N.getZ(t[0]) + v * N.getZ(t[1]) + w * N.getZ(t[2]);
+    const l = Math.hypot(nx, ny, nz) || 1;
+    return sides[q].some((s) => (nx * N.getX(s) + ny * N.getY(s) + nz * N.getZ(s)) / l > goal);
+  };
 
   interface Link {
     n: number;
@@ -146,44 +196,55 @@ function reduce(g: THREE.BufferGeometry, p: THREE.BufferAttribute, turn: number,
     }
     if (rim.length && rim.length !== 2) return false;
     if (rim.length) {
-      // contour : seulement là où il est droit, à un millimètre près
+      // contour : seulement là où il est droit, à un millimètre près (quelques-uns sous la qualité moyenne)
       const [a, b] = rim;
       const L = gap(a, b);
       if (L < 1e-6) return false;
       const k = ((P[3 * u] - P[3 * a]) * (P[3 * b] - P[3 * a]) + (P[3 * u + 1] - P[3 * a + 1]) * (P[3 * b + 1] - P[3 * a + 1]) + (P[3 * u + 2] - P[3 * a + 2]) * (P[3 * b + 2] - P[3 * a + 2])) / (L * L);
       const off = Math.hypot(P[3 * u] - P[3 * a] - k * (P[3 * b] - P[3 * a]), P[3 * u + 1] - P[3 * a + 1] - k * (P[3 * b + 1] - P[3 * a + 1]), P[3 * u + 2] - P[3 * a + 2] - k * (P[3 * b + 2] - P[3 * a + 2]));
-      if (k < 0.02 || k > 0.98 || off > 0.0012) return false;
+      if (k < 0.02 || k > 0.98 || off > edge) return false;
     }
     const own = new Set(at[u].map((t) => (point[T[3 * t]] === u ? T[3 * t] : point[T[3 * t + 1]] === u ? T[3 * t + 1] : T[3 * t + 2])));
-    let best = -1;
-    let score = least;
+    const able: { v: number; worst: number; d: number[][] }[] = [];
+    const [low, calm, goal] = rim.length ? [leastRim, softRim, glossRim] : [least, soft, gloss];
     for (const v of rim.length ? rim : ring.keys()) {
       const l = ring.get(v)!;
       if (l.split || l.pair.size !== own.size) continue; // un de ses coins n'a pas un équivalent, et un seul, sur ce voisin
-      if (N && [...l.pair].some(([a, b]) => N.getX(a) * N.getX(b) + N.getY(a) * N.getY(b) + N.getZ(a) * N.getZ(b) < soft)) continue; // un reflet y serait déformé
+      if (N && [...l.pair].some(([a, b]) => N.getX(a) * N.getX(b) + N.getY(a) * N.getY(b) + N.getZ(a) * N.getZ(b) < calm)) continue; // un reflet y serait déformé
       let worst = 1;
+      const fan: number[][] = [];
       for (const t of at[u]) {
         const c = [T[3 * t], T[3 * t + 1], T[3 * t + 2]];
         if (c.some((q) => point[q] === v)) continue;
-        const d = c.map((q) => (point[q] === u ? v : q));
-        if (d.some((q) => q !== v && gap(q, v) > long)) {
+        const d = c.map((q) => (point[q] === u ? (l.pair.get(q) ?? v) : q));
+        if (d.some((q) => point[q] !== v && gap(q, v) > long)) {
           worst = -1;
           break;
         }
         const area = normal(d[0], d[1], d[2], tmp, 0);
         worst = Math.min(worst, area < 1e-7 ? -1 : tmp[0] * face[3 * t] + tmp[1] * face[3 * t + 1] + tmp[2] * face[3 * t + 2]);
-        if (worst <= score) break;
+        if (worst <= low) break;
+        fan.push(d);
       }
-      if (worst <= score) continue;
+      if (worst <= low) continue;
       let common = 0;
       const seen = new Set<number>();
       for (const t of at[v]) for (let h = 0; h < 3; h++) seen.add(point[T[3 * t + h]]);
       for (const w of ring.keys()) if (w !== v && seen.has(w)) common++;
       if (common !== l.n) continue; // la surface se pincerait
-      score = worst;
+      able.push({ v, worst, d: fan });
+    }
+    // le meilleur voisin d'abord ; la tôle doit encore briller au même endroit
+    able.sort((a, b) => b.worst - a.worst);
+    let best = -1;
+    for (const { v, d } of able.slice(0, 4)) {
+      if (N && !(lit(u, d, true, goal) && gone[u].every((q) => lit(q, d, true, goal)) && [...ring.keys()].every((w) => gone[w].every((q) => lit(q, d, false, goal))))) continue;
       best = v;
+      break;
     }
     if (best < 0) return false;
+    if (N) gone[best].push(u, ...gone[u]);
+    gone[u] = [];
     const { pair } = ring.get(best)!;
     for (const t of at[u]) {
       const h = [0, 1, 2].map((k) => T[3 * t + k]);
@@ -201,7 +262,7 @@ function reduce(g: THREE.BufferGeometry, p: THREE.BufferAttribute, turn: number,
   };
 
   let todo = [...new Set(point)].filter((u) => at[u].length && !fixed(u));
-  for (let pass = 0; pass < 4 && todo.length; pass++) {
+  for (let pass = 0; pass < passes && todo.length; pass++) {
     // le plus plat d'abord
     const flat = new Map<number, number>();
     for (const u of todo) {
@@ -214,10 +275,10 @@ function reduce(g: THREE.BufferGeometry, p: THREE.BufferAttribute, turn: number,
     }
     todo.sort((a, b) => flat.get(b)! - flat.get(a)!);
     const touched = new Uint8Array(n);
-    let gone = 0;
-    for (const u of todo) if (!touched[u] && flat.get(u)! > least - 0.05 && drop(u, touched)) gone++;
+    let off = 0;
+    for (const u of todo) if (!touched[u] && flat.get(u)! > (loose ? leastRim : least) - 0.05 && drop(u, touched)) off++;
     todo = todo.filter((u) => at[u].length);
-    if (gone < todo.length * 0.01) break;
+    if (off < todo.length * 0.01) break;
   }
   const out: number[] = [];
   for (let t = 0; t < m; t++) if (live[t]) out.push(T[3 * t], T[3 * t + 1], T[3 * t + 2]);

@@ -4,7 +4,7 @@ import type { Vehicle } from '../sim/vehicle';
 import type { ModelResult } from './carModel';
 import type { Deformer } from './deform';
 import { keepRest } from './motifs';
-import { LONG, MESH, thin } from './thin';
+import { FOLD, LONG, MESH, thin } from './thin';
 import { portsOf } from '../sim/ports';
 
 type Bumper = 'bouclierAV' | 'bouclierAR';
@@ -271,7 +271,7 @@ export class BodyPanels {
       const paint = mat.name.endsWith('-paint');
       let g = bake(m, inv);
       if (/^mirror_case$/i.test(mat.name)) g.applyMatrix4(mirror); // rétroviseur central réglé pour le conducteur
-      // en qualité moyenne et basse, moins de points : autant que le dessin et le froissement en demandent
+      // sous la qualité haute, moins de points : autant que le dessin et le froissement de ce palier en demandent
       if (!isGlass) g = thin(g, outside.has(m) ? 1 : 1.6, near, DARK.test(mat.name));
       const long = LONG[MESH.level];
       if (paint) g = refine(g, long);
@@ -325,7 +325,7 @@ export class BodyPanels {
         if (t.part === 'parebrise') this.windshield = mesh;
         if (/^Lens$/i.test(mat.name)) this.lens[t.side] = mesh;
         if (t.part === 'bouclierAV' && /^LED$/i.test(mat.name)) this.strips.push({ mesh, lit: material });
-        deform.add(geo, paint ? 1 : isGlass ? 0 : 0.55, { hood: t.part === 'capot', scratch: paint, gain: hinge && !paint && !outside.has(m) ? 1.3 : 1 }); // garnitures : poussées par la tôle, elles restent derrière elle
+        deform.add(geo, (paint ? 1 : isGlass ? 0 : 0.55) * FOLD[MESH.level], { hood: t.part === 'capot', scratch: paint, gain: hinge && !paint && !outside.has(m) ? 1.3 : 1 }); // garnitures : poussées par la tôle, elles restent derrière elle
         this.meshes.push(mesh);
         if (outside.has(m)) this.exterior.push(mesh);
         if (paint && hinge) {
@@ -350,7 +350,7 @@ export class BodyPanels {
     box.receiveShadow = true;
     this.holder.add(box);
     this.exterior.push(box);
-    deform.add(tray, 0.4);
+    deform.add(tray, 0.4 * FOLD[MESH.level]);
     this.prepareCracks();
   }
 

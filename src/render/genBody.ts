@@ -13,7 +13,7 @@ import type { LampMaterials } from './bodyPanels';
 import type { Deformer } from './deform';
 import type { Materials } from './materials';
 import { keepRest, setMotif, type MotifFrame } from './motifs';
-import { thin } from './thin';
+import { FOLD, MESH, thin } from './thin';
 import { portsOf } from '../sim/ports';
 
 type Bumper = 'bouclierAV' | 'bouclierAR';
@@ -341,11 +341,11 @@ export class GenBody {
       return q ? [new THREE.Vector3(q.at[0] - ox, q.at[1] - oy, q.at[2])] : [];
     });
     const put = (shape: THREE.BufferGeometry, mat: THREE.Material, to: PanelId | Bumper | null, out: boolean, fold: number, o: { hood?: boolean; scratch?: boolean; gain?: number } = {}): THREE.Mesh => {
-      // en qualité moyenne et basse, moins de points : autant que le dessin et le froissement en demandent ; les vitres gardent les leurs
+      // sous la qualité haute, moins de points : autant que le dessin et le froissement de ce palier en demandent ; les vitres gardent les leurs
       const whole = mendNormals(shape);
       const geo = (mat === glass || mat === this.shieldMat ? whole : thin(whole, out ? 1 : 1.6, near, DARK.test(mat.name))).translate(ox, oy, 0);
       if (o.scratch) keepRest(geo);
-      deform?.add(geo, fold, o);
+      deform?.add(geo, fold * FOLD[MESH.level], o);
       if (!deform && o.scratch) geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));
       const q = new THREE.Mesh(geo, mat);
       q.receiveShadow = true;

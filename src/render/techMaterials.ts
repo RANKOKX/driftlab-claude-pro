@@ -8,6 +8,9 @@ export function xray(color: number, base: number, edge: number, power = 2.2): TH
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
+    // un seul passage : en deux (dos puis face), three.js cherche de nouveau le programme de chaque pièce, deux fois par image, et la vue d'une seule
+    // partie, où des centaines de pièces sont estompées, coûtait alors dix-sept fois plus cher au processeur
+    forceSinglePass: true,
     clipping: true,
     uniforms: { uC: { value: new THREE.Color(color) }, uB: { value: base }, uE: { value: edge }, uP: { value: power }, uExposure: EXPOSURE },
     vertexShader: `#include <clipping_planes_pars_vertex>

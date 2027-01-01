@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Gloss } from './gloss';
 import { GLOW } from './hdr';
+import { without } from './without';
 
 /**
  * Reflets de la carrosserie. Les alentours réels de la voiture (rue, façades, ciel, circulation) sont photographiés depuis son centre, une face du
@@ -9,13 +10,12 @@ import { GLOW } from './hdr';
  */
 export class Surround {
   enabled = true;
-  /** Une face toutes les `every` images : la rue qui se reflète n'a pas besoin de soixante photos par seconde. */
+  /** Une face toutes les `every` soixantièmes de seconde : la rue qui se reflète n'a pas besoin de soixante photos par seconde. */
   every = 1;
   /** Portée de la photo (m). */
   set far(m: number) {
     this.gloss.far = m;
   }
-  private turn = 0;
   private readonly gloss: Gloss;
   private face = 0;
   private age = 9;
@@ -50,8 +50,16 @@ export class Surround {
     });
   }
 
-  /** @param usable faux en vue technique ou dans une brume épaisse : on revient au ciel seul. @param gain force de la lumière d'ambiance. */
-  update(dt: number, scene: THREE.Scene, pos: THREE.Vector3, usable: boolean, gain: number): void {
+  /** Une photo est-elle utile en ce moment ? À l'arrêt, une par seconde suffit. */
+  wants(pos: THREE.Vector3): boolean {
+    return this.enabled && !this.given && (!this.ready || this.face > 0 || this.age >= 1.2 || this.last.distanceTo(pos) > 0.6);
+  }
+
+  /**
+   * @param usable faux en vue technique ou dans une brume épaisse : on revient au ciel seul. @param gain force de la lumière d'ambiance.
+   * @param turn c'est au tour de ce travail (voir `Turns`).
+   */
+  update(dt: number, scene: THREE.Scene, pos: THREE.Vector3, usable: boolean, gain: number, turn = true): void {
     if (this.given) return;
     if (!this.enabled || !usable) {
       if (this.on) this.wear(null, gain);
@@ -66,7 +74,7 @@ export class Surround {
       if (this.age < (this.last.distanceTo(pos) > 0.6 ? 0 : 1.2)) return;
       if (this.on) this.wear(this.gloss.texture, gain);
     }
-    if (this.ready && ++this.turn % this.every) return;
+    if (this.ready && !turn) return;
     if (this.face === 0) {
       this.last.copy(pos);
       this.age = 0;
@@ -81,12 +89,9 @@ export class Surround {
     }
   }
 
-  /** Photographie `n` faces sans la voiture. */
+  /** Photographie `n` faces sans la voiture ; ses phares, eux, éclairent toujours la rue. */
   private shoot(scene: THREE.Scene, n: number): void {
-    const was = this.root.visible;
-    this.root.visible = false;
-    this.gloss.shoot(scene, this.from, this.face, n);
-    this.root.visible = was;
+    without(this.root, () => this.gloss.shoot(scene, this.from, this.face, n));
     this.face = (this.face + n) % 6;
   }
 

@@ -1,7 +1,22 @@
+/** Ce que l'allègement lit de la cadence (voir `Pace`). */
+interface Beat {
+  /** Un nouveau relevé est prêt ; lu, il redevient faux. */
+  fresh: boolean;
+  /** Part des images en retard, et travail d'une image en part du temps disponible. */
+  readonly late: number;
+  readonly load: number;
+  readonly every: number;
+  readonly goal: number;
+  slower(): boolean;
+  faster(): boolean;
+  rest(ms?: number): void;
+}
+
 /**
- * Fluidité. Quand l'image ralentit, le jeu s'allège par petites touches : reflets et rétroviseurs moins souvent refaits, creux assombris, distance des
- * objets, circulation. Aucun de ces pas ne refabrique une matière ou une texture, donc aucun ne provoque d'à-coup. La définition de l'image n'est touchée
- * qu'en dernier recours, et seulement là où `max` le permet. Quand la carte graphique retrouve de la marge, tout revient.
+ * Fluidité. Quand l'image ralentit ou devient irrégulière, le jeu s'allège par petites touches : reflets et rétroviseurs moins souvent refaits, creux
+ * assombris, distance des objets, circulation. Aucun de ces pas ne refabrique une matière ou une texture, donc aucun ne provoque d'à-coup. Si deux pas ne
+ * suffisent pas sur un écran rapide, une image est montrée tous les deux rafraîchissements, mais toujours à l'heure. La définition de l'image n'est
+ * touchée qu'en dernier recours, et seulement là où `max` le permet. Quand la machine retrouve de la marge, tout revient.
  */
 export const DROPS = 5;
 export class AutoQuality {
@@ -13,69 +28,112 @@ export class AutoQuality {
   fps = 60;
   /** Nombre de pas permis : 5, ou 7 sur téléphone, petite carte et qualités minimale et basse (6 et 7 : image calculée un peu plus petite, puis agrandie). */
   max = DROPS;
-  /**
-   * Téléphone qui ne tient pas 60 images par seconde même allégé : trente images bien régulières valent mieux que quarante qui hésitent, et il chauffe
-   * moins. `mobile` l'autorise, `half` dit que c'est en cours.
-   */
-  mobile = false;
-  half = false;
+  /** Allègements tentés avant de ralentir la cadence. */
+  first = 2;
+  /** Le joueur laisse le jeu s'alléger ; sinon, seule la cadence s'adapte. */
+  free = true;
+
   private bad = 0;
   private good = 0;
-  /** Secondes avant de rendre un effet ; elles s'allongent chaque fois qu'un effet rendu fait de nouveau ramer. */
+  /** Secondes avant de rendre un effet ou d'essayer plus vite ; elles s'allongent chaque fois qu'un essai rate. */
   private hold = 0;
   private wait = 12;
-  /** Premières secondes : la carte graphique prépare ses programmes, les saccades n'y disent rien de sa puissance. */
-  private warm = 3;
-
-  /** @param dt durée réelle de l'image (s). @returns vrai si un réglage vient de changer. */
-  update(dt: number): boolean {
-    if (dt <= 0 || dt > 0.4) return false; // onglet en arrière-plan, chargement
-    if (this.warm > 0) {
-      this.warm -= dt;
-      return false;
-    }
-    this.fps += (1 / dt - this.fps) * (1 - Math.exp(-dt / 0.6));
-    if (this.half) return false;
-    this.hold = Math.max(0, this.hold - dt);
-    this.bad = this.fps < 52 ? this.bad + dt : 0;
-    this.good = this.fps > 57.5 ? this.good + dt : 0;
-    if (this.bad > 0.8 && this.drop < this.max && !this.capped) {
-      if (this.back) this.wait = Math.min(this.wait * 2.5, 240);
-      if (this.drop === 0) this.start = this.fps;
-      this.back = false;
-      return this.set(this.drop + 1);
-    }
-    if (this.mobile && this.bad > 5 && this.drop === this.max && this.fps < 48) {
-      this.half = true;
-      return this.set(this.drop);
-    }
-    if (this.bad > 4 && !this.mobile && this.drop === this.max && !this.capped && this.fps < this.start + 3) {
-      // tout est allégé et rien n'a changé : ce n'est pas le dessin qui limite (économie d'énergie, écran à 30 images) ; on rend les effets
-      this.capped = true;
-      return this.set(1);
-    }
-    if (this.good > 5 && this.drop > 0 && this.hold === 0 && !this.capped) {
-      this.back = true;
-      return this.set(this.drop - 1);
-    }
-    return false;
-  }
-  /** Le dernier changement rendait un effet ; images par seconde avant tout allègement ; cadence bridée ailleurs que par le dessin. */
-  private back = false;
+  /** Le dernier changement demandait plus à la machine ; relevés pendant lesquels on juge cet essai. */
+  private trial = 0;
+  private back: 'effet' | 'cadence' | null = null;
+  /** Images par seconde avant tout allègement ; cadence bridée ailleurs que par le dessin. */
   private start = 0;
   private capped = false;
 
-  private set(drop: number): boolean {
-    this.drop = drop;
-    this.hold = this.wait;
-    this.bad = this.good = 0;
-    return true;
+  /** Sans cadence à écouter : un relevé toutes les sept dixièmes de seconde, sur les seules images par seconde. */
+  private readonly solo: boolean;
+  private since = 0;
+  private readonly pace: Beat;
+  constructor(pace?: Beat) {
+    this.solo = !pace;
+    this.pace = pace ?? { fresh: false, late: 0, load: 0, every: 1, goal: 60, slower: () => false, faster: () => false, rest: () => undefined };
   }
 
+  /** @param dt durée réelle de l'image (s). @returns vrai si un allègement vient de changer : les réglages sont à réappliquer. */
+  update(dt: number): boolean {
+    const { pace } = this;
+    if (dt <= 0 || dt > 0.4) return false; // onglet en arrière-plan, chargement
+    this.fps += (1 / dt - this.fps) * (1 - Math.exp(-dt / 0.6));
+    this.hold = Math.max(0, this.hold - dt);
+    if (this.solo && (this.since += dt) > 0.7) {
+      this.since = 0;
+      pace.fresh = true;
+    }
+    if (!pace.fresh) return false;
+    pace.fresh = false;
+    const goal = Math.min(60, pace.goal);
+    const slow = this.fps < 0.88 * goal;
+    const rough = pace.late > 0.07;
+    this.bad = slow || rough ? this.bad + 1 : 0;
+    this.good = !slow && pace.late < 0.025 && pace.load < 0.78 ? this.good + 1 : 0;
+    const judged = this.trial > 0;
+    if (this.trial > 0) this.trial--;
+    else this.back = null;
+
+    if (this.bad >= (judged || pace.late > 0.3 || this.fps < 0.7 * goal ? 1 : 2)) {
+      if (judged && this.back) {
+        // un essai plus ambitieux qui rate : retour en arrière, et le suivant attendra bien plus longtemps
+        this.wait = Math.min(this.wait * 2.5, 400);
+        const undo = this.back;
+        this.back = null;
+        this.trial = 0;
+        if (undo === 'cadence' && pace.slower()) return this.settle();
+        return this.set(Math.min(this.drop + 1, this.max));
+      }
+      if (this.drop === 0 && !this.start) this.start = this.fps;
+      const can = this.free && !this.capped && this.drop < this.max;
+      if (can && this.drop < this.first) return this.set(this.drop + 1);
+      if (pace.slower()) return this.settle();
+      if (can) return this.set(this.drop + 1);
+      if (this.free && !this.capped && slow && this.bad > 6 && this.fps < this.start + 3) {
+        // tout est allégé et rien n'a changé : ce n'est pas le dessin qui limite (économie d'énergie, écran à 30 images) ; on rend les effets
+        this.capped = true;
+        return this.set(1);
+      }
+      return false;
+    }
+    if (this.good < 3 || this.hold > 0) return false;
+    // de la marge : d'abord les effets, puis la cadence, si le travail mesuré tient dans une image plus courte
+    if (this.drop > 0 && !this.capped && pace.load < 0.66) {
+      this.set(this.drop - 1);
+      this.back = 'effet';
+      this.trial = 4;
+      return true;
+    }
+    if (pace.every > 1 && (pace.load * pace.every) / (pace.every - 1) < 0.74 && pace.faster()) {
+      this.settle();
+      this.back = 'cadence';
+      this.trial = 4;
+    }
+    return false;
+  }
+
+  private set(drop: number): boolean {
+    this.settle();
+    if (drop === this.drop) return false;
+    this.drop = drop;
+    this.pace.rest(400);
+    return true;
+  }
+  /** Un changement vient d'être fait : on laisse passer du temps avant le suivant. @returns faux : aucun réglage d'image n'a bougé. */
+  private settle(): boolean {
+    this.hold = this.wait;
+    this.bad = this.good = 0;
+    return false;
+  }
+
+  /** Autre qualité, autre voiture, autre lieu : on repart sans allègement. La cadence, elle, est gardée : elle dit ce que vaut la machine. */
   reset(): void {
-    this.bad = this.good = this.hold = this.drop = 0;
+    this.bad = this.good = this.drop = this.trial = this.start = 0;
+    this.hold = 5;
     this.wait = 12;
-    this.back = this.capped = this.half = false;
-    this.warm = Math.max(this.warm, 1.5);
+    this.back = null;
+    this.capped = false;
+    this.pace.rest(1500);
   }
 }

@@ -21,3 +21,9 @@
 #diag dt { padding-right:18px; color:var(--dim); }
 #diag dd { font-variant-numeric:tabular-nums; }
 @media (max-width:560px) { #diag .bar { grid-template-columns:1fr 64px; } #diag .bar i { grid-column:1 / -1; grid-row:2; } }
+#faultnote { position:fixed; display:none; z-index:11; left:50%; top:72px; transform:translateX(-50%); width:min(440px, calc(100vw - 32px)); box-sizing:border-box; padding:14px 16px; border-radius:12px; background:#0e1217; border:1px solid var(--line); color:var(--ink); }
+#faultnote.on { display:block; }
+#faultnote p { margin:0 0 10px; font-size:14px; line-height:1.45; }
+#faultnote div { display:flex; gap:8px; }
+#faultnote button { border:1px solid var(--line); background:rgba(255,255,255,.07); border-radius:8px; padding:7px 13px; font-size:13.5px; cursor:pointer; }
+#faultnote button.go { background:var(--accent); border-color:var(--accent); color:#14181f; font-weight:650; }

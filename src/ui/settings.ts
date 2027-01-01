@@ -1,4 +1,5 @@
 import type { TouchSteer } from '../input/touch';
+import type { Rhythm } from '../render/pace';
 import type { Hour, WeatherName } from '../render/weather';
 import { EDITIONS, PLAY } from './edition';
 import { QUALITIES } from './qualityPicker';
@@ -13,6 +14,8 @@ export interface Settings {
   textures: 0 | 1 | 2 | 3;
   /** Si l'image ralentit, le lointain, les reflets et la circulation s'allègent d'eux-mêmes ; la définition, seulement en qualité minimale ou basse, sur mobile et sur les petites cartes. */
   steady: boolean;
+  /** Cadence : régulière, ou toutes les images que l'écran accepte. */
+  pace: Rhythm;
   /** 0 sans, 1 simples, 2 douces (bord plus flou loin de l'objet), 3 très douces. */
   shadows: 0 | 1 | 2 | 3;
   /** Distance d'affichage de la ville (m) et densité des détails (0 à 2). */
@@ -66,6 +69,7 @@ export const DEFAULTS: Settings = {
   sharpness: 1,
   textures: 2,
   steady: true,
+  pace: 'auto',
   shadows: 2,
   distance: 1400,
   details: 2,
@@ -100,7 +104,7 @@ export const DEFAULTS: Settings = {
 
 type Preset = Pick<Settings, 'sharpness' | 'textures' | 'shadows' | 'distance' | 'details' | 'mirrors' | 'ao' | 'bloom' | 'edges' | 'reflections' | 'volumes' | 'gpuParticles'>;
 export const PRESETS: Record<'mini' | 'basse' | 'moyenne' | 'haute' | 'ultra', Preset> = {
-  mini: { sharpness: 0.75, textures: 0, shadows: 0, distance: 400, details: 0, mirrors: false, ao: 0, bloom: false, edges: 1, reflections: 0, volumes: 0, gpuParticles: false },
+  mini: { sharpness: 1, textures: 0, shadows: 0, distance: 400, details: 0, mirrors: false, ao: 0, bloom: false, edges: 1, reflections: 0, volumes: 0, gpuParticles: false },
   basse: { sharpness: 1, textures: 0, shadows: 0, distance: 500, details: 0, mirrors: false, ao: 0, bloom: false, edges: 1, reflections: 0, volumes: 0, gpuParticles: false },
   moyenne: { sharpness: 1, textures: 1, shadows: 1, distance: 900, details: 1, mirrors: true, ao: 1, bloom: true, edges: 1, reflections: 1, volumes: 0, gpuParticles: false },
   haute: { sharpness: 1, textures: 2, shadows: 2, distance: 1400, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 1, gpuParticles: true },
@@ -130,7 +134,8 @@ export function share(s: Settings): number {
   const area = Math.max(window.innerWidth * window.innerHeight, 1);
   const dense = Math.min(window.devicePixelRatio || 1, 2, Math.max(1, Math.sqrt((PIXELS[s.quality] * 1e6) / area)));
   const most = WORK[s.quality === 'auto' ? (PLAY.touch ? 'basse' : base) : s.quality];
-  return Math.min(s.sharpness, Math.sqrt((most * 1e6) / (area * dense * dense)));
+  // la qualité minimale calcule toujours une image un peu plus petite, même dans une petite fenêtre
+  return Math.min(s.quality === 'mini' ? 0.75 : s.sharpness, Math.sqrt((most * 1e6) / (area * dense * dense)));
 }
 
 /** Chaque genre d'appareil garde ses réglages : essayer la version mobile sur un ordinateur ne change pas ceux du PC. */
@@ -235,8 +240,10 @@ export class SettingsMenu {
     this.toggleRow('Éclat autour des lumières vives', 'bloom', custom);
     this.toggleRow('Particules par la carte graphique', 'gpuParticles', custom);
 
-    this.hint('Minimale, Basse et Moyenne : moteur, batterie, boîte et câbles ne sont chargés qu’en vue mécanique, et la tôle a deux fois moins de points ; elle se froisse toujours. Minimale et Basse simplifient aussi le décor, l’habitacle et la lumière.');
+    this.hint('Chaque qualité a son nombre de plis dans la tôle et son moteur sous le capot : petit en Minimale, moyen en Basse, grand en Moyenne, le vrai en Haute et en Ultra. En vue mécanique et au garage, toutes les vraies pièces sont là dans toutes les qualités. Minimale et Basse simplifient aussi le décor, l’habitacle et la lumière.');
     this.hint('Sur un écran 1440p ou 4K, ces qualités calculent à peu près autant de pixels que sur un écran 1080p, puis agrandissent l’image. La netteté réelle est affichée ci-dessus.');
+    this.choice('Cadence', 'pace', [['auto', 'Régulière'], ['max', 'Sans attente']]);
+    this.hint('Régulière : chaque image passe à l’écran à son heure, avec une image d’avance si l’ordinateur en a besoin. Sans attente : tout de suite, mais des saccades peuvent se voir.');
     this.toggleRow('Priorité à la fluidité', 'steady');
     this.hint('Si l’image ralentit, le jeu allège ce qui est loin, les reflets et la circulation. En qualité Minimale ou Basse, sur mobile et sur les petites cartes, l’image est aussi calculée un peu plus petite, puis agrandie.');
 

@@ -106,6 +106,9 @@ export class Pipeline {
   shade: ((on: boolean) => void) | null = null;
   /** Part de la définition à laquelle la scène est calculée ; la dernière passe l'agrandit à la taille de l'écran et ravive les détails. */
   scale = 1;
+  /** L'image est finie à part et attend son moment pour passer à l'écran : `show` la montre (voir `Pace`). */
+  hold = false;
+  private last: Pass | null = null;
   /** Force de l'éclat (nuit, pluie : plus fort). */
   glow = 1;
   aoPower = 1;
@@ -286,6 +289,11 @@ export class Pipeline {
   /** Prépare les matières de la scène, ou d'un seul de ses objets, telles qu'elles serviront à l'image. */
   prepare(scene: THREE.Scene, cam: THREE.PerspectiveCamera, only?: THREE.Object3D): void {
     const { r } = this;
+    // vitre, pluie, pièce estompée, vues des deux côtés : un seul passage. En deux, three.js refait la recette de la matière deux fois par objet et par image
+    (only ?? scene).traverse((o) => {
+      const m = (o as THREE.Mesh).material;
+      for (const q of m ? (Array.isArray(m) ? m : [m]) : []) if (q.transparent && q.side === THREE.DoubleSide) q.forceSinglePass = true;
+    });
     this.size(...this.inner(r.getDrawingBufferSize(new THREE.Vector2())));
     const mask = cam.layers.mask;
     cam.layers.disable(LATE);
@@ -415,13 +423,33 @@ export class Pipeline {
     }
     // ------------------------------------------------ courbe filmique, couleurs de l'écran
     f.uLuma.value = o.fxaa ? 1 : 0;
-    blit(r, this.final, o.fxaa ? this.ldr : null);
     if (o.fxaa) {
+      blit(r, this.final, this.ldr);
       this.fxaa.u.uMap.value = this.ldr!.texture;
       (this.fxaa.u.uInv.value as THREE.Vector2).set(1 / w, 1 / h);
-      blit(r, this.fxaa, null);
     }
+    this.last = o.fxaa ? this.fxaa : this.final;
+    if (!this.hold) this.show();
     r.setRenderTarget(null);
+  }
+
+  /** Une image finie attend de passer à l'écran. */
+  get held(): boolean {
+    return this.last !== null;
+  }
+  /** Montre l'image en attente : une seule passe, toujours aussi courte. */
+  show(): void {
+    if (!this.last) return;
+    blit(this.r, this.last, null);
+    this.last = null;
+    this.r.setRenderTarget(null);
+  }
+
+  /** Petite cible de même sorte que celle de la scène, pour les répétitions (voir `rehearsal.ts`). */
+  sample(side: number): THREE.WebGLRenderTarget {
+    this.size(...this.inner(this.r.getDrawingBufferSize(new THREE.Vector2())));
+    const { type, format } = this.hdr!.texture;
+    return target(side, side, { type, format: format as THREE.PixelFormat, depthBuffer: true });
   }
 
   /** Ajoute l'air (voile, brume) à une image annexe dessinée avec sa propre caméra : rétroviseurs. */
