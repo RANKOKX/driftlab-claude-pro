@@ -1,0 +1,39 @@
+name: Fix driftlab 6
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Apply minimal fixes and typecheck
+        run: |
+          set -e
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('src/main.ts'); s=p.read_text()
+          s=s.replace("Partial<Record<CatId | 'accueil',", "Partial<Record<CatId | 'accueil' | 'options',")
+          p.write_text(s)
+          p=pathlib.Path('src/render/carView.ts'); s=p.read_text()
+          s=s.replace('portsOf(v).carburant,', 'portsOf(v).carburant!,')
+          p.write_text(s)
+          PY
+          sed -n '305,315p;935,950p' src/render/carView.ts
+          grep -n '"scripts"' -A 10 package.json
+          npm ci
+          npx tsc --noEmit
+      - name: Commit fixes
+        run: |
+          rm -f .github/workflows/fix6.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --stat
+          git commit -m "Correction typecheck publication __6"
+          git push
