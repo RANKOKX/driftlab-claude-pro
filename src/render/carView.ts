@@ -156,7 +156,7 @@ export class CarView {
   /** Place prise par les roues : tuyaux et câbles passent autour. */
   private readonly rooms: WheelRooms;
   private filling: Filling | null = null;
-  /** Compartiment moteur simplifié des qualités basses : construit au premier capot ouvert. */
+  /** Compartiment moteur simplifié : il se froisse avec la tôle, et se montre si elle s'ouvre alors que la vraie mécanique n'est pas chargée. */
   private readonly bay = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 }));
   /** LED d'ambiance, dedans et dessous. */
   readonly glow: Glow;
@@ -302,7 +302,7 @@ export class CarView {
   private buildFuelTank(): void {
     const { m, v } = this;
     const spec = v.spec.fuel;
-    const f = buildTank(v, portsOf(v).carburant ?? undefined, this.rooms);
+    const f = buildTank(v, portsOf(v).carburant, this.rooms);
     const FU: System[] = ['carburant'];
     const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
     shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
@@ -482,7 +482,8 @@ export class CarView {
       const barrel = mesh(rimP.barrel, this.barrelMat, wheel, true);
       const face = mesh(rimP.spokes, this.rimMat, wheel, true);
       const nuts = mesh(rimP.hardware, m.hardware, wheel);
-      this.behind.push(kb, kj, padIn, padOut, pistonsIn, pistonsOut, bolts, nave);
+      this.behind.push(kb, kj, pistonsIn, pistonsOut, bolts, nave);
+      this.pads.push(padIn, padOut);
       this.across.push(jaw, plateau, barrel, nuts);
       const tireMat = (c.side < 0 ? m.tireL : m.tireR).clone();
       const shape = new TireShape(c.axle.tire, tireMat);
@@ -846,7 +847,7 @@ export class CarView {
       this.updateFuelTank();
     } else this.mech.idle(dt, rate);
     this.filling?.update(dt, bare || this.live);
-    this.showBay(!bare && this.plain > 1 && this.away < 32 && this.lifted());
+    this.showBay(!bare && this.plain > 0 && this.away < 32 && (this.lifted() || this.holed()));
     this.cockpit.update(real, v, this.night, this.mech.shift);
     this.flaps?.update(real);
     this.updateBody(dt);
@@ -883,10 +884,13 @@ export class CarView {
   /** Fenêtre « moteur en direct » ouverte : la mécanique travaille même si la caisse la cache. */
   live = false;
   /**
-   * Hors de la vue mécanique, ce qui reste dessiné sous la tôle : 0 tout ce qu'un choc ou un capot découvre ; 1 seulement capot ou coffre ouvert ;
-   * 2 rien, et des roues simplifiées même de près (qualités minimale et basse, mobile).
+   * Hors de la vue mécanique, ce qui reste dessiné sous la tôle : 0 tout ce qu'un choc ou un capot découvre ; 1 seulement capot ou coffre ouvert, une
+   * forme simple derrière une tôle arrachée ; 2 cette forme simple dans tous les cas : moteur, batterie, boîte et câbles quittent la carte graphique
+   * (moyenne, basse, minimale, mobile).
    */
   plain: 0 | 1 | 2 = 0;
+  /** Roues simplifiées même de près (basse, minimale, mobile) ; disques, étriers et plaquettes restent. */
+  coarse = false;
   /** Recul de la caméra à la dernière image (m), et trou dans la tôle assez grand pour voir dedans (relevé à chaque nouvelle déformation). */
   private away = 0;
   private torn = { version: -1, open: false };
@@ -897,35 +901,47 @@ export class CarView {
   private bared(): boolean {
     if (this.technical || this.see.open || this.mode > 0 || (!this.modelRes && !this.gen)) return true;
     if (this.away > 32 || this.plain > 1) return false;
-    const { v, torn } = this;
-    const lifted = this.lifted();
-    if (this.plain) return lifted;
-    if (torn.version !== v.crash.version) {
-      torn.version = v.crash.version;
-      torn.open = Math.max(v.crash.regionCrush('avant'), v.crash.regionCrush('arrière'), v.crash.regionCrush('capot'), v.crash.regionCrush('coffre')) > 0.24;
-    }
-    return torn.open || v.bumpers.avant <= 0 || v.bumpers['arrière'] <= 0 || v.corners.some((c) => c.lost) || lifted;
+    return this.lifted() || (!this.plain && this.holed());
   }
   /** Capot ou coffre ouvert, ou arraché. */
   private lifted(): boolean {
     return this.v.panels.some((p) => (p.spec.id === 'capot' || p.spec.id === 'coffre') && (p.detached || p.angle > 0.04));
   }
-  /** Qualités basses, capot ouvert : un seul petit maillage immobile à la place de la mécanique. */
+  /** Un choc a ouvert la tôle, ou arraché un bouclier ou une roue. */
+  private holed(): boolean {
+    const { v, torn } = this;
+    if (torn.version !== v.crash.version) {
+      torn.version = v.crash.version;
+      torn.open = Math.max(v.crash.regionCrush('avant'), v.crash.regionCrush('arrière'), v.crash.regionCrush('capot'), v.crash.regionCrush('coffre')) > 0.24;
+    }
+    return torn.open || v.bumpers.avant <= 0 || v.bumpers['arrière'] <= 0 || v.corners.some((c) => c.lost);
+  }
+  /** Un seul petit maillage à la place de la mécanique. Fabriqué dès la première image : un choc le froisse avec le reste, même capot fermé. */
   private showBay(on: boolean): void {
     this.bay.visible = on;
-    if (!on || this.bay.userData.built) return;
+    if (!this.plain || this.bay.userData.built) return;
     this.bay.userData.built = true;
     this.bay.geometry.dispose();
-    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block : null);
+    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block() : null);
+    this.deform.add(this.bay.geometry, 0.55);
   }
   private bare = true;
+  /** La carte graphique garde en ce moment les formes de la mécanique. */
+  private loaded = false;
   private expose(on: boolean): void {
     this.drivelineGroup.visible = on;
-    if (on === this.bare) return;
-    this.bare = on;
-    // sortie de la voiture, la mécanique ne coûte plus rien : ses centaines de pièces ne sont plus visitées à chaque image
-    if (on) this.mechGroup.add(this.drivelineGroup);
-    else if (!this.live) this.drivelineGroup.removeFromParent();
+    if (on !== this.bare) {
+      this.bare = on;
+      // sortie de la voiture, la mécanique ne coûte plus rien : ses centaines de pièces ne sont plus visitées à chaque image
+      if (on) this.mechGroup.add(this.drivelineGroup);
+      else if (!this.live) this.drivelineGroup.removeFromParent();
+    }
+    if (on || this.live) this.loaded = true;
+    else if (this.loaded && this.plain > 1) {
+      // elle ne reviendra qu'en vue mécanique : la carte graphique récupère la place de ses formes, et les relira ce jour-là
+      this.loaded = false;
+      this.drivelineGroup.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+    }
   }
 
   /** Tôle, portières, faisceau et lampes ; la mécanique apparaît dès qu'un panneau s'ouvre. */
@@ -1119,6 +1135,8 @@ export class CarView {
 
   /** Pièces de roue cachées par la jante ; celles qu'on ne voit pas du siège ; celles qui font l'ombre de près ; et le cylindre qui la fait de loin. */
   private readonly behind: THREE.Mesh[] = [];
+  /** Plaquettes de frein : visibles à travers la jante dès qu'on s'approche, en qualité basse aussi. */
+  private readonly pads: THREE.Mesh[] = [];
   private readonly across: THREE.Mesh[] = [];
   private readonly round: THREE.Mesh[] = [];
   private readonly wheelShades: THREE.Mesh[] = [];
@@ -1157,8 +1175,9 @@ export class CarView {
   /** Bras, ressorts, amortisseurs, arbres de roue : cachés par la caisse fermée. */
   private readonly guts: THREE.Group[] = [];
   private lod = -1;
-  /** Pneus montrés avec toute leur sculpture. */
+  /** Pneus montrés avec toute leur sculpture ; plaquettes montrées. */
   private sharp = false;
+  private padded = false;
   private inside = false;
   /** Qualité basse : l'habitacle ne garde que le volant, les compteurs et l'écran. */
   trimmed = false;
@@ -1222,7 +1241,7 @@ export class CarView {
     const bare = this.technical || this.see.open || this.mode > 0;
     const hurt = this.bare && distance < 14;
     const far = this.lod === 0 || this.lod === 2 ? 3.4 : 3.9; // petite hystérésis
-    const n = bare ? 1 : inside ? 2 : this.plain > 1 || (distance > far && !hurt) ? 0 : 1;
+    const n = bare ? 1 : inside ? 2 : this.coarse || (distance > far && !hurt) ? 0 : 1;
     // qualité basse : du siège, le poste garde ses compteurs, son écran et son volant ; pédales, leviers et boutons ne sont plus dessinés
     const near = inside || distance < 1.6;
     const seat = near && !bare;
@@ -1230,14 +1249,17 @@ export class CarView {
     this.cockpit.dash.visible = n > 0 || seat;
     this.cockpit.close = near;
     this.openGlass();
-    const sharp = n === 1 && this.plain < 2;
-    if (n === this.lod && sharp === this.sharp) return;
+    const sharp = n === 1 && !this.coarse;
+    const padded = n === 1 || (n === 0 && distance < 4);
+    if (n === this.lod && sharp === this.sharp && padded === this.padded) return;
     this.lod = n;
     this.sharp = sharp;
+    this.padded = padded;
     // de loin, l'ombre d'une roue est celle de son pneu et de sa jante : inutile d'y ajouter disque, étrier et fusée
     for (const m of this.minor) m.castShadow = n === 1;
     for (const m of this.round) m.castShadow = n === 1;
     for (const m of this.behind) m.visible = n === 1;
+    for (const m of this.pads) m.visible = padded;
     for (const m of this.across) m.visible = n !== 2;
     for (const t of this.tireLod) t.mesh.geometry = sharp ? t.fine() : t.lite;
     for (const g of this.guts) g.visible = n === 1;
@@ -1255,6 +1277,19 @@ export class CarView {
 
   get bodyMode(): BodyMode {
     return this.mode;
+  }
+
+  /** Points et triangles de la carrosserie, habitacle compris, et part de la seule tôle peinte : chaque point est recalculé quand elle se froisse. */
+  get mesh(): { points: number; triangles: number; paint: number } {
+    const n = { points: 0, triangles: 0, paint: 0 };
+    for (const q of this.panels?.meshes ?? []) {
+      const g = q.geometry;
+      const k = g.getAttribute('position').count;
+      n.points += k;
+      n.triangles += (g.index ? g.index.count : k) / 3;
+      if ((Array.isArray(q.material) ? q.material : [q.material]).some((m) => m.name.endsWith('-paint'))) n.paint += k;
+    }
+    return n;
   }
 
   /** Libère la mémoire de la carte graphique : la voiture va être remplacée. Les matières communes à toutes les voitures restent. */

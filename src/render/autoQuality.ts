@@ -11,7 +11,7 @@ export class AutoQuality {
    */
   drop = 0;
   fps = 60;
-  /** Nombre de pas permis : 5, ou 7 sur téléphone, petite carte et qualité minimale (6 et 7 : image calculée un peu plus petite, puis agrandie). */
+  /** Nombre de pas permis : 5, ou 7 sur téléphone, petite carte et qualités minimale et basse (6 et 7 : image calculée un peu plus petite, puis agrandie). */
   max = DROPS;
   /**
    * Téléphone qui ne tient pas 60 images par seconde même allégé : trente images bien régulières valent mieux que quarante qui hésitent, et il chauffe

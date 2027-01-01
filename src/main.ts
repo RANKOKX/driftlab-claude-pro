@@ -16,6 +16,7 @@ import { AutoQuality } from './render/autoQuality';
 import { readGpu } from './render/gpu';
 import type { BodyMode } from './render/carView';
 import { TexturePacks } from './render/texturePacks';
+import { MESH } from './render/thin';
 import { CameraRig, type TechShot } from './render/cameras';
 import { createMaterials } from './render/materials';
 import { exportAdjustments } from './render/carModel';
@@ -42,6 +43,7 @@ import { DRIVE_MODES, type AllDrive, type DriveInputs, type DriveMode } from './
 import { EXHAUSTS, byId } from './garage/parts';
 import { ORIGINAL, legal, type CarConfig } from './garage/config';
 import { GarageRoom, ROOM } from './garage/room';
+import { closeUp } from './garage/closeUp';
 import { GARAGE_PLACE, GarageSite } from './garage/site';
 import { GarageVisit, HOME } from './garage/visit';
 import { Ride, type Workshop } from './ride';
@@ -50,7 +52,9 @@ import { Store } from './save/store';
 import { AuditPanel } from './ui/auditPanel';
 import { CloudBox } from './ui/cloudBox';
 import { DashPicker } from './ui/dashPicker';
-import { QualityPicker } from './ui/qualityPicker';
+import { Diagnostic, type Fact } from './ui/diagnostic';
+import { Loading } from './ui/loading';
+import { QUALITIES, QualityPicker } from './ui/qualityPicker';
 import { DriveBar } from './ui/driveBar';
 import { PLAY, startEdition } from './ui/edition';
 import { GarageUi, type CatId } from './ui/garageUi';
@@ -65,7 +69,7 @@ import { FillCard } from './ui/fillCard';
 import { Stations } from './city/stations';
 import { portsOf, type PortKind } from './sim/ports';
 import { SeeBar } from './ui/seeBar';
-import { PIXELS, SettingsMenu, loadSettings, setBase, type Settings } from './ui/settings';
+import { PIXELS, SettingsMenu, loadSettings, setBase, share, type Settings } from './ui/settings';
 import { RATES, TechUi, viewsOf } from './ui/techUi';
 import { WheelNote } from './ui/wheelNote';
 import { WheelSetup } from './ui/wheelSetup';
@@ -73,14 +77,20 @@ import { WheelSetup } from './ui/wheelSetup';
 const SKIES: WeatherName[] = ['clair', 'nuageux', 'brume', 'pluie', 'orage'];
 
 const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Téléphone, tablette et qualité minimale : tout ce qui peut l'être est encore réduit de moitié. */
+const slimmed = (s: Settings): boolean => PLAY.touch || s.quality === 'mini';
+/** Finesse de la carrosserie (voir `thin.ts`), d'après la qualité. */
+const fineness = (s: Settings): 0 | 1 | 2 => (PLAY.touch ? 0 : s.details);
+const count = (n: number): string => Math.round(n).toLocaleString('fr-FR');
+/** Ce que la qualité oblige à refabriquer : rues et façades, images des objets, points de la carrosserie. Tant que ce texte ne change pas, rien n'est à charger. */
+const heavy = (s: Settings): string => `${s.textures} ${slimmed(s)} ${fineness(s)}`;
 
 async function boot(): Promise<void> {
   const canvas = document.getElementById('c') as HTMLCanvasElement;
-  const loadMsg = document.getElementById('loadmsg')!;
-  const loadBar = document.querySelector<HTMLElement>('#loadbar i');
+  const loading = new Loading();
   const load = async (text: string, part: number): Promise<void> => {
-    loadMsg.textContent = text;
-    if (loadBar) loadBar.style.width = `${Math.round(part * 100)}%`;
+    loading.set(text, part);
     await nextFrame();
   };
   try {
@@ -105,6 +115,11 @@ async function boot(): Promise<void> {
     await load('Chargement de la physique…', 0.06);
     const physics = await PhysicsWorld.create();
     const gs = new GameScene(canvas, PLAY.touch);
+    // la qualité est connue avant de fabriquer quoi que ce soit : en basse et en moyenne, la carrosserie naît avec moins de points
+    const gpu = readGpu(gs.renderer);
+    const start = setBase(gpu.tier);
+    const settings = loadSettings();
+    MESH.level = fineness(settings);
     await load('Construction de la ville…', 0.14);
     const city = new City(physics, gs.renderer, gs.sunDir);
     gs.scene.add(city.group);
@@ -324,27 +339,27 @@ async function boot(): Promise<void> {
       view.see.target = x;
       if (!tech) seeDrive = x;
     }, canvas);
-    const gpu = readGpu(gs.renderer);
-    const start = setBase(gpu.tier);
-    const settings = loadSettings();
     const auto = new AutoQuality();
     const sound = new Sound();
-    const applySettings = (s: Settings): void => {
+    /** Applique les réglages à l'instant. Ce qui demande de refabriquer est déjà prêt, sauf au démarrage. */
+    const applyNow = (s: Settings): void => {
+      loaded = heavy(s);
       const own = `${s.quality} ${s.textures} ${s.shadows} ${s.volumes} ${s.reflections} ${s.steady}`;
       if (own !== chosen) auto.reset(); // nouveau choix du joueur : on repart sans allègement
       chosen = own;
       // allègements du moment : aucun ne touche à la définition de l'image, ni à une matière ou une texture (ce serait un à-coup)
       const d = s.quality === 'auto' || s.steady ? auto.drop : 0;
       // image calculée plus petite : c'est la chaîne d'image qui l'agrandit, mieux que ne le ferait le navigateur
-      const slim = PLAY.touch || s.quality === 'mini';
-      auto.max = slim || gpu.tier === 0 ? 7 : 5;
+      const slim = slimmed(s);
+      auto.max = s.details === 0 || slim || gpu.tier === 0 ? 7 : 5;
       auto.mobile = PLAY.touch && (s.quality === 'auto' || s.steady);
       gs.setSharpness(1, PIXELS[s.quality]);
-      pipe.scale = clamp(s.sharpness * (d > 6 ? 0.72 : d > 5 ? 0.86 : 1), 0.45, 1);
+      pipe.scale = clamp(share(s) * (d > 6 ? 0.72 : d > 5 ? 0.86 : 1), 0.33, 1);
       city.textures(s.textures, slim);
       light = s.details === 0 || PLAY.touch;
-      packs.use(slim ? 0 : s.textures === 0 ? 1 : s.textures === 1 ? 2 : 3);
+      packs.use(packOf(s));
       view.cockpit.light = light;
+      lighten();
       gs.setShadows(s.shadows);
       city.shadow.quality(s.shadows);
       contact.gain = s.shadows ? 1 : 1.55;
@@ -355,7 +370,7 @@ async function boot(): Promise<void> {
       city.fine = (slim ? 90 : [130, 200, 420][lod]) * (s.distance > 2000 ? 1.5 : 1) * near;
       city.life.detail = [0.35, 0.55, s.distance > 2000 ? 1.4 : 1][lod] * near;
       city.interiors = lod > 0 && d < 3;
-      city.life.wanted = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : 1));
+      city.life.wanted = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : lod === 0 ? 0.75 : 1));
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
       const mega = (gs.renderer.getPixelRatio() ** 2 * window.innerWidth * window.innerHeight) / 1e6;
       pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2, thin: light };
@@ -366,6 +381,7 @@ async function boot(): Promise<void> {
       surround.every = (s.reflections > 1 ? (s.quality === 'ultra' ? 1 : 2) : 3) * (d ? 2 : 1);
       surround.far = lod > 1 ? 480 : 230;
       planarOn = s.reflections > 1 && d < 2;
+      floorOn = s.reflections > 0 && d < 2;
       planar.every = d ? 2 : 1;
       planar.scale = s.volumes > 1 && !d ? 0.75 : 0.5;
       sea.fine = s.reflections > 0 && d < 4;
@@ -390,16 +406,102 @@ async function boot(): Promise<void> {
       levels.sync();
       report(s);
     };
+    /** Ce qui a été fabriqué pour la qualité du moment (voir `heavy`). */
+    let loaded = '';
+    /** Le jeu tourne : avant, les réglages s'appliquent sans écran de chargement. */
+    let running = false;
+    /** Un chargement est à l'écran : la boucle de jeu attend. Un réglage ou une taille de fenêtre changés entre-temps sont pris juste après. */
+    let frozen = false;
+    let missed = false;
+    const applySettings = (s: Settings): void => {
+      if (frozen) missed = true;
+      else if (running && heavy(s) !== loaded) void reload();
+      else applyNow(s);
+    };
+    /** Images déjà réduites : la carte graphique les lit maintenant, et non en pleine course. */
+    const upload = function* (list: THREE.Texture[]): Generator<number, void> {
+      let n = 0;
+      for (const t of list) {
+        if (t.image) gs.renderer.initTexture(t);
+        yield ++n / list.length;
+      }
+    };
+    /** Qualité changée : ce qu'elle oblige à refabriquer l'est derrière un écran de chargement, étape par étape, puis le jeu reprend où il en était. */
+    const reload = async (): Promise<void> => {
+      frozen = true;
+      sound.update(0.016, 1, vehicle, ear, [0, 0, 0, 0], settings, true);
+      const s = settings;
+      const alive = vehicle.engine.ignition;
+      const say = (what: string): string => `Qualité ${(QUALITIES.find(([q]) => q === s.quality)?.[1] ?? 'personnalisée').toLowerCase()} : ${what}…`;
+      try {
+        await loading.open(say('préparation'));
+        await loading.step(say('rues et façades'), 0.03, 0.22, 1.4);
+        await loading.run(city.steps(s.textures, slimmed(s)), 0.03, 0.24);
+        await loading.step(say('images des objets'), 0.24);
+        await loading.run(packs.steps(packOf(s)), 0.24, 0.42);
+        await loading.run(upload(packs.take()), 0.42, 0.5);
+        if (MESH.level !== fineness(s)) {
+          MESH.level = fineness(s);
+          await loading.step(say('carrosserie'), 0.5, 0.66, 1.6);
+          // entrée ou sortie du garage, plein en cours : la voiture garde sa finesse du moment, la prochaine aura la nouvelle
+          if (visit.active ? visit.phase === 'dedans' : !stations.busy) await swap(null);
+        }
+        await loading.step(say('lumières et décor'), 0.68);
+        applyNow(s);
+        await loading.step(say('dernières matières'), 0.72);
+        await prime((k) => loading.set(null, 0.72 + 0.26 * k));
+        await loading.step(say('c’est prêt').replace('…', ''), 1);
+        await pause(140);
+      } catch (err) {
+        console.warn('[qualité] chargement interrompu :', err);
+        applyNow(s);
+      }
+      controls.flush();
+      if (alive && !vehicle.engine.ignition && !visit.active) controls.tap('i'); // elle roulait : elle repart moteur en marche
+      last = performance.now();
+      frozen = false;
+      await nextFrame();
+      await nextFrame();
+      loading.close();
+      if (missed) {
+        missed = false;
+        applySettings(settings);
+      }
+    };
     let chosen = '';
+    const packOf = (s: Settings): 0 | 1 | 2 | 3 => (slimmed(s) ? 0 : s.textures === 0 ? 1 : s.textures === 1 ? 2 : 3);
     /** Décor simplifié : la mécanique n'est alors dessinée que si le joueur ouvre la vue mécanique. */
     let light = false;
+    /**
+     * En qualité moyenne et plus bas, moteur, batterie, boîte et câbles ne sont chargés qu'en vue mécanique. Au garage, la moyenne les garde : il n'y a
+     * pas de ville à dessiner. En basse, la voiture y est aussi simple que sur la route, sauf la pièce mécanique que l'on choisit.
+     */
+    const lighten = (): void => {
+      view.coarse = light;
+      view.plain = light || (settings.details < 2 && !visit.active) ? 2 : visit.active || PLAY.lab ? 0 : 1;
+    };
     /** Sous le choix de qualité : la carte utilisée, ce qu'Auto en a déduit, et la fluidité mesurée. */
     const report = (s: Settings): void => {
       const card = gpu.soft ? '⚠ Le navigateur dessine avec le processeur : active l’accélération matérielle dans ses paramètres, puis relance-le.' : `Carte graphique : ${gpu.name}.`;
       const pick = s.quality === 'auto' ? ` Auto part de la qualité ${start}.` : '';
-      menu.setAuto(`${card}${pick} ${Math.round(auto.fps)} images par seconde${auto.half ? ', cadence régulière' : ''}${auto.drop ? `, décor allégé (${auto.drop} sur ${auto.max})` : ''}.`);
+      const { points, paint } = view.mesh;
+      menu.setAuto(`${card}${pick} ${Math.round(auto.fps)} images par seconde${auto.half ? ', cadence régulière' : ''}${auto.drop ? `, décor allégé (${auto.drop} sur ${auto.max})` : ''}. Carrosserie : ${count(paint)} points pour la tôle peinte, ${count(points)} avec l’habitacle et les garnitures.`);
     };
+    /** Ce que le jeu sait de lui-même, pour « Mesurer ce qui bloque ». */
+    const facts = (): Fact[] => {
+      const px = gs.renderer.getDrawingBufferSize(new THREE.Vector2()).multiplyScalar(pipe.scale);
+      const { points, triangles, paint } = view.mesh;
+      const q = QUALITIES.find(([k]) => k === settings.quality)?.[1] ?? 'Personnalisée';
+      return [
+        ['Qualité', `${q}${settings.quality === 'auto' ? ` (${start})` : ''}, ${auto.drop ? `décor allégé ${auto.drop} fois sur ${auto.max}` : 'décor complet'}, version ${PLAY.edition}`],
+        ['Image calculée', `${count(px.x)} × ${count(px.y)}, soit ${((px.x * px.y) / 1e6).toFixed(1).replace('.', ',')} millions de pixels, pour une page de ${count(window.innerWidth)} × ${count(window.innerHeight)}`],
+        ['Carrosserie', `${count(paint)} points pour la tôle peinte, ${count(points)} avec l’habitacle et les garnitures (${count(triangles)} triangles)`],
+      ];
+    };
+    const diag = new Diagnostic(gs.renderer, gpu, facts, canvas);
+    /** La route mouillée et la mer reflètent la scène ; le sol ciré du garage aussi, dès la qualité moyenne. */
     let planarOn = true;
+    let floorOn = true;
     let touchSteer = '';
     /** Temps affiché, et secondes avant le suivant quand il est changeant. */
     let sky = '';
@@ -425,6 +527,7 @@ async function boot(): Promise<void> {
       version: () => (location.href = location.pathname),
       homing: { on: () => controls.wheel.profile.recenter, set: (on) => ((controls.wheel.profile.recenter = on), saveProfile(controls.wheel.profile)) },
       dials: [dashes.chips('kind', 'choice', ''), dashes.chips('face', 'choice', '')],
+      diagnose: () => void diag.run(),
     });
     /** Qualité d'image, réglable aussi depuis le garage. */
     const levels = new QualityPicker(() => settings.quality, (q) => menu.quality(q));
@@ -574,8 +677,23 @@ async function boot(): Promise<void> {
       driveFx.smokeTint = c.smoke;
       sound.dress(c);
     };
-    /** Remplace la voiture, au même endroit. */
-    const swap = async (config: CarConfig): Promise<void> => {
+    /** Fiche de la voiture telle qu'on la voit : avec ses dernières couleurs. */
+    const sheet = (): CarConfig => view.glow.config ?? ride.config;
+    /** Une voiture à la fois : la suivante attend que la précédente soit posée. */
+    let queue: Promise<void> = Promise.resolve();
+    /**
+     * Remplace la voiture, au même endroit. @param config `null` : la même, refabriquée avec une autre finesse ; elle garde son plein et sa charge.
+     * @param show au garage, la caméra vient voir de près la pièce qui change.
+     */
+    const swap = (config: CarConfig | null, show = false): Promise<void> => {
+      const mine = queue.then(() => exchange(config, show));
+      queue = mine.catch(() => undefined);
+      return mine;
+    };
+    const exchange = async (wanted: CarConfig | null, show: boolean): Promise<void> => {
+      const config = wanted ?? sheet();
+      if (show && visit.inside && config.id === sheet().id && config.body === sheet().body) await approach(config);
+      const was = wanted ? null : { fuel: vehicle.fuel.volumeL, charge: vehicle.electrical.soc, battery: vehicle.power?.battery.soc, nitro: vehicle.nitroKg, lights: vehicle.electrical.headlights, auto: vehicle.assisted };
       const p = vehicle.ch.pos.clone();
       const yaw = Math.atan2(-vehicle.ch.fwd.z, vehicle.ch.fwd.x);
       const ground = p.y - vehicle.spec.cgHeight;
@@ -593,9 +711,21 @@ async function boot(): Promise<void> {
       old.view.root.removeFromParent();
       old.view.looseWheels.removeFromParent();
       mount();
-      applySettings(settings);
+      applyNow(settings);
+      // ses matières sont prêtes : l'ancienne peut rendre la place, avant que la caméra et la vue de l'atelier ne se règlent sur la nouvelle
+      pipe.prepare(gs.scene, gs.camera, view.root);
+      old.dispose();
       if (visit.inside) vehicle.reset(ROOM.x, ROOM.z, 0, ROOM.y);
       else vehicle.reset(p.x, p.z, yaw, ground);
+      if (was) {
+        vehicle.fuel.volumeL = was.fuel;
+        vehicle.electrical.setCharge(was.charge);
+        vehicle.electrical.headlights = was.lights;
+        vehicle.assisted = was.auto;
+        // sans effet si la voiture calcule ces valeurs elle-même
+        Reflect.set(vehicle, 'nitroKg', was.nitro);
+        if (vehicle.power && was.battery !== undefined) Reflect.set(vehicle.power.battery, 'soc', was.battery);
+      }
       for (const x of [skids, shards, fx, driveFx]) x.reset();
       sync();
       acc = 0;
@@ -607,8 +737,6 @@ async function boot(): Promise<void> {
         if (studied) view.see.value = 1;
       } else if (sys) setTech(sys);
       else rig.chase();
-      pipe.prepare(gs.scene, gs.camera, view.root);
-      old.dispose();
     };
 
     // ================================================================ garage
@@ -629,25 +757,17 @@ async function boot(): Promise<void> {
       view.setFocus(sys, sys === 'electricite' ? 'traction' : null);
       contact.group.visible = sys === null;
     };
-    const look = (cat: CatId | 'accueil'): void => {
-      const fromCabin = shown === 'interieur';
-      shown = cat;
-      const sys = STUDY[cat] ?? null;
-      study(sys);
-      // pour voir un moteur, une boîte ou un pont, autant qu'ils tournent
-      const spin = cat === 'moteur' || cat === 'electrique' || cat === 'boite';
-      if (spin && !lively) lively = byShow = true;
-      else if (!spin && byShow) lively = byShow = false;
+    /** Point de vue d'un onglet ; `null` : depuis le siège. */
+    const framing = (cat: CatId | 'accueil'): TechShot | null => {
+      if (cat === 'interieur') return null;
       const k = vehicle.spec.length * clamp(0.52 / ui.room, 1, 1.45);
       const [cf, , cr] = vehicle.corners;
       const wheelY = -vehicle.spec.cgHeight + vehicle.spec.front.tire.radius;
-      // une hybride à l'arrêt coupe son moteur : pour le montrer, on lui demande de le garder en marche
-      if (vehicle.power && vehicle.thermal) vehicle.power.mode = cat === 'moteur' || cat === 'boite' ? 'sport' : energyMode;
-      if (cat === 'interieur') return rig.cabin();
+      const sys = STUDY[cat];
       if (sys) {
         // fenêtre étroite entre les panneaux : les vues d'ensemble prennent du recul, les gros plans restent
         const s = ui3d.shots[sys];
-        return rig.technical({ ...s, dist: s.dist * (sys === 'moteur' || sys === 'transmission' ? 1 : clamp(0.52 / ui.room, 1, 1.55)) }, fromCabin);
+        return { ...s, dist: s.dist * (sys === 'moteur' || sys === 'transmission' ? 1 : clamp(0.52 / ui.room, 1, 1.55)) };
       }
       const at: Partial<Record<CatId | 'accueil', TechShot>> = {
         accueil: { target: [0.1, -0.12, 0], az: 36, el: 8, dist: 1.5 * k + 0.35 },
@@ -661,7 +781,44 @@ async function boot(): Promise<void> {
         lumiere: { target: [0, -0.2, 0], az: 48, el: 10, dist: 1.42 * k + 0.4 },
         decor: { target: [0, 1.1, 0], az: 206, el: 9, dist: 13.6 },
       };
-      rig.technical(at[cat] ?? HOME(vehicle), fromCabin);
+      return at[cat] ?? HOME(vehicle);
+    };
+    /** Gros plan du moment, et secondes avant de reprendre la vue de l'onglet. */
+    let close: { key: string; t: number } | null = null;
+    // le joueur tourne autour de la voiture lui-même : la caméra ne lui est pas reprise
+    canvas.addEventListener('pointerdown', () => (close = null));
+    canvas.addEventListener('wheel', () => (close = null), { passive: true });
+    /**
+     * Une pièce va changer : la caméra vient la voir de près, la regarde se poser, puis reprend sa vue. L'approche est jouée avant la fabrication, qui
+     * arrête l'image un instant : elle se cache alors derrière un gros plan immobile. Plusieurs essais de suite de la même pièce : la caméra y reste.
+     */
+    const approach = async (config: CarConfig): Promise<void> => {
+      const wide = framing(shown);
+      if (!wide || shown === 'accueil' || shown === 'caisse' || shown === 'decor') return;
+      const sys = STUDY[shown];
+      const s = (sys && shown !== 'chassis' ? { ...ui3d.shots[sys], dist: ui3d.shots[sys].dist * 0.66 } : closeUp(vehicle, sheet(), config, shown)) ?? { ...wide, dist: wide.dist * 0.78 };
+      const key = [...s.target, s.az, s.el].map((x) => x.toFixed(1)).join();
+      const there = close?.key === key;
+      close = { key, t: 1.5 };
+      if (there) return;
+      rig.technical({ ...s, dist: s.dist * clamp(0.5 / ui.room, 1, 1.3) });
+      await pause(frozen ? 0 : 560);
+    };
+    const look = (cat: CatId | 'accueil'): void => {
+      const fromCabin = shown === 'interieur';
+      shown = cat;
+      close = null;
+      const sys = STUDY[cat] ?? null;
+      study(sys);
+      // pour voir un moteur, une boîte ou un pont, autant qu'ils tournent
+      const spin = cat === 'moteur' || cat === 'electrique' || cat === 'boite';
+      if (spin && !lively) lively = byShow = true;
+      else if (!spin && byShow) lively = byShow = false;
+      // une hybride à l'arrêt coupe son moteur : pour le montrer, on lui demande de le garder en marche
+      if (vehicle.power && vehicle.thermal) vehicle.power.mode = cat === 'moteur' || cat === 'boite' ? 'sport' : energyMode;
+      const s = framing(cat);
+      if (s) rig.technical(s, fromCabin);
+      else rig.cabin();
     };
     const indoors = (on: boolean): void => {
       city.group.visible = sea.mesh.visible = sea.plain.visible = !on;
@@ -752,7 +909,7 @@ async function boot(): Promise<void> {
         acc = 0;
       },
       indoors,
-      swap,
+      swap: (c) => swap(c, true),
       recolor: (c) => repaint(c),
       study,
       shot: (sys) => ui3d.shots[sys],
@@ -783,6 +940,7 @@ async function boot(): Promise<void> {
         ui.show(store.current);
       },
       closed: () => {
+        close = null;
         ui.hide();
         lively = true; // on repart moteur en marche
         byShow = false;
@@ -916,12 +1074,26 @@ async function boot(): Promise<void> {
       };
     };
 
+    /** Secondes depuis la dernière mise à jour des affichages posés sur l'image. */
+    let idle = 0;
+    /** Le joueur n'est prévenu qu'une fois que son ordinateur peine. */
+    let warned = false;
     const frame = (now: number): void => {
+      if (frozen) {
+        last = now;
+        return void requestAnimationFrame(frame);
+      }
       if (auto.half && now - last < 30) return void requestAnimationFrame(frame); // téléphone à la peine : une image sur deux, bien régulière
       const raw = (now - last) / 1000;
       const dt = (FRAME.dt = clamp(raw, 0, 0.05));
       last = now;
+      diag.begin();
       if (auto.update(raw) && (settings.quality === 'auto' || settings.steady)) applySettings(settings);
+      if (!warned && auto.drop >= Math.min(4, auto.max) && auto.fps < 50 && !visit.active) {
+        warned = true;
+        const why = gpu.soft ? 'Le navigateur dessine sans ta carte graphique.' : gpu.inner && !PLAY.touch ? `Le jeu est dessiné par « ${gpu.name} », la puce du processeur, pas par une vraie carte graphique.` : 'L’image ralentit.';
+        hud.notify(`${why} Échap, puis « Mesurer ce qui bloque » dit quoi faire.`, 9000);
+      }
       if (menu.open && now - toldAt > 1000) (toldAt = now), report(settings);
       const { drive, ui: keys } = controls.update(dt, Math.abs(vehicle.speed), vehicle.steering.lock);
       const near = !visit.active && !tech && site.offers(vehicle.ch.pos, vehicle.speed);
@@ -953,7 +1125,8 @@ async function boot(): Promise<void> {
         }
       }
       if (keys.menu) {
-        if (maps.open) maps.toggle(false);
+        if (diag.open) diag.hide();
+        else if (maps.open) maps.toggle(false);
         else if (screen.open) screen.toggle(false);
         else if (audit.open) audit.toggle(false);
         else menu.toggle();
@@ -1030,6 +1203,7 @@ async function boot(): Promise<void> {
       }
       let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : stations.hold ? { ...keep(drive), throttle: 0, brake: 0.5, handbrake: 1, steer: 0, shiftUp: false, shiftDown: false } : keep(drive);
       let steps = 0;
+      diag.mark('commandes');
       while (acc >= PHYSICS_DT && steps < 24) {
         prevP.copy(curP);
         prevQ.copy(curQ);
@@ -1043,21 +1217,28 @@ async function boot(): Promise<void> {
         steps++;
       }
       if (steps === 24) acc = 0;
+      diag.mark('physique');
       const alpha = acc / PHYSICS_DT;
       pos.lerpVectors(prevP, curP, alpha);
       quat.slerpQuaternions(prevQ, curQ, alpha);
       visit.update(dt);
+      if (close && !visit.busy && (close.t -= dt) < 0) {
+        // la pièce a été vue : retour à la vue de l'onglet
+        close = null;
+        const wide = visit.inside ? framing(shown) : null;
+        if (wide) rig.technical(wide);
+      }
       const hall = visit.inside;
       pip.visible = PLAY.lab && !light && settings.engineWindow && tech === null && rig.mode === 0 && !hud.debugOn && !menu.open && !visit.active;
       view.night = gs.night;
       view.live = pip.visible;
-      // au garage aussi : en qualité basse, la voiture y est aussi simple que sur la route, sauf la pièce mécanique que l'on choisit
-      view.plain = light ? 2 : visit.active || PLAY.lab ? 0 : 1;
+      lighten();
       view.cockpit.preview = visit.active && shown === 'interieur';
       city.ahead = rig.mode === 1 ? 2 : light ? 1 : 0;
       view.setDetail(gs.camera.position.distanceTo(pos), rig.mode === 1);
       packs.watch(dt);
       view.update(pos, quat, simDt, rate, PHYSICS_DT - acc);
+      diag.mark('voiture');
       if (hall) {
         room.update(dt);
         skies.lampLevel(room.level);
@@ -1068,6 +1249,7 @@ async function boot(): Promise<void> {
         site.update(simDt, pos, city.uniforms.uDim.value);
         if (simDt > 0) stations.update(simDt, vehicle, pos, gs.camera.position, drive.throttle, !visit.active, city.uniforms.uDim.value, gs.night);
       }
+      diag.mark('ville');
       gs.street.intensity = gs.night && !tech && !hall ? 46 : 0;
       if (gs.night) city.life.nearestLamp(pos.x, pos.z, gs.street.position);
       // sol sous la voiture : relevé aux pneus, sinon sous la caisse
@@ -1101,12 +1283,17 @@ async function boot(): Promise<void> {
       skids.update(simDt, vehicle);
       shards.update(simDt, vehicle);
       gs.updateBeams(vehicle);
-      bar.update(dt);
+      // compteur, boutons et mini-carte : au-delà de vingt à trente fois par seconde, l'œil n'y gagne rien et le processeur y perd
+      idle += dt;
+      const fresh = idle > (light ? 0.045 : settings.details < 2 ? 0.03 : 0) || maps.open;
+      const since = idle;
+      if (fresh) idle = 0;
+      if (fresh) bar.update(since);
       remember(dt);
       if (!paused) help(dt);
-      fillCard.update(stations.now, tech === null && !visit.active && !menu.open && !maps.open);
+      if (fresh) fillCard.update(stations.now, tech === null && !visit.active && !menu.open && !maps.open);
       sound.pump(paused || hall || !stations.now ? 0 : stations.now.rate > 0 && stations.now.phase === 'plein' ? 1 : 0, stations.now?.kind === 'charge');
-      maps.update(dt, vehicle, settings.minimap && tech === null && rig.mode !== 1 && !hud.debugOn && !visit.active);
+      if (fresh) maps.update(since, vehicle, settings.minimap && tech === null && rig.mode !== 1 && !hud.debugOn && !visit.active);
       const seat = rig.mode === 1 && !tech && !visit.active;
       if (seat !== seated) document.body.classList.toggle('cabine', (seated = seat));
       rig.shake = settings.shake ? fx.shake : 0;
@@ -1114,7 +1301,7 @@ async function boot(): Promise<void> {
       rig.update(dt, pos, quat, vehicle.ch.vel, eye);
       visit.camera(gs.camera);
       hud.quiet = stations.hold;
-      hud.update(dt, vehicle, rig.name, bodyMode);
+      if (fresh) hud.update(since, vehicle, rig.name, bodyMode);
       seeBar.update(view.see.value);
       play?.update(dt, simDt, vehicle, tech === null && !visit.active);
       touch?.update(dt, tech === null && !visit.active && !menu.open && !maps.open, !vehicle.assisted && vehicle.gearbox.gearCount > 1);
@@ -1138,6 +1325,7 @@ async function boot(): Promise<void> {
         sound.city.weather(paused || hall ? 0 : w.now.rain, w.now.wind, roof, paused || hall ? 0 : wash * Math.min(1, Math.abs(vehicle.speed) / 26) ** 1.3, Math.abs(vehicle.speed), ear.inside, street);
         while (w.thunder.length && w.thunder[0].in <= 0) sound.city.thunder(w.thunder.shift()!.power, ear.inside, street);
       }
+      diag.mark('ecran');
       gs.camera.updateMatrixWorld();
       if (settings.weather === 'variable' && !hall && (spell -= simDt) < 0) {
         // un temps en appelle un autre, sans sauter du grand soleil à l'orage
@@ -1169,18 +1357,21 @@ async function boot(): Promise<void> {
         flat.p.copy(fl.contact).add(fr.contact).add(rl.contact).add(rr.contact).multiplyScalar(0.25);
       }
       if (!hall) sea.update(simDt, gs.camera, skies.weather.now.wind);
+      diag.mark('ciel');
       // tout est à sa place : les positions sont calculées une seule fois, et servent à toutes les vues de cette image
       gs.scene.updateMatrixWorld();
       view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech);
       surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity);
       if (hall) {
-        if (planarOn && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);
+        if (floorOn && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);
         else planar.off();
       } else if (gs.camera.position.x < -470 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, shore, up, []);
       else if (skies.weather.wet > 0.12 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, flat.p, flat.n, bodyMode === 0 && view.see.value < 0.02 ? [view.mechGroup] : []);
       else planar.off();
+      diag.mark('reflets');
       pipe.toWorld.value.copy(gs.camera.matrixWorld);
       pipe.render(gs.scene, gs.camera);
+      diag.mark('dessin');
       // vue de cette image, pour que les particules sachent à la suivante ce qu'elles touchent
       LAST.uV.value.copy(gs.camera.matrixWorldInverse);
       LAST.uInvV.value.copy(gs.camera.matrixWorld);
@@ -1188,7 +1379,30 @@ async function boot(): Promise<void> {
       ui.update(vehicle.rpm);
       ui3d.update(dt, vehicle, gs.camera, view.root);
       pip.render(ui3d.pip);
+      diag.mark('ecran');
+      diag.end();
       requestAnimationFrame(frame);
+    };
+    /** Confie toutes les matières à la carte graphique. Sur la route, l'autre point de vue (mécanique ou conduite) et les rétroviseurs aussi : y passer ne fige pas l'image. */
+    const prime = async (tell: (k: number) => void): Promise<void> => {
+      const part = (from: number, to: number) => (n: number, of: number): void => tell(from + ((to - from) * n) / Math.max(of, 1));
+      await pipe.warm(gs.scene, gs.camera, part(0, 0.7));
+      if (light || visit.active) return tell(1);
+      const ready = async (on: boolean, see: number): Promise<void> => {
+        view.see.value = see;
+        view.setTechnical(on, see);
+        view.setFocus(on ? (tech ?? 'ensemble') : null);
+        view.update(pos.copy(curP), quat.copy(curQ), 0.001, 1, 0);
+        gs.scene.updateMatrixWorld();
+        await pipe.warm(gs.scene, gs.camera, part(0.7, 0.95));
+        if (on || !settings.mirrors) return;
+        view.mirrors.render(pipe, gs.renderer, gs.scene, true);
+        await pipe.warm(gs.scene, gs.camera, part(0.95, 1));
+        view.mirrors.render(pipe, gs.renderer, gs.scene, false);
+      };
+      const inTech = tech !== null;
+      await ready(!inTech, inTech ? 0 : 1);
+      await ready(inTech, inTech ? 1 : seeDrive);
     };
     gs.scene.onBeforeRender = (_r, _s, camera) => city.shadow.bind(camera);
     gs.scene.updateMatrixWorld();
@@ -1252,37 +1466,17 @@ async function boot(): Promise<void> {
       adjustments: () => (ride.model ? exportAdjustments(ride.model) : null),
     };
     await load('Préparation des matières et des lumières…', 0.7);
-    const tell = (from: number, to: number) => (n: number, of: number): void => {
-      if (loadBar) loadBar.style.width = `${Math.round(from + ((to - from) * n) / Math.max(of, 1))}%`;
-    };
-    await pipe.warm(gs.scene, gs.camera, tell(70, 90));
-    if (!light) {
-      // l'autre point de vue (mécanique ou route) et les rétroviseurs sont préparés maintenant : y passer en jeu ne fige pas l'image
-      const ready = async (on: boolean, see: number): Promise<void> => {
-        view.see.value = see;
-        view.setTechnical(on, see);
-        view.setFocus(on ? 'ensemble' : null);
-        view.update(pos.copy(curP), quat.copy(curQ), 0.001, 1, 0);
-        gs.scene.updateMatrixWorld();
-        await pipe.warm(gs.scene, gs.camera, tell(90, 98));
-        if (on || !settings.mirrors) return;
-        view.mirrors.render(pipe, gs.renderer, gs.scene, true);
-        await pipe.warm(gs.scene, gs.camera, tell(98, 99));
-        view.mirrors.render(pipe, gs.renderer, gs.scene, false);
-      };
-      const inTech = tech !== null;
-      await ready(!inTech, inTech ? 0 : 1);
-      await ready(inTech, inTech ? 1 : seeDrive);
-    }
+    await prime((k) => loading.set(null, 0.7 + 0.29 * k));
     controls.flush();
     last = performance.now();
     requestAnimationFrame((now) => {
       frame(now);
-      document.getElementById('loading')!.classList.add('done');
+      running = true;
+      loading.close();
     });
   } catch (err) {
     console.error(err);
-    loadMsg.textContent = `Erreur au démarrage : ${err instanceof Error ? err.message : String(err)}`;
+    loading.fail(`Erreur au démarrage : ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

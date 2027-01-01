@@ -4,10 +4,14 @@ import type { Vehicle } from '../sim/vehicle';
 import type { ModelResult } from './carModel';
 import type { Deformer } from './deform';
 import { keepRest } from './motifs';
+import { LONG, MESH, thin } from './thin';
+import { portsOf } from '../sim/ports';
 
 type Bumper = 'bouclierAV' | 'bouclierAR';
 type Part = 'caisse' | PanelId | Bumper | 'vitreG' | 'vitreD' | 'parebrise';
 
+/** Matières noires ou sombres : leur éclairage ne se voit pas. */
+const DARK = /^(gap|under|arch|carpet|belt|headliner|dark|frit|seal|plastic|grille|mesh|exhaust|chassis)/i;
 /** Matières qui ne bougent jamais avec une portière, même si elles passent dans sa zone. */
 const FIXED = /^(gap|under|arch|carpet|seat|belt|headliner|exhaust|pedal|chassis|screen|plastic|wiper|lens|projector|led)/i;
 
@@ -57,7 +61,7 @@ function bake(mesh: THREE.Mesh, inv: THREE.Matrix4): THREE.BufferGeometry {
 }
 
 /** Coupe en deux toutes les arêtes trop longues : la tôle a besoin de sommets pour plier. */
-function refine(g: THREE.BufferGeometry, max: number): THREE.BufferGeometry {
+export function refine(g: THREE.BufferGeometry, max: number): THREE.BufferGeometry {
   for (let pass = 0; pass < 4; pass++) {
     const names = Object.keys(g.attributes);
     const data = names.map((k) => Array.from((g.getAttribute(k) as THREE.BufferAttribute).array));
@@ -256,14 +260,22 @@ export class BodyPanels {
     const c = new THREE.Vector3();
     const q = new THREE.Vector3();
     const lampOf = new Map<string, THREE.MeshStandardMaterial>();
+    // les trappes sont relevées sur la tôle : elle y garde tous ses points
+    const near = (['carburant', 'charge'] as const).flatMap((k) => {
+      const q = portsOf(v)[k];
+      return q ? [new THREE.Vector3(q.at[0] - dx, q.at[1], q.at[2])] : [];
+    });
     for (const m of list) {
       const mat = m.material as THREE.MeshStandardMaterial;
       const isGlass = mat === glass;
       const paint = mat.name.endsWith('-paint');
       let g = bake(m, inv);
       if (/^mirror_case$/i.test(mat.name)) g.applyMatrix4(mirror); // rétroviseur central réglé pour le conducteur
-      if (paint) g = refine(g, 0.055);
-      else if (isGlass || /^(skin|piano|trim|seal)/i.test(mat.name)) g = refine(g, 0.09);
+      // en qualité moyenne et basse, moins de points : autant que le dessin et le froissement en demandent
+      if (!isGlass) g = thin(g, outside.has(m) ? 1 : 1.6, near, DARK.test(mat.name));
+      const long = LONG[MESH.level];
+      if (paint) g = refine(g, long);
+      else if (isGlass || /^(skin|piano|trim|seal)/i.test(mat.name)) g = refine(g, Math.max(0.09, 1.3 * long));
       const { of, box } = islands(g);
       const pos = g.getAttribute('position') as THREE.BufferAttribute;
       const ix = g.index!.array;

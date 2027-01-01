@@ -16,7 +16,7 @@ npm run build      # production dans dist/
 
 `DriftLab.exe` : un seul fichier, sans installation. Il contient le jeu et l'ouvre dans sa propre fenêtre avec le moteur d'Edge (présent sur tous les Windows 10 et 11) ou de Chrome, donc avec la manette, le volant à retour de force et la carte graphique la plus forte de l'ordinateur. Les voitures et les réglages sont gardés dans `%LOCALAPPDATA%\DriftLab`. `F11` : plein écran.
 
-Pour le fabriquer : double-clic sur **Creer la version Windows.bat** dans le dossier du projet (il faut [Node.js](https://nodejs.org/fr/download), gratuit). Le programme arrive dans `windows/pret/`. Le lanceur est écrit en Go (`windows/lanceur/`) ; le jeu, collé à sa suite par `windows/assembler.mjs`.
+Pour le fabriquer : double-clic sur **Creer la version Windows.bat** dans le dossier du projet (rien à installer : si [Node.js](https://nodejs.org/fr/download) manque, le fichier en prend une copie officielle et la range dans `%LOCALAPPDATA%\DriftLab-outils`). Le programme arrive dans `windows/pret/`. Le lanceur est écrit en Go (`windows/lanceur/`) ; le jeu, collé à sa suite par `windows/assembler.mjs`.
 
 Le programme n'est pas signé : au premier lancement, Windows affiche « Windows a protégé votre ordinateur ». Cliquer sur « Informations complémentaires », puis « Exécuter quand même ».
 
@@ -48,6 +48,7 @@ Un bâtiment de 76 × 44 m au bord du boulevard, 60 m après le départ, avec qu
 - **Intérieur** : compteurs à aiguilles ou écran numérique (en automatique, l'écran va aux hybrides et aux électriques), quatre volants, baquets et harnais, surpiqûres.
 - **Décor** : le hall aussi se change (sol, murs, lumière, enseigne au néon) ; les voitures enregistrées s'affichent au mur.
 - **Peinture** : 24 teintes ou couleur libre, 9 finitions, 28 motifs (bandes, flammes, camouflage, tigre, carbone forgé, bois, rouille, galaxie, néon…) avec deuxième couleur et taille réglable, numéro de course.
+- Quand une pièce change, la caméra vient la voir de près, la regarde se poser, puis reprend sa vue (`garage/closeUp.ts`) ; tourner autour de la voiture à la souris l'interrompt.
 - Chaque pièce porte ses vraies caractéristiques : la fiche de la voiture en est calculée, puis un essai est réellement conduit en arrière-plan (0 à 100, 400 mètres, freinage).
 
 ## Écran de la voiture
@@ -144,9 +145,21 @@ La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, mont
 - La mer a de vraies vagues : la voiture y flotte, se remplit d'eau, puis coule. `R` pour revenir.
 
 ### Réglages (Échap)
-Qualité (auto, minimale, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines ; le choix change les images de tous les objets, du trottoir au tableau de bord, et allège l'éclairage du décor), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. De basse à ultra, l'image est calculée en entier. En minimale et sur mobile, elle est calculée plus petite puis agrandie avec un ravivage des détails ; sur une carte graphique faible, ce n'est que le dernier recours. En minimale, basse et sur mobile, la mécanique n'est dessinée qu'en vue mécanique, et la ville est détaillée devant la voiture, là où le volant l'emmène, plutôt que derrière. En qualité auto, ou avec **Priorité à la fluidité**, si l'image ralentit, le jeu allège d'abord les reflets et les rétroviseurs, puis les creux assombris et la brume, puis le détail lointain et la circulation. La carte graphique utilisée et le nombre d'images par seconde s'affichent sous le choix de qualité.
+Qualité (auto, minimale, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines ; le choix change les images de tous les objets, du trottoir au tableau de bord, et allège l'éclairage du décor), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. Chaque qualité a un nombre de pixels à ne pas dépasser (`WORK` dans `ui/settings.ts` : 1,1 million en minimale, 2,1 en basse, 2,6 en moyenne, 6 en haute) : sur un écran 1440p ou 4K, l'image est calculée plus petite puis agrandie avec un ravivage des détails, et un grand écran ne coûte pas plus qu'un 1080p. En minimale, en basse et sur mobile, elle peut encore rétrécir en dernier recours, et la ville est détaillée devant la voiture, là où le volant l'emmène, plutôt que derrière. En qualité auto, ou avec **Priorité à la fluidité**, si l'image ralentit, le jeu allège d'abord les reflets et les rétroviseurs, puis les creux assombris et la brume, puis le détail lointain et la circulation. La carte graphique utilisée, le nombre d'images par seconde et le nombre de points de la carrosserie s'affichent sous le choix de qualité.
 
-Le garage suit la même qualité, réglable dans sa barre du haut. En minimale et en basse, la mécanique n'est dessinée que si on la demande (vue mécanique, ou pièce choisie au garage) ; capot ouvert, un seul petit maillage la remplace (`render/bay.ts`).
+Changer de qualité ouvre un **écran de chargement** avec une barre et un pourcentage : textures de la ville et des objets, carrosserie, matières. Le jeu reprend ensuite au même endroit, avec le même plein et la même charge ; la voiture est refabriquée, donc réparée.
+
+**Mesurer ce qui bloque** (sous le choix de qualité) chronomètre huit secondes de jeu, étape par étape, processeur et carte graphique à part, et dit en clair ce qui limite. Le résultat se copie, pour comparer deux ordinateurs (`ui/diagnostic.ts`).
+
+| Voiture d'origine | Points de la tôle peinte | Points en tout (caisse, habitacle, garnitures) | Triangles |
+|---|---|---|---|
+| Haute, ultra | 23 231 | 92 870 | 122 548 |
+| Moyenne | 11 058 | 59 531 | 74 512 |
+| Basse, minimale, mobile | 9 999 | 55 289 | 67 479 |
+
+Chaque point est recalculé quand la tôle se froisse. En moyenne et en basse, ceux qui ne changent presque rien à la forme sont retirés à la fabrication (`render/thin.ts`) ; aucune arête ne dépasse 9 ou 11 cm, pour que la tôle garde de quoi plier.
+
+Le garage suit la même qualité, réglable dans sa barre du haut. De minimale à moyenne, moteur, batterie, boîte et câbles ne sont chargés que si on les demande (vue mécanique, ou pièce choisie au garage) ; capot ouvert ou tôle arrachée, un seul petit maillage les remplace et se froisse avec le reste (`render/bay.ts`). Le calcul, lui, ne change pas. Roues, disques, étriers et plaquettes restent.
 
 ## Contrôles
 

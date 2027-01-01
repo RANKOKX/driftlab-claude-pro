@@ -13,6 +13,8 @@ import type { LampMaterials } from './bodyPanels';
 import type { Deformer } from './deform';
 import type { Materials } from './materials';
 import { keepRest, setMotif, type MotifFrame } from './motifs';
+import { thin } from './thin';
+import { portsOf } from '../sim/ports';
 
 type Bumper = 'bouclierAV' | 'bouclierAR';
 
@@ -215,6 +217,8 @@ function dressPanel(p: THREE.MeshPhysicalMaterial, choice: string, c: CarConfig,
 }
 
 const TINT = [0.16, 0.38, 0.62, 0.86];
+/** Matières noires ou sombres : leur éclairage ne se voit pas, leurs pièces peuvent perdre plus de points. */
+const DARK = /^(joint|arch|under|noir|plastique|boîtier|garniture|bac|plafond)$/;
 
 /**
  * Carrosserie du catalogue, assemblée en vraies pièces : portières, capot, coffre ou hayon tournent sur leur charnière, les boucliers tombent,
@@ -331,8 +335,15 @@ export class GenBody {
       if (part === 'porteAR') return side < 0 ? 'porteARG' : 'porteARD';
       return part === 'caisse' ? null : part;
     };
-    const put = (geo: THREE.BufferGeometry, mat: THREE.Material, to: PanelId | Bumper | null, out: boolean, fold: number, o: { hood?: boolean; scratch?: boolean; gain?: number } = {}): THREE.Mesh => {
-      mendNormals(geo).translate(ox, oy, 0);
+    // les trappes sont relevées sur la tôle : elle y garde tous ses points
+    const near = (['carburant', 'charge'] as const).flatMap((k) => {
+      const q = portsOf(v)[k];
+      return q ? [new THREE.Vector3(q.at[0] - ox, q.at[1] - oy, q.at[2])] : [];
+    });
+    const put = (shape: THREE.BufferGeometry, mat: THREE.Material, to: PanelId | Bumper | null, out: boolean, fold: number, o: { hood?: boolean; scratch?: boolean; gain?: number } = {}): THREE.Mesh => {
+      // en qualité moyenne et basse, moins de points : autant que le dessin et le froissement en demandent ; les vitres gardent les leurs
+      const whole = mendNormals(shape);
+      const geo = (mat === glass || mat === this.shieldMat ? whole : thin(whole, out ? 1 : 1.6, near, DARK.test(mat.name))).translate(ox, oy, 0);
       if (o.scratch) keepRest(geo);
       deform?.add(geo, fold, o);
       if (!deform && o.scratch) geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));

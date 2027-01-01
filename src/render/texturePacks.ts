@@ -34,6 +34,8 @@ type Maps = Partial<Record<Slot, THREE.Texture | null>>;
 
 /** Image d'une texture, telle que three.js la partage entre ses copies. */
 type Img = THREE.Texture['source'];
+/** Même objet sous ses deux noms : three.js l'a rebaptisé en cours de route. */
+const Picked = ((THREE as unknown as Record<string, unknown>).TextureSource ?? THREE.Source) as typeof THREE.Source;
 type Picture = HTMLCanvasElement | HTMLImageElement | ImageBitmap | OffscreenCanvas;
 const picture = (x: unknown): Picture | null => {
   for (const k of ['HTMLCanvasElement', 'HTMLImageElement', 'ImageBitmap', 'OffscreenCanvas'] as const) {
@@ -156,14 +158,27 @@ export class TexturePacks {
     for (const c of [...this.naked]) this.wear(c, false);
   }
 
+  /** Images changées depuis le dernier `take` : la carte graphique les lira à leur premier emploi, ou plus tôt si on le lui demande. */
+  private fresh: THREE.Texture[] = [];
+  take(): THREE.Texture[] {
+    const list = this.fresh;
+    this.fresh = [];
+    return list;
+  }
+
   /** Applique un pack. Sans changement, ne fait rien. */
   use(pack: Pack = this.pack): void {
+    for (const _ of this.steps(pack)) void _;
+  }
+
+  /** Même travail, par petits morceaux : l'appelant peut rendre la main au navigateur entre deux, et montrer l'avancement (0 à 1). */
+  *steps(pack: Pack = this.pack): Generator<number, void> {
     if (pack === this.pack && !this.stale) return;
     this.stale = true;
     this.pack = pack;
     if (this.lent) return;
-    this.stale = false;
     const list = this.collect();
+    this.fresh = [];
     // une image partagée suit la famille la plus exigeante
     const want = new Map<Shot, { cut: number; aniso: number }>();
     for (const c of list) {
@@ -180,11 +195,18 @@ export class TexturePacks {
       }
     }
     this.shown = [];
+    const all = want.size + list.length;
+    let done = 0;
     for (const [s, w] of want) {
       this.show(s, s.live ? 0 : w.cut, Math.min(s.aniso, w.aniso), list);
       if (s.cut > 0) this.shown.push(s);
+      yield ++done / all;
     }
-    for (const c of list) this.wear(c, this.strips(c), this.lite && this.dims(c) && canLite(c.m));
+    for (const c of list) {
+      this.wear(c, this.strips(c), this.lite && this.dims(c) && canLite(c.m));
+      yield ++done / all;
+    }
+    this.stale = false;
   }
 
   /** À appeler à chaque image : une texture redessinée depuis sa réduction est rendue à sa pleine taille. */
@@ -197,7 +219,7 @@ export class TexturePacks {
       const q = s.t.source;
       if (q.data !== s.made) {
         // une autre image lui a été donnée : c'est elle, désormais, l'originale ; la réduction partagée retrouve la sienne
-        s.full = new THREE.Source(q.data);
+        s.full = new Picked(q.data);
         q.data = s.made;
       }
       this.show(s, 0, s.aniso);
@@ -291,7 +313,7 @@ export class TexturePacks {
       let q = sizes.get(cut);
       if (!q) {
         const leaf = list.find((c) => c.m.alphaTest > 0 && c.born.map === t);
-        q = new THREE.Source(smaller(s.full.data as Picture, cut, leaf?.m.alphaTest ?? 0));
+        q = new Picked(smaller(s.full.data as Picture, cut, leaf?.m.alphaTest ?? 0));
         sizes.set(cut, q);
         this.origin.set(q, s.full);
       }
@@ -300,6 +322,7 @@ export class TexturePacks {
     }
     t.anisotropy = aniso;
     t.needsUpdate = true;
+    this.fresh.push(t);
     s.cut = cut;
     s.now = aniso;
     s.version = t.version;

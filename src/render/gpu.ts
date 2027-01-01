@@ -6,6 +6,8 @@ export interface Gpu {
   tier: 0 | 1 | 2;
   /** Vrai si le navigateur dessine avec le processeur : l'accélération matérielle est coupée. */
   soft: boolean;
+  /** Puce graphique logée dans un processeur Intel ou AMD. Sur une tour qui a une vraie carte, c'est le signe que l'écran ou Windows n'utilise pas la bonne. */
+  inner: boolean;
 }
 
 /** Lit le nom de la carte utilisée par le navigateur et la range par force, pour partir tout de suite sur la bonne qualité. */
@@ -18,7 +20,8 @@ export function readGpu(r: THREE.WebGLRenderer): Gpu {
   const name = inner.replace(/ANGLE Metal Renderer: /, '').replace(/\s*\(0x[0-9a-f]+\).*$/i, '').replace(/\s*(Direct3D|OpenGL|vs_).*$/, '').replace(/\/PCIe.*$/, '').trim() || 'inconnue';
   const n = raw.toLowerCase();
   const soft = /swiftshader|llvmpipe|softpipe|basic render|software/.test(n);
-  return { name, tier: soft ? 0 : rank(n), soft };
+  const built = !soft && ((/intel/.test(n) && !/arc.*[ab]\d{3}/.test(n)) || /radeon(\(tm\))? (graphics|vega \d+ graphics|\d{3}m)/.test(n));
+  return { name, tier: soft ? 0 : rank(n), soft, inner: built };
 }
 
 function rank(n: string): 0 | 1 | 2 {

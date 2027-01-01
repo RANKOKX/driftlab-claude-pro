@@ -11,7 +11,7 @@ export interface Settings {
   sharpness: number;
   /** Textures : 0 simples, 1 moyennes, 2 fines, 3 très fines (définition des images, relief, richesse des sols et des murs). */
   textures: 0 | 1 | 2 | 3;
-  /** Si l'image ralentit, le lointain, les reflets et la circulation s'allègent d'eux-mêmes ; la définition, seulement en qualité minimale, sur mobile et sur les petites cartes. */
+  /** Si l'image ralentit, le lointain, les reflets et la circulation s'allègent d'eux-mêmes ; la définition, seulement en qualité minimale ou basse, sur mobile et sur les petites cartes. */
   steady: boolean;
   /** 0 sans, 1 simples, 2 douces (bord plus flou loin de l'objet), 3 très douces. */
   shadows: 0 | 1 | 2 | 3;
@@ -115,10 +115,23 @@ export function setBase(tier: 0 | 1 | 2): PresetName {
 }
 
 /**
- * Nombre de pixels calculés, au plus (en millions), pour les écrans très denses. Un écran 1080p en compte 2,1 et un 1440p 3,7 : ils sont toujours calculés
- * en entier. Au-delà (4K, Retina), l'image garde au moins un pixel calculé par pixel de page : elle reste nette.
+ * Nombre de pixels envoyés à l'écran, au plus (en millions), pour les écrans très denses. Un écran 1080p en compte 2,1 et un 1440p 3,7. Au-delà (4K,
+ * Retina), l'image garde au moins un pixel par pixel de page.
  */
 export const PIXELS: Record<Settings['quality'], number> = { auto: 2.4, mini: 2.1, basse: 2.1, moyenne: 2.4, haute: 3.8, ultra: 8.4, perso: 8.4 };
+/**
+ * Nombre de pixels vraiment calculés, au plus (en millions) ; la dernière passe agrandit ensuite l'image à la taille de l'écran. Sans cette limite, la même
+ * qualité demandait deux fois plus de travail à un écran 1440p qu'à un 1080p, et quatre fois plus à un 4K : une tour ramait là où un portable passait.
+ */
+const WORK: Record<PresetName, number> = { mini: 1.1, basse: 2.1, moyenne: 2.6, haute: 6, ultra: 99 };
+/** Netteté réelle (part de la définition de l'écran) : celle du réglage, moins ce que la qualité choisie épargne sur un très grand écran. */
+export function share(s: Settings): number {
+  if (s.quality === 'perso') return s.sharpness;
+  const area = Math.max(window.innerWidth * window.innerHeight, 1);
+  const dense = Math.min(window.devicePixelRatio || 1, 2, Math.max(1, Math.sqrt((PIXELS[s.quality] * 1e6) / area)));
+  const most = WORK[s.quality === 'auto' ? (PLAY.touch ? 'basse' : base) : s.quality];
+  return Math.min(s.sharpness, Math.sqrt((most * 1e6) / (area * dense * dense)));
+}
 
 /** Chaque genre d'appareil garde ses réglages : essayer la version mobile sur un ordinateur ne change pas ceux du PC. */
 const key = (): string => (PLAY.touch ? `driftlab-reglages-${PLAY.edition}` : 'driftlab-reglages');
@@ -172,7 +185,7 @@ export class SettingsMenu {
   private readonly sync: (() => void)[] = [];
   private readonly auto = document.createElement('p');
 
-  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: [HTMLElement, HTMLElement] } = {}) {
+  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: [HTMLElement, HTMLElement]; diagnose?: () => void } = {}) {
     const { lab, touch } = PLAY;
     this.el.id = 'settings';
     this.el.setAttribute('role', 'dialog');
@@ -192,11 +205,26 @@ export class SettingsMenu {
     this.choice('Qualité', 'quality', [...QUALITIES], () => this.preset());
     this.auto.className = 'hint';
     this.el.append(this.auto);
-    const custom = (): void => void (this.s.quality = 'perso');
+    if (more.diagnose) {
+      const r = this.row('Ça rame ?');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Mesurer ce qui bloque';
+      b.addEventListener('click', () => {
+        this.toggle(false);
+        more.diagnose!();
+      });
+      r.append(b);
+    }
+    // une ligne changée à la main : la netteté du moment est gardée, l'image ne devient pas d'un coup plus lourde
+    const custom = (): void => {
+      if (this.s.quality !== 'perso') this.s.sharpness = Math.max(0.5, Math.round(share(this.s) * 20) / 20);
+      this.s.quality = 'perso';
+    };
     this.choice('Textures', 'textures', [[0, 'Simples'], [1, 'Moyennes'], [2, 'Fines'], [3, 'Très fines']], custom);
     this.hint('Chaque choix change les images de tous les objets : rues, façades, mobilier, arbres, habitacle, mécanique. La carrosserie garde les siennes le plus longtemps.');
     this.choice('Ombres du soleil', 'shadows', [[0, 'Sans'], [1, 'Simples'], [2, 'Douces'], [3, 'Très douces']], custom);
-    this.range('Netteté', 'sharpness', 0.5, 1, 0.05, (v) => `${Math.round(v * 100)} %`, custom);
+    this.range('Netteté', 'sharpness', 0.5, 1, 0.05, (v) => `${Math.round(v * 100)} %`, () => void (this.s.quality = 'perso'), () => share(this.s));
     this.range('Distance d’affichage', 'distance', 400, 3000, 100, (v) => `${v} m`, custom);
     this.choice('Détails de la ville', 'details', [[0, 'Peu'], [1, 'Moyen'], [2, 'Tous']], custom);
     this.toggleRow('Rétroviseurs en vue intérieure', 'mirrors', custom);
@@ -207,9 +235,10 @@ export class SettingsMenu {
     this.toggleRow('Éclat autour des lumières vives', 'bloom', custom);
     this.toggleRow('Particules par la carte graphique', 'gpuParticles', custom);
 
-    this.hint('Minimale et Basse : la voiture garde sa qualité ; le décor, l’habitacle et la lumière sont simplifiés, et la mécanique n’est dessinée qu’en vue mécanique.');
+    this.hint('Minimale, Basse et Moyenne : moteur, batterie, boîte et câbles ne sont chargés qu’en vue mécanique, et la tôle a deux fois moins de points ; elle se froisse toujours. Minimale et Basse simplifient aussi le décor, l’habitacle et la lumière.');
+    this.hint('Sur un écran 1440p ou 4K, ces qualités calculent à peu près autant de pixels que sur un écran 1080p, puis agrandissent l’image. La netteté réelle est affichée ci-dessus.');
     this.toggleRow('Priorité à la fluidité', 'steady');
-    this.hint('Si l’image ralentit, le jeu allège ce qui est loin, les reflets et la circulation. En qualité Minimale, sur mobile et sur les petites cartes, l’image est aussi calculée un peu plus petite, puis agrandie.');
+    this.hint('Si l’image ralentit, le jeu allège ce qui est loin, les reflets et la circulation. En qualité Minimale ou Basse, sur mobile et sur les petites cartes, l’image est aussi calculée un peu plus petite, puis agrandie.');
 
     this.section('Ciel et météo');
     this.choice('Temps', 'weather', [['clair', 'Clair'], ['nuageux', 'Nuageux'], ['brume', 'Brume'], ['pluie', 'Pluie'], ['orage', 'Orage'], ['variable', 'Changeant']]);
@@ -411,7 +440,8 @@ export class SettingsMenu {
     this.el.append(l);
   }
 
-  private range(label: string, key: Num, min: number, max: number, step: number, text: (v: number) => string, also?: () => void): void {
+  /** @param real valeur vraiment appliquée, quand elle peut être plus basse que celle du réglage. */
+  private range(label: string, key: Num, min: number, max: number, step: number, text: (v: number) => string, also?: () => void, real?: () => number): void {
     const l = document.createElement('label');
     l.className = 'row';
     const i = document.createElement('input');
@@ -423,8 +453,9 @@ export class SettingsMenu {
       this.changed();
     });
     this.sync.push(() => {
-      i.value = String(this.s[key]);
-      o.textContent = text(this.s[key]);
+      const v = real?.() ?? this.s[key];
+      i.value = String(v);
+      o.textContent = text(v);
     });
     l.append(Object.assign(document.createElement('span'), { textContent: label }), i, o);
     this.el.append(l);

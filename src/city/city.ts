@@ -43,7 +43,15 @@ export class City {
   private readonly skins: Skin[];
   /** Définition et richesse des textures de la ville (0 simples à 3 très fines). */
   textures(q: Fineness, slim = false): void {
-    for (const k of this.skins) k.set(q, slim);
+    for (const _ of this.steps(q, slim)) void _;
+  }
+  /** Même chose en plusieurs temps, pour montrer l'avancement (0 à 1). */
+  *steps(q: Fineness, slim = false): Generator<number, void> {
+    let i = 0;
+    for (const k of this.skins) {
+      k.set(q, slim);
+      yield ++i / this.skins.length;
+    }
   }
   /** Rayon (m) où la ville garde tout son dessin ; au-delà, elle est simplifiée. */
   fine = 520;
