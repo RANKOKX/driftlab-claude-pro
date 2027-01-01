@@ -1,57 +1,64 @@
-import { DASHES, dashOf, isDigital, keepDash, type Dash } from '../garage/dash';
+import { DASHES, FACES, dialsOf, isDigital, keepDials, type Dials } from '../garage/dash';
 
 /**
- * Choix des compteurs : à aiguilles ou à écran. Il se trouve au garage, onglet Intérieur, pour la voiture que l'on crée, et dans les réglages pour celle que
- * l'on conduit. La voiture change sous les yeux du joueur, sans être reconstruite.
+ * Choix des compteurs : à aiguilles ou à écran, et ce que montre cet écran. Il se trouve au garage, onglet Intérieur, pour la voiture que l'on crée, et dans
+ * les réglages pour celle que l'on conduit. La voiture change sous les yeux du joueur, sans être reconstruite.
  */
 export class DashPicker {
-  private readonly rows: HTMLElement[] = [];
+  private readonly rows: { key: keyof Dials; el: HTMLElement }[] = [];
   private readonly box = document.createElement('section');
   private readonly hint = document.createElement('p');
 
   /** @param car voiture montrée en ce moment. @param apply affiche les compteurs choisis. */
-  constructor(private readonly car: () => { id: string; electric: boolean }, private readonly apply: (digital: boolean) => void) {
+  constructor(private readonly car: () => { id: string; electric: boolean }, private readonly apply: (d: Dials) => void) {
     const h = document.createElement('h3');
     h.append('Compteurs', Object.assign(document.createElement('small'), { textContent: 'aiguilles ou écran' }));
     this.hint.className = 'g-lead';
-    this.box.append(h, this.chips('g-chips', 'g-chip'), this.hint);
+    this.box.append(h, this.chips('kind', 'g-chips', 'g-chip'), this.chips('face', 'g-chips', 'g-chip'), this.hint);
   }
 
-  /** Une rangée de boutons, à la façon du garage ou des réglages. */
-  chips(box: string, button: string): HTMLElement {
+  /** Une rangée de boutons, à la façon du garage ou des réglages. @param key `kind` : aiguilles ou écran ; `face` : affichage de l'écran. */
+  chips(key: keyof Dials, box: string, button: string): HTMLElement {
     const g = document.createElement('div');
     g.className = box;
     g.setAttribute('role', 'group');
-    g.setAttribute('aria-label', 'Compteurs');
-    for (const [d, text] of DASHES) {
+    g.setAttribute('aria-label', key === 'kind' ? 'Compteurs' : 'Affichage de l’écran');
+    const list: readonly (readonly [string, string, string?])[] = key === 'kind' ? DASHES : FACES.map((f) => [f.id, f.name, f.says] as const);
+    for (const [value, text, says] of list) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = button;
       b.textContent = text;
-      b.dataset.dash = d;
-      b.addEventListener('click', () => this.pick(d));
+      b.dataset.value = value;
+      if (says) b.title = says;
+      b.addEventListener('click', () => this.pick({ [key]: value }));
       g.append(b);
     }
-    this.rows.push(g);
+    this.rows.push({ key, el: g });
     this.sync();
     return g;
   }
 
-  private pick(d: Dash): void {
-    const { id, electric } = this.car();
-    keepDash(id, d);
-    this.apply(isDigital(d, electric));
+  private pick(change: Partial<Dials>): void {
+    this.apply(keepDials(this.car().id, change));
     this.sync();
   }
 
   /** La voiture a changé : les boutons montrent son choix. */
   sync(): void {
     const { id, electric } = this.car();
-    const now = dashOf(id);
-    for (const g of this.rows) for (const b of g.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.dash === now));
-    const text = electric
-      ? 'L’écran numérique montre la puissance, l’énergie récupérée, la batterie et l’autonomie. En automatique, cette voiture l’a déjà.'
-      : 'En automatique, une voiture à essence ou diesel garde ses aiguilles ; les hybrides et les électriques ont l’écran.';
+    const now = dialsOf(id);
+    const digital = isDigital(now.kind, electric);
+    for (const { key, el } of this.rows) {
+      for (const b of el.querySelectorAll('button')) {
+        b.setAttribute('aria-pressed', String(b.dataset.value === now[key]));
+        if (key === 'face') b.disabled = !digital; // des aiguilles n'ont qu'une façon de se montrer
+      }
+      if (key === 'face') el.style.opacity = digital ? '' : '0.4';
+    }
+    const text = digital
+      ? `${FACES.find((f) => f.id === now.face)!.says}.`
+      : 'En automatique, une voiture à essence ou diesel garde ses aiguilles ; les hybrides et les électriques ont l’écran, avec plusieurs affichages.';
     if (this.hint.textContent !== text) this.hint.textContent = text;
   }
 

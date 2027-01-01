@@ -61,14 +61,20 @@ L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, 
 
 ## Compteurs
 
-Au garage, onglet Intérieur, ou dans Réglages → Voiture : **aiguilles**, **écran numérique**, ou **automatique**. Le choix est propre à chaque voiture et s'applique tout de suite. L'écran montre à gauche le régime, ou la puissance et l'énergie récupérée ; au milieu la vitesse ; à droite le carburant, la batterie, ou les deux pour une hybride, avec l'autonomie calculée d'après ce que la voiture consomme vraiment.
+Au garage, onglet Intérieur, ou dans Réglages → Voiture : **aiguilles**, **écran numérique**, ou **automatique**. Le choix est propre à chaque voiture et s'applique tout de suite ; au garage, les compteurs s'allument même contact coupé, avec des valeurs de route, pour voir ce que l'on choisit. L'écran numérique a quatre affichages :
+
+- **Classique** : régime, ou puissance et énergie récupérée, à gauche ; vitesse au milieu ; carburant, batterie, ou les deux pour une hybride, à droite, avec l'autonomie calculée d'après ce que la voiture consomme vraiment.
+- **Course** : barre de régime qui clignote en zone rouge, rapport en grand, force G du moment, chrono de 0 à 100 km/h.
+- **Énergie** : d'où vient la force (réservoir, batterie, moteurs, roues), consommation du moment et des cinq derniers kilomètres.
+- **Épuré** : la vitesse, presque rien d'autre.
 
 ## Stations-service
 
 Deux stations essence (boulevard des Palmiers, et sortie de la voie rapide près de l'aérodrome) et une grande station électrique de douze bornes dans les docks, toutes sur la carte. S'arrêter à côté d'une pompe ou d'une borne suffit : le pompiste fait couper le contact, décroche le pistolet, fait le tour de la voiture s'il le faut, ouvre la trappe, remplit, referme et relance le moteur. Accélérer pendant le plein, c'est repartir tout de suite. Tout est gratuit.
 
 - Un plein complet prend 15 à 20 s selon la taille du réservoir ; une recharge complète, une minute (la puissance baisse au-dessus de 70 %, comme sur une vraie batterie).
-- La trappe à carburant et la prise de charge ne sont jamais du même côté ; leur dessin est relevé sur la tôle de chaque carrosserie, et le goulot de la vue technique y arrive.
+- La trappe à carburant et la prise de charge ne sont jamais du même côté ; leur dessin est relevé sur la tôle de chaque carrosserie. En vue mécanique, le goulot part de la trappe, passe au-dessus du pneu et descend dans le réservoir ; pendant le plein, on y voit l'essence descendre, puis tomber dans le réservoir (`render/filling.ts`).
+- Tuyaux et câbles de 12 V contournent les roues, débattement et braquage compris, sur toutes les carrosseries, et finissent sur leur vraie lampe ou leur vrai appareil (`render/clearance.ts`).
 - Panne sèche loin de tout (General et mobile) : un bidon de 6 L arrive au bout de deux secondes ; batterie 12 V à plat : coup de booster.
 
 ## Connexion Google et sauvegarde (Firebase)
@@ -139,6 +145,8 @@ La ville est en relief : rues en pente (jusqu'à 15 %), carrefours à plat, mont
 
 ### Réglages (Échap)
 Qualité (auto, minimale, basse, moyenne, haute, ultra), puis chaque effet séparément : **textures** (simples, moyennes, fines, très fines ; le choix change les images de tous les objets, du trottoir au tableau de bord, et allège l'éclairage du décor), ombres, netteté, distance, détails, rétroviseurs, creux assombris, reflets, brume et nuages, lissage, éclat, particules de la carte graphique ; circulation, mini-carte ; pièces du moteur ralenties ou à leur vraie vitesse ; flèches, étiquettes, fenêtre moteur, fumée, étincelles, secousses ; volumes ; volant au clavier. De basse à ultra, l'image est calculée en entier. En minimale et sur mobile, elle est calculée plus petite puis agrandie avec un ravivage des détails ; sur une carte graphique faible, ce n'est que le dernier recours. En minimale, basse et sur mobile, la mécanique n'est dessinée qu'en vue mécanique, et la ville est détaillée devant la voiture, là où le volant l'emmène, plutôt que derrière. En qualité auto, ou avec **Priorité à la fluidité**, si l'image ralentit, le jeu allège d'abord les reflets et les rétroviseurs, puis les creux assombris et la brume, puis le détail lointain et la circulation. La carte graphique utilisée et le nombre d'images par seconde s'affichent sous le choix de qualité.
+
+Le garage suit la même qualité, réglable dans sa barre du haut. En minimale et en basse, la mécanique n'est dessinée que si on la demande (vue mécanique, ou pièce choisie au garage) ; capot ouvert, un seul petit maillage la remplace (`render/bay.ts`).
 
 ## Contrôles
 

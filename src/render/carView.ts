@@ -30,7 +30,10 @@ import {
 import { buildRimStyle } from './parts/rimStyles';
 import { DISC_FACE_IN, DISC_FACE_OUT, buildBrake, buildTireGeometry, type Tread } from './parts/wheelParts';
 import { cyl, merge } from './geo';
-import { buildFuelParts } from './parts/fuelParts';
+import { buildTank } from './parts/tank';
+import { Filling } from './filling';
+import { WheelRooms } from './clearance';
+import { buildBay } from './bay';
 import { Flaps } from './flaps';
 import { portsOf } from '../sim/ports';
 import { Rest } from './fuse';
@@ -74,6 +77,12 @@ function place(obj: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, stretch:
   if (len > 1e-6) obj.quaternion.setFromUnitVectors(Y_AXIS, tmpC.multiplyScalar(1 / len));
   if (stretch) obj.scale.set(1, Math.max(len, 1e-4), 1);
   return len;
+}
+
+/** Forme fabriquée à la première demande. */
+interface LazyShape {
+  (): THREE.BufferGeometry;
+  drop(): void;
 }
 
 interface CornerView {
@@ -144,6 +153,11 @@ export class CarView {
   readonly mech: MechView;
   readonly deform: Deformer;
   readonly bodyTech: BodyTech;
+  /** Place prise par les roues : tuyaux et câbles passent autour. */
+  private readonly rooms: WheelRooms;
+  private filling: Filling | null = null;
+  /** Compartiment moteur simplifié des qualités basses : construit au premier capot ouvert. */
+  private readonly bay = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 }));
   /** LED d'ambiance, dedans et dessous. */
   readonly glow: Glow;
   private lampTint = new THREE.Color(1, 0.93, 0.78);
@@ -192,8 +206,12 @@ export class CarView {
     for (const o of this.mech.outer) this.root.add(o);
     this.deform = new Deformer(vehicle.crash, vehicle.plan);
     this.links = new Linkages(vehicle, materials, this.tech, this.focus, this.drivelineGroup, this.mech, this.desk);
-    this.bodyTech = new BodyTech(vehicle, this.tech, this.focus, this.drivelineGroup, this.root, this.deform, this.mech);
+    this.rooms = new WheelRooms(vehicle);
+    this.bodyTech = new BodyTech(vehicle, this.tech, this.focus, this.drivelineGroup, this.root, this.deform, this.mech, this.rooms);
     if (vehicle.thermal) this.buildFuelTank();
+    this.bay.name = 'baie';
+    this.bay.visible = false;
+    this.root.add(this.bay);
     this.buildCorners();
     this.focus.tag(this.cockpit.controls, ['direction']);
     const meshes = (g: THREE.Object3D): THREE.Mesh[] => {
@@ -284,12 +302,15 @@ export class CarView {
   private buildFuelTank(): void {
     const { m, v } = this;
     const spec = v.spec.fuel;
-    const f = buildFuelParts(spec, portsOf(v).carburant?.at);
+    const f = buildTank(v, portsOf(v).carburant, this.rooms);
     const FU: System[] = ['carburant'];
     const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
     shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
     shell.renderOrder = 4;
     this.focus.tag(mesh(f.fittings, m.steel, this.drivelineGroup), FU);
+    // goulot transparent, comme le réservoir : on voit l'essence y descendre pendant le plein
+    this.focus.tag(mesh(f.neck, this.tech.caseGlass, this.drivelineGroup), FU).renderOrder = 4;
+    this.filling = new Filling(v, f.path, this.tech.fuel, new THREE.MeshBasicMaterial({ color: 0xffd9a0 }), this.drivelineGroup, this.focus);
     this.liquidMat = this.tech.fuel;
     const liq = new THREE.Mesh(f.liquid, this.liquidMat);
     liq.position.set(spec.tank.cx, spec.tank.cy - spec.tank.ly / 2 + 0.002, spec.tank.cz);
@@ -363,7 +384,12 @@ export class CarView {
     const { m, v } = this;
     const tread: Tread = this.config ? byId(TIRES, this.config.tires).tread : 'sport';
     const style: RimStyle = (this.config?.rims as RimStyle | undefined) ?? 'dix';
-    const tires = { front: buildTireGeometry(v.spec.front.tire, 576, 76, tread), rear: buildTireGeometry(v.spec.rear.tire, 576, 76, tread) };
+    // la gomme sculptée est lourde à fabriquer : elle ne l'est que le jour où on la regarde de près, jamais en qualité basse
+    const once = (make: () => THREE.BufferGeometry): LazyShape => {
+      let made: THREE.BufferGeometry | null = null;
+      return Object.assign(() => (made ??= make()), { drop: () => made?.dispose() });
+    };
+    const tires = { front: once(() => buildTireGeometry(v.spec.front.tire, 576, 76, tread)), rear: once(() => buildTireGeometry(v.spec.rear.tire, 576, 76, tread)) };
     const lite = { front: buildTireGeometry(v.spec.front.tire, 192, 32, tread), rear: buildTireGeometry(v.spec.rear.tire, 192, 32, tread) };
     const rimF = buildRimStyle(style, v.spec.front.tire.rimDiameter, v.spec.front.tire.rimWidth);
     const rimR = buildRimStyle(style, v.spec.rear.tire.rimDiameter, v.spec.rear.tire.rimWidth);
@@ -460,7 +486,7 @@ export class CarView {
       this.across.push(jaw, plateau, barrel, nuts);
       const tireMat = (c.side < 0 ? m.tireL : m.tireR).clone();
       const shape = new TireShape(c.axle.tire, tireMat);
-      shape.mesh = mesh(front ? tires.front : tires.rear, tireMat, wheel, true);
+      shape.mesh = mesh(front ? lite.front : lite.rear, tireMat, wheel, true);
       this.round.push(barrel, face, shape.mesh);
       this.tireLod.push({ mesh: shape.mesh, fine: front ? tires.front : tires.rear, lite: front ? lite.front : lite.rear });
 
@@ -819,6 +845,8 @@ export class CarView {
       this.links.update();
       this.updateFuelTank();
     } else this.mech.idle(dt, rate);
+    this.filling?.update(dt, bare || this.live);
+    this.showBay(!bare && this.plain > 1 && this.away < 32 && this.lifted());
     this.cockpit.update(real, v, this.night, this.mech.shift);
     this.flaps?.update(real);
     this.updateBody(dt);
@@ -870,13 +898,25 @@ export class CarView {
     if (this.technical || this.see.open || this.mode > 0 || (!this.modelRes && !this.gen)) return true;
     if (this.away > 32 || this.plain > 1) return false;
     const { v, torn } = this;
-    const lifted = v.panels.some((p) => (p.spec.id === 'capot' || p.spec.id === 'coffre') && (p.detached || p.angle > 0.04));
+    const lifted = this.lifted();
     if (this.plain) return lifted;
     if (torn.version !== v.crash.version) {
       torn.version = v.crash.version;
       torn.open = Math.max(v.crash.regionCrush('avant'), v.crash.regionCrush('arrière'), v.crash.regionCrush('capot'), v.crash.regionCrush('coffre')) > 0.24;
     }
     return torn.open || v.bumpers.avant <= 0 || v.bumpers['arrière'] <= 0 || v.corners.some((c) => c.lost) || lifted;
+  }
+  /** Capot ou coffre ouvert, ou arraché. */
+  private lifted(): boolean {
+    return this.v.panels.some((p) => (p.spec.id === 'capot' || p.spec.id === 'coffre') && (p.detached || p.angle > 0.04));
+  }
+  /** Qualités basses, capot ouvert : un seul petit maillage immobile à la place de la mécanique. */
+  private showBay(on: boolean): void {
+    this.bay.visible = on;
+    if (!on || this.bay.userData.built) return;
+    this.bay.userData.built = true;
+    this.bay.geometry.dispose();
+    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block() : null);
   }
   private bare = true;
   private expose(on: boolean): void {
@@ -1111,12 +1151,14 @@ export class CarView {
     for (const q of this.deskCast) q.castShadow = !on;
   }
 
-  private readonly tireLod: { mesh: THREE.Mesh; fine: THREE.BufferGeometry; lite: THREE.BufferGeometry }[] = [];
+  private readonly tireLod: { mesh: THREE.Mesh; fine: LazyShape; lite: THREE.BufferGeometry }[] = [];
   /** Petites pièces des roues qui font de l'ombre, vues de près seulement. */
   private readonly minor: THREE.Mesh[] = [];
   /** Bras, ressorts, amortisseurs, arbres de roue : cachés par la caisse fermée. */
   private readonly guts: THREE.Group[] = [];
   private lod = -1;
+  /** Pneus montrés avec toute leur sculpture. */
+  private sharp = false;
   private inside = false;
   /** Qualité basse : l'habitacle ne garde que le volant, les compteurs et l'écran. */
   trimmed = false;
@@ -1182,18 +1224,22 @@ export class CarView {
     const far = this.lod === 0 || this.lod === 2 ? 3.4 : 3.9; // petite hystérésis
     const n = bare ? 1 : inside ? 2 : this.plain > 1 || (distance > far && !hurt) ? 0 : 1;
     // qualité basse : du siège, le poste garde ses compteurs, son écran et son volant ; pédales, leviers et boutons ne sont plus dessinés
-    this.cockpit.fine.visible = n > 0 && !(this.trimmed && inside);
-    this.cockpit.dash.visible = n > 0;
-    this.cockpit.close = inside || distance < 1.6;
+    const near = inside || distance < 1.6;
+    const seat = near && !bare;
+    this.cockpit.fine.visible = (n > 0 || seat) && !(this.trimmed && seat);
+    this.cockpit.dash.visible = n > 0 || seat;
+    this.cockpit.close = near;
     this.openGlass();
-    if (n === this.lod) return;
+    const sharp = n === 1 && this.plain < 2;
+    if (n === this.lod && sharp === this.sharp) return;
     this.lod = n;
+    this.sharp = sharp;
     // de loin, l'ombre d'une roue est celle de son pneu et de sa jante : inutile d'y ajouter disque, étrier et fusée
     for (const m of this.minor) m.castShadow = n === 1;
     for (const m of this.round) m.castShadow = n === 1;
     for (const m of this.behind) m.visible = n === 1;
     for (const m of this.across) m.visible = n !== 2;
-    for (const t of this.tireLod) t.mesh.geometry = n === 1 ? t.fine : t.lite;
+    for (const t of this.tireLod) t.mesh.geometry = sharp ? t.fine() : t.lite;
     for (const g of this.guts) g.visible = n === 1;
   }
 
@@ -1228,7 +1274,7 @@ export class CarView {
     this.root.traverse(drop);
     this.looseWheels.traverse(drop);
     for (const t of this.tireLod) {
-      t.fine.dispose();
+      t.fine.drop();
       t.lite.dispose();
     }
     for (const x of Object.values(this.tech)) if (!shared.has(x)) mats.add(x as THREE.Material);

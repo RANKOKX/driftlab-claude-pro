@@ -1,6 +1,7 @@
 import type { TouchSteer } from '../input/touch';
 import type { Hour, WeatherName } from '../render/weather';
 import { EDITIONS, PLAY } from './edition';
+import { QUALITIES } from './qualityPicker';
 
 /** Réglages du jeu : gardés dans le navigateur, appliqués aussitôt. */
 export interface Settings {
@@ -171,7 +172,7 @@ export class SettingsMenu {
   private readonly sync: (() => void)[] = [];
   private readonly auto = document.createElement('p');
 
-  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: () => HTMLElement } = {}) {
+  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: [HTMLElement, HTMLElement] } = {}) {
     const { lab, touch } = PLAY;
     this.el.id = 'settings';
     this.el.setAttribute('role', 'dialog');
@@ -188,11 +189,7 @@ export class SettingsMenu {
     this.el.append(head);
 
     this.section('Image');
-    this.choice('Qualité', 'quality', [['auto', 'Auto'], ['mini', 'Minimale'], ['basse', 'Basse'], ['moyenne', 'Moyenne'], ['haute', 'Haute'], ['ultra', 'Ultra']], () => {
-      const q = this.s.quality;
-      if (q in PRESETS) Object.assign(this.s, PRESETS[q as PresetName]);
-      if (q === 'auto') Object.assign(this.s, touch ? { ...defaults(), ...this.keepPlay() } : PRESETS[base]);
-    });
+    this.choice('Qualité', 'quality', [...QUALITIES], () => this.preset());
     this.auto.className = 'hint';
     this.el.append(this.auto);
     const custom = (): void => void (this.s.quality = 'perso');
@@ -240,7 +237,8 @@ export class SettingsMenu {
 
     if (more.dials) {
       this.section('Voiture');
-      this.row('Compteurs').append(more.dials());
+      this.row('Compteurs').append(more.dials[0]);
+      this.row('Affichage').append(more.dials[1]);
     }
 
     this.section('Son');
@@ -334,6 +332,19 @@ export class SettingsMenu {
   /** Ce que fait le réglage automatique en ce moment. */
   setAuto(text: string): void {
     if (this.auto.textContent !== text) this.auto.textContent = text;
+  }
+
+  /** Règle chaque ligne d'image d'après la qualité choisie. */
+  private preset(): void {
+    const q = this.s.quality;
+    if (q in PRESETS) Object.assign(this.s, PRESETS[q as PresetName]);
+    if (q === 'auto') Object.assign(this.s, PLAY.touch ? { ...defaults(), ...this.keepPlay() } : PRESETS[base]);
+  }
+  /** Qualité choisie ailleurs que dans le menu : au garage. */
+  quality(q: Settings['quality']): void {
+    this.s.quality = q;
+    this.preset();
+    this.changed();
   }
 
   /** Réglage changé ailleurs que dans le menu (touche, bouton de conduite). */

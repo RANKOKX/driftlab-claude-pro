@@ -6,29 +6,51 @@ export const DASHES: readonly (readonly [Dash, string])[] = [
   ['numerique', 'Écran numérique'],
 ];
 
+/** Ce que montre l'écran numérique. */
+export type Face = 'classique' | 'course' | 'carte' | 'energie' | 'epure';
+export const FACES: readonly { id: Face; name: string; says: string }[] = [
+  { id: 'classique', name: 'Classique', says: 'Deux cadrans, la vitesse au milieu' },
+  { id: 'course', name: 'Course', says: 'Barre de régime, rapport en grand, force G' },
+  { id: 'energie', name: 'Énergie', says: 'D’où vient la force, et la consommation' },
+  { id: 'epure', name: 'Épuré', says: 'La vitesse, presque rien d’autre' },
+];
+
+export interface Dials {
+  kind: Dash;
+  face: Face;
+}
+
 /** Un choix par voiture, gardé sur l'appareil. */
 const KEY = 'driftlab-compteurs';
-const read = (): Record<string, Dash> => {
+const clean = (q: unknown): Dials => {
+  // premiers choix enregistrés : le genre de compteurs seul, sans affichage
+  const { kind, face } = (typeof q === 'string' ? { kind: q } : (q ?? {})) as Partial<Dials>;
+  return { kind: DASHES.some(([d]) => d === kind) ? kind! : 'auto', face: FACES.some((f) => f.id === face) ? face! : 'classique' };
+};
+let list: Record<string, Dials> | null = null;
+const all = (): Record<string, Dials> => {
+  if (list) return list;
+  list = {};
   try {
     const q = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(q ?? {}).filter(([, d]) => d === 'aiguilles' || d === 'numerique')) as Record<string, Dash>;
+    for (const [id, d] of Object.entries(q ?? {})) list[id] = clean(d);
   } catch {
-    return {};
+    // stockage refusé ou abîmé : tout le monde en automatique
   }
+  return list;
 };
-let list: Record<string, Dash> | null = null;
 
-export const dashOf = (id: string): Dash => (list ??= read())[id] ?? 'auto';
+export const dialsOf = (id: string): Dials => all()[id] ?? { kind: 'auto', face: 'classique' };
 
-export function keepDash(id: string, d: Dash): void {
-  list ??= read();
-  if (d === 'auto') delete list[id];
-  else list[id] = d;
+export function keepDials(id: string, change: Partial<Dials>): Dials {
+  const d = { ...dialsOf(id), ...change };
+  all()[id] = d;
   try {
     localStorage.setItem(KEY, JSON.stringify(list));
   } catch {
     // navigation privée : le choix dure le temps de la partie
   }
+  return d;
 }
 
 /** Ce que la voiture montre vraiment. @param electric hybride ou électrique. */

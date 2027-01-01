@@ -4,7 +4,7 @@ import type { Cab } from '../sim/bodyPlan';
 import type { Vehicle } from '../sim/vehicle';
 import { SHIFT_TRAVEL, SHIFT_Z } from './shiftGate';
 import type { CarConfig } from '../garage/config';
-import { dashOf, isDigital } from '../garage/dash';
+import { dialsOf, isDigital, type Dials } from '../garage/dash';
 import { CarScreen, SCREEN } from '../ui/carScreen';
 import { DIAL_START, DIAL_SWEEP, FONT, ICONS, canvasTex, dialFace } from '../ui/cluster';
 import { DigitalCluster, type Light } from '../ui/digitalCluster';
@@ -169,9 +169,13 @@ export class Cockpit {
   /** Les deux jeux de compteurs : cadrans à aiguilles, ou écran numérique. Un seul est montré. */
   private readonly needled = new THREE.Group();
   private readonly figures: DigitalCluster;
+  /** Hybride ou électrique. */
+  private readonly wired: boolean;
   private readonly lights: Light[] = [];
   /** Vu du siège : l'écran numérique est redessiné plus souvent. */
   close = false;
+  /** Au garage, onglet Intérieur : les compteurs s'allument même contact coupé, pour voir ce que l'on choisit. */
+  preview = false;
   /** Régime, vitesse et réserve affichés à fond de cadran. */
   private readonly top: { rpm: number; speed: number; kW: number };
   private readonly dials: Dial[] = [];
@@ -205,6 +209,7 @@ export class Cockpit {
     this.eye = desk.eye.clone();
     const thermal = v.thermal;
     const p = v.power;
+    this.wired = !!p;
     const lim = v.spec.engine.limiterRpm;
     const maxRpm = v.spec.layout ? Math.max(5, Math.ceil((lim + 500) / 1000)) : 9;
     const kW = (thermal ? 0 : 1) * Math.ceil((p?.units.reduce((s, u) => s + u.motors.length * u.motors[0].spec.power, 0) ?? 0) / 5e4) * 50;
@@ -315,7 +320,7 @@ export class Cockpit {
     this.figures = new DigitalCluster(v, { rpm: maxRpm * 1000, red: v.spec.layout ? lim - 250 : 7300 });
     this.figures.mesh.position.set(0, 0.006, 0);
     pod.add(this.needled, this.figures.mesh);
-    this.digital = isDigital(dashOf(look?.id ?? ''), !!p);
+    this.gauges = dialsOf(look?.id ?? '');
     // casquette : arche rigide qui coupe les reflets
     const arch = new THREE.Shape();
     const rr = (s: THREE.Shape | THREE.Path, w: number, h: number, r: number, y0: number): void => {
@@ -597,7 +602,9 @@ export class Cockpit {
     this.t += dt;
     const e = v.engine;
     const feed = v.harness.get('bord');
-    const power = e.ignition && !feed.blown && !feed.cut ? clamp((v.electrical.voltage - 6.5) / 3, 0, 1) : 0;
+    const live = e.ignition && !feed.blown && !feed.cut ? clamp((v.electrical.voltage - 6.5) / 3, 0, 1) : 0;
+    const show = this.preview && live === 0;
+    const power = show ? 1 : live;
     const back = power * (v.electrical.headlights || night ? 0.75 : 0.32);
     this.face.emissiveIntensity = 0.02 + back;
     // vus du dehors, les compteurs sont cachés : seules leurs valeurs continuent
@@ -646,12 +653,13 @@ export class Cockpit {
       this.lights.length = 0;
       for (const l of this.lamps) if (l.lit) this.lights.push(l);
       this.figures.mesh.material.color.setScalar(night ? 0.72 : 1);
-      this.figures.update(dt, v, power, e.ignition ? this.selfTest : 0, this.lights, gearLetter(v), this.odometer, seen, this.close ? (this.lean ? 15 : 30) : this.lean ? 2 : 6);
+      this.figures.demo = show;
+      this.figures.update(dt, v, power, show ? 9 : this.selfTest, this.lights, gearLetter(v), this.odometer, seen, this.close ? (this.lean ? 15 : 30) : this.lean ? 2 : 6);
     }
     this.acc += dt;
     this.screenAcc += dt;
     if (this.tablet.dirty || this.screenAcc > 1 / this.screenRate) {
-      this.tablet.draw(this.screen.c, v, power, Math.min(this.screenAcc, 0.4));
+      this.tablet.draw(this.screen.c, v, live, Math.min(this.screenAcc, 0.4));
       this.screenAcc = 0;
       this.screen.t.needsUpdate = true;
       this.onDraw?.();
@@ -669,9 +677,11 @@ export class Cockpit {
     this.dyes.tan.color.set(c.accent);
     this.dyes.stitch.color.set(c.stitch || '#3a3c42');
   }
-  /** Aiguilles ou écran numérique : le choix s'applique sans reconstruire la voiture. */
-  set digital(on: boolean) {
+  /** Compteurs choisis : aiguilles ou écran numérique, et ce que montre cet écran. S'applique sans reconstruire la voiture. */
+  set gauges(d: Dials) {
+    const on = isDigital(d.kind, this.wired);
     this.figures.mesh.visible = on;
+    this.figures.face = d.face;
     this.needled.visible = !on;
   }
   get digital(): boolean {

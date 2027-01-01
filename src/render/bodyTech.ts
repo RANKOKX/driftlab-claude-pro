@@ -3,6 +3,7 @@ import type { Member } from '../sim/body';
 import type { CircuitId, Filament } from '../sim/harness';
 import { clamp } from '../sim/math';
 import type { Vehicle } from '../sim/vehicle';
+import type { WheelRooms } from './clearance';
 import type { Deformer } from './deform';
 import { FlowLine, curveOf, tubeOf, type Focus, type System, type Tag } from './focus';
 import { box, cyl, merge, setUV, v3 } from './geo';
@@ -46,7 +47,7 @@ export class BodyTech {
   private readonly hoses: { flow: FlowLine; mat: THREE.MeshStandardMaterial; hot: boolean }[] = [];
   private readonly coreMat: THREE.MeshStandardMaterial;
 
-  constructor(private readonly v: Vehicle, tech: TechMaterials, focus: Focus, parent: THREE.Object3D, lampParent: THREE.Object3D, deform: Deformer, mech: MechView) {
+  constructor(private readonly v: Vehicle, tech: TechMaterials, focus: Focus, parent: THREE.Object3D, lampParent: THREE.Object3D, deform: Deformer, mech: MechView, rooms: WheelRooms) {
     const labels = mech.labels;
     const plan = v.plan;
     const own = mech instanceof Mechanics;
@@ -89,27 +90,35 @@ export class BodyTech {
       own3.add(p);
       return p;
     };
-    const pumpAt: P3 = [px, py, pump.tank.cz + pump.pickup.z];
-    own3.add(pumpAt);
+    const here = (x: number, y: number, z: number): P3 => {
+      const p: P3 = [x, y, z];
+      own3.add(p);
+      return p;
+    };
+    const pumpAt = here(px, py, pump.tank.cz + pump.pickup.z);
+    // chaque câble finit sur sa vraie lampe ou son vrai appareil, où que cette carrosserie les place
+    const lamps = plan.lamps;
+    const plug = (p: P3, s: number, dy = 0, back = 0.035): P3 => here(p[0] - Math.sign(p[0]) * back, p[1] + dy, s * Math.abs(p[2]));
+    const cluster = own ? ([0.42, 0.3, -0.34] as P3) : here(0.4 + plan.cab.dx, 0.27 + plan.cab.dy, -0.36 * plan.cab.k);
     const routes: [CircuitId, number, P3[]][] = [
-      ['phareG', Y, [o(0.05, -0.03), [1.7, 0.09, 0.45], [1.79, 0.11, 0], [1.74, 0.13, -0.5], [1.79, 0.2, -0.68]]],
-      ['phareD', Y, [o(0.05, 0.03), [1.66, 0.1, 0.62], [1.79, 0.2, 0.68]]],
+      ['phareG', Y, [o(0.05, -0.03), [1.7, 0.09, 0.45], [1.79, 0.11, 0], [1.74, 0.13, -0.5], plug(lamps.head, -1)]],
+      ['phareD', Y, [o(0.05, 0.03), [1.66, 0.1, 0.62], plug(lamps.head, 1)]],
       ['jour', 0xe8edf5, [o(0.06, 0.01), [1.75, 0.02, 0.6], [1.95, -0.06, 0.58], [2.06, -0.06, 0.6]]],
-      ['arriere', 0xe0564a, [o(-0.05, 0.03), [0.75, 0.02, 0.78], [0.55, -0.25, 0.81], [-0.9, -0.25, 0.81], [-1.35, 0.2, 0.74], [-2.0, 0.27, 0.66], [-2.27, 0.29, 0.3]]],
-      ['stop', 0xff7a6b, [o(-0.05, 0.015), [0.75, 0.0, 0.76], [0.53, -0.265, 0.79], [-0.9, -0.265, 0.79], [-1.33, 0.18, 0.71], [-1.98, 0.25, 0.6], [-2.28, 0.29, -0.3]]],
-      ['clignG', 0xff9a2e, [o(-0.05, -0.03), [0.85, 0.24, 0.5], [0.72, 0.22, 0], [0.7, 0.1, -0.72], [0.55, -0.25, -0.81], [-0.9, -0.25, -0.81], [-1.35, 0.2, -0.74], [-2.15, 0.29, -0.84]]],
-      ['clignD', 0xff9a2e, [o(-0.05, 0.04), [0.75, 0.04, 0.8], [0.57, -0.235, 0.83], [-0.9, -0.235, 0.83], [-1.37, 0.22, 0.77], [-2.15, 0.29, 0.84]]],
+      ['arriere', 0xe0564a, [o(-0.05, 0.03), [0.75, 0.02, 0.78], [0.55, -0.25, 0.81], [-0.9, -0.25, 0.81], [-1.35, 0.2, 0.74], [-1.9, 0.26, 0.68], plug(lamps.tail, 1)]],
+      ['stop', 0xff7a6b, [o(-0.05, 0.015), [0.75, 0.0, 0.76], [0.53, -0.265, 0.79], [-0.9, -0.265, 0.79], [-1.33, 0.18, 0.71], [-1.88, 0.24, 0.64], plug(lamps.tail, 1, 0.022)]],
+      ['clignG', 0xff9a2e, [o(-0.05, -0.03), [0.85, 0.24, 0.5], [0.72, 0.22, 0], [0.7, 0.1, -0.72], [0.55, -0.25, -0.81], [-0.9, -0.25, -0.81], [-1.35, 0.2, -0.74], [-1.9, 0.26, -0.72], plug(lamps.turnR, -1)]],
+      ['clignD', 0xff9a2e, [o(-0.05, 0.04), [0.75, 0.04, 0.8], [0.57, -0.235, 0.83], [-0.9, -0.235, 0.83], [-1.37, 0.22, 0.77], [-1.9, 0.28, 0.74], plug(lamps.turnR, 1)]],
       ['calculateur', G, [o(0.03, -0.04), [1.6, 0.03, 0.1], [1.66, 0.0, -0.2], [1.72, -0.13, -0.28]]],
-      ['pompe', B, [o(-0.03, -0.04), [0.95, -0.3, 0.5], [0.4, -0.35, 0.27], [-0.9, -0.35, 0.27], ...(own ? [[-1.45, -0.18, 0.12] as P3] : []), pumpAt]],
+      ['pompe', B, [o(-0.03, -0.04), [0.95, -0.3, 0.5], [0.4, -0.35, 0.27], ...(own ? ([[-0.9, -0.35, 0.27], [-1.45, -0.18, 0.12]] as P3[]) : px < -0.2 ? [here(px + 0.28, A([0, -0.33, 0])[1], pumpAt[2] + 0.14)] : []), pumpAt]],
       ['ventilateur', B, [o(0.05, -0.01), [1.72, 0.05, 0.36], [1.85, -0.03, 0.12], [1.86, -0.05, 0.02]]],
       ['vitres', B, [o(-0.04, 0.0), [0.78, 0.16, 0.7], [0.68, 0.12, 0.84], [0.2, 0.02, 0.87], [-0.05, 0.0, 0.87]]],
       ['abs', B, [o(-0.02, -0.03), [1.35, 0.13, 0.3], [1.32, 0.12, -0.3], [1.36, 0.02, -0.52]]],
       ['essuie', B, [o(-0.045, 0.01), [0.9, 0.26, 0.42], [0.86, 0.33, 0.2], [0.84, 0.36, 0.09]]],
-      ['bord', G, [o(-0.045, -0.02), [0.85, 0.22, 0.4], [0.66, 0.26, 0.1], [0.42, 0.3, -0.34]]],
+      ['bord', G, [o(-0.045, -0.02), [0.85, 0.22, 0.4], [0.66, 0.26, 0.1], cluster]],
     ];
     const wire = (id: CircuitId, color: number, pts: P3[], flowOn = true): void => {
-      const c = curveOf(...pts.map((p) => (own3.has(p) ? p : A(p))));
       const r = 0.0026 + 0.0016 * Math.sqrt(v.harness.get(id).mm2);
+      const c = rooms.route(pts.map((p) => v3(...(own3.has(p) ? p : A(p)))), r);
       const mat = plain(color, 0.55, 0);
       const geo = tubeOf(c, r, Math.ceil(c.getLength() / 0.035));
       add(geo, mat, EL);
@@ -121,15 +130,36 @@ export class BodyTech {
     };
     for (const [id, color, pts] of routes) if (id !== 'pompe' || v.thermal) wire(id, color, pts);
     wire('vitres', B, [[0.72, 0.18, 0.7], [0.7, 0.24, 0], [0.68, 0.12, -0.84], [0.2, 0.02, -0.87], [-0.05, 0.0, -0.87]]);
-    wire('clignG', 0xff9a2e, [[1.74, 0.13, -0.5], [1.8, 0.14, -0.7], [1.86, 0.17, -0.74]]);
-    wire('clignD', 0xff9a2e, [o(0.05, 0.02), [1.7, 0.08, 0.66], [1.86, 0.17, 0.74]]);
+    wire('clignG', 0xff9a2e, [o(0.05, -0.02), [1.72, 0.1, 0.42], [1.8, 0.1, 0], [1.74, 0.12, -0.5], plug(lamps.turnF, -1)]);
+    wire('clignD', 0xff9a2e, [o(0.05, 0.02), [1.7, 0.08, 0.66], plug(lamps.turnF, 1)]);
+    // d'un feu arrière à l'autre, derrière le pare-chocs
+    const across = (dy: number): P3[] => {
+      const [r, l] = [plug(lamps.tail, 1, dy), plug(lamps.tail, -1, dy)];
+      return [r, here(r[0] + 0.05, r[1] - 0.03, 0.4 * r[2]), here(l[0] + 0.05, l[1] - 0.03, 0.4 * l[2]), l];
+    };
+    wire('arriere', 0xe0564a, across(0));
+    wire('stop', 0xff7a6b, across(0.022));
     const plus: P3 = own ? [1.815, -0.045, 0.385] : [v.spec.layout!.aux[0] + 0.095, v.spec.layout!.aux[1] + 0.115, v.spec.layout!.aux[2] + 0.055];
-    const feed = own ? curveOf(plus, [1.76, 0.03, 0.44], [1.62, 0.03, 0.5], o(0.06, -0.02)) : curveOf(plus, [(plus[0] + fx) / 2, Math.max(plus[1], fy) + 0.05, (plus[2] + fz) / 2], o(0.02, -0.03));
+    // batterie à l'arrière : le gros câble passe sous le tapis, au ras du plancher, au lieu de traverser l'habitacle
+    const under = 0.05 - plan.reach.low;
+    const lane = Math.sign(plus[2] || 1) * 0.3;
+    const feed = own
+      ? curveOf(plus, [1.76, 0.03, 0.44], [1.62, 0.03, 0.5], o(0.06, -0.02))
+      : rooms.route((fx - plus[0] > 1.2
+          ? [plus, [plus[0] + 0.12, plus[1] + 0.03, plus[2]], [plus[0] + 0.3, under, lane], [(plus[0] + fx) / 2, under, lane], [fx - 0.75, under, 0.34], [fx - 0.35, (under + fy) / 2, fz - 0.12], o(0.02, -0.03)]
+          : [plus, [(plus[0] + fx) / 2, Math.max(plus[1], fy) + 0.05, (plus[2] + fz) / 2], o(0.02, -0.03)]).map((p) => v3(...(p as P3))), 0.007);
     const fg = tubeOf(feed, 0.007, 30);
     add(fg, tech.cablePlus, EL);
     deform.add(fg, 0);
     this.feed = new FlowLine(feed, 0.055, 0.011, tech.current);
     parent.add(focus.tag(this.feed.mesh, EL, true));
+    // tresse de masse : de la borne − à la caisse
+    if (!own) {
+      const [mx, my, mz] = [plus[0], plus[1], plus[2] - 0.11];
+      const mg = tubeOf(curveOf([mx, my, mz], [mx + 0.05, my + 0.02, mz - 0.03], [mx + 0.09, my - 0.08, mz - 0.07], [mx + 0.09, my - 0.17, mz - 0.08]), 0.007, 18);
+      add(mg, plain(0x16181c, 0.6, 0), EL);
+      deform.add(mg, 0);
+    }
     // moteur d'essuie-glaces : carcasse, réducteur, et la manivelle qui mène les deux balais
     const [wx, wy] = own ? [0.84, 0.34] : A([0.84, 0.345, 0.1]);
     const wiper = merge([cyl(0.03, 0.1, 'z', 20).translate(wx, wy, 0.13), box(0.055, 0.04, 0.06, wx, wy + 0.005, 0.055)]);
@@ -182,7 +212,7 @@ export class BodyTech {
     this.fan.position.set(...fanAt);
     parent.add(this.fan);
     const hose = (hot: boolean, pts: P3[]): void => {
-      const c = curveOf(...pts);
+      const c = own ? curveOf(...pts) : rooms.route(pts.map((p) => v3(...p)), 0.019);
       const mat = plain(hot ? 0xb5463a : 0x3c6ea8, 0.7, 0);
       const g = tubeOf(c, 0.019, 40);
       add(g, mat, RE);

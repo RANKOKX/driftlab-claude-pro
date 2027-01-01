@@ -50,6 +50,7 @@ import { Store } from './save/store';
 import { AuditPanel } from './ui/auditPanel';
 import { CloudBox } from './ui/cloudBox';
 import { DashPicker } from './ui/dashPicker';
+import { QualityPicker } from './ui/qualityPicker';
 import { DriveBar } from './ui/driveBar';
 import { PLAY, startEdition } from './ui/edition';
 import { GarageUi, type CatId } from './ui/garageUi';
@@ -123,7 +124,7 @@ async function boot(): Promise<void> {
     gs.addProps(physics);
     await load('Génération des pneus, jantes, freins, suspensions, moteur et carrosserie…', 0.42);
     const mats = createMaterials(gs.renderer.capabilities.getMaxAnisotropy(), PLAY.touch ? 0.5 : 1);
-    const packs = new TexturePacks(gs.scene, Object.values(mats).flat());
+    const packs = new TexturePacks(gs.scene);
     const contact = new ContactShadow();
     gs.scene.add(contact.group);
     const host = { renderer: gs.renderer, shade: city.shadow.uniforms, wind: skies.wind, heightAt: (x: number, z: number) => physics.terrain.height(x, z) };
@@ -386,6 +387,7 @@ async function boot(): Promise<void> {
       if (touch && touchSteer !== s.touchSteer) touch.steering((touchSteer = s.touchSteer));
       if (play) play.drift.enabled = s.drift;
       document.body.classList.toggle('nolabels', !s.labels);
+      levels.sync();
       report(s);
     };
     let chosen = '';
@@ -415,15 +417,17 @@ async function boot(): Promise<void> {
       }
       skies.set(name, s.hour === 'nuit' ? skies.hour : s.hour, first);
     };
-    /** Compteurs à aiguilles ou à écran, choisis voiture par voiture. */
-    const dashes = new DashPicker(() => ({ id: ride.config.id, electric: !!vehicle.power }), (on) => (view.cockpit.digital = on));
+    /** Compteurs à aiguilles ou à écran, et affichage de cet écran, choisis voiture par voiture. */
+    const dashes = new DashPicker(() => ({ id: ride.config.id, electric: !!vehicle.power }), (d) => (view.cockpit.gauges = d));
     const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }], new CloudBox(cloud).el, {
       wheel: () => wheelPage.show(),
       wheelState: () => (!controls.wheel.profile.steer ? 'non réglé' : !controls.wheel.profile.on ? 'désactivé' : !controls.wheel.present ? 'débranché' : { moteur: 'retour de force actif', manette: 'mode manette, sans retour de force', absent: 'branché', impossible: 'branché', 'a activer': 'retour de force à activer', 'sans moteur': 'sans retour de force' }[force.state]),
       version: () => (location.href = location.pathname),
       homing: { on: () => controls.wheel.profile.recenter, set: (on) => ((controls.wheel.profile.recenter = on), saveProfile(controls.wheel.profile)) },
-      dials: () => dashes.chips('choice', ''),
+      dials: [dashes.chips('kind', 'choice', ''), dashes.chips('face', 'choice', '')],
     });
+    /** Qualité d'image, réglable aussi depuis le garage. */
+    const levels = new QualityPicker(() => settings.quality, (q) => menu.quality(q));
     const wheelNote = PLAY.touch ? null : new WheelNote(controls.wheel, force, wheelPage);
     const play = PLAY.lab ? null : new PlayHud();
     /** Téléphone et tablette : commandes à l'écran. */
@@ -562,6 +566,7 @@ async function boot(): Promise<void> {
     const screen = new ScreenPanel(canvas, gs.camera, () => ({ screen: view.cockpit.tablet, panel: view.cockpit.panel, source: view.cockpit.screen.c.canvas, near: rig.mode === 1 && !visit.active && !menu.open }));
     /** Nouvelle couleur, sans reconstruire : tout ce qui se voit, et ce qui s'entend. */
     const repaint = (c: CarConfig): void => {
+      packs.lend();
       view.recolor(c);
       packs.car(view.stuff);
       packs.use();
@@ -584,9 +589,11 @@ async function boot(): Promise<void> {
       if (sys) setTech(null);
       const old = ride;
       ride = next;
+      // l'ancienne quitte l'écran, mais n'est effacée qu'à la fin : la nouvelle reprend ses matières déjà prêtes au lieu de les refabriquer
+      old.view.root.removeFromParent();
+      old.view.looseWheels.removeFromParent();
       mount();
       applySettings(settings);
-      old.dispose();
       if (visit.inside) vehicle.reset(ROOM.x, ROOM.z, 0, ROOM.y);
       else vehicle.reset(p.x, p.z, yaw, ground);
       for (const x of [skids, shards, fx, driveFx]) x.reset();
@@ -600,6 +607,8 @@ async function boot(): Promise<void> {
         if (studied) view.see.value = 1;
       } else if (sys) setTech(sys);
       else rig.chase();
+      pipe.prepare(gs.scene, gs.camera, view.root);
+      old.dispose();
     };
 
     // ================================================================ garage
@@ -672,7 +681,13 @@ async function boot(): Promise<void> {
         sky = '';
         weather(settings);
       }
+      packs.renew();
       applySettings(settings);
+    };
+    /** Sol, murs, lumière ou photos de l'atelier changés : ils prennent la qualité choisie. */
+    const redecorate = (): void => {
+      packs.renew();
+      packs.use();
     };
     // stations-service : le pompiste travaille sur la vraie trappe de la voiture
     const fillCard = new FillCard();
@@ -764,6 +779,7 @@ async function boot(): Promise<void> {
         lively = byShow = false;
         room.dress(store.data.decor);
         frames();
+        redecorate();
         ui.show(store.current);
       },
       closed: () => {
@@ -788,7 +804,10 @@ async function boot(): Promise<void> {
         busy: () => visit.busy,
         photo,
         hang: () => frames(),
-        decorate: (d) => room.dress(d),
+        decorate: (d) => {
+          room.dress(d);
+          redecorate();
+        },
         honk: () => (vehicle.hornTime = 0.9),
       },
       store,
@@ -797,6 +816,7 @@ async function boot(): Promise<void> {
       import.meta.env.BASE_URL,
     );
     dashes.attach(document.getElementById('garage'));
+    levels.attach(document.getElementById('garage'));
     const invite = document.createElement('button');
     invite.id = 'gsign';
     invite.type = 'button';
@@ -1031,7 +1051,9 @@ async function boot(): Promise<void> {
       pip.visible = PLAY.lab && !light && settings.engineWindow && tech === null && rig.mode === 0 && !hud.debugOn && !menu.open && !visit.active;
       view.night = gs.night;
       view.live = pip.visible;
-      view.plain = visit.active ? 0 : light ? 2 : PLAY.lab ? 0 : 1;
+      // au garage aussi : en qualité basse, la voiture y est aussi simple que sur la route, sauf la pièce mécanique que l'on choisit
+      view.plain = light ? 2 : visit.active || PLAY.lab ? 0 : 1;
+      view.cockpit.preview = visit.active && shown === 'interieur';
       city.ahead = rig.mode === 1 ? 2 : light ? 1 : 0;
       view.setDetail(gs.camera.position.distanceTo(pos), rig.mode === 1);
       packs.watch(dt);
@@ -1152,7 +1174,7 @@ async function boot(): Promise<void> {
       view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech);
       surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity);
       if (hall) {
-        if (settings.reflections > 0 && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);
+        if (planarOn && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);
         else planar.off();
       } else if (gs.camera.position.x < -470 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, shore, up, []);
       else if (skies.weather.wet > 0.12 && !tech && planarOn) planar.render(gs.renderer, gs.scene, gs.camera, flat.p, flat.n, bodyMode === 0 && view.see.value < 0.02 ? [view.mechGroup] : []);

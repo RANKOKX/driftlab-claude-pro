@@ -283,20 +283,31 @@ export class Pipeline {
     this.up.length = Math.max(0, this.down.length - 1);
   }
 
+  /** Prépare les matières de la scène, ou d'un seul de ses objets, telles qu'elles serviront à l'image. */
+  prepare(scene: THREE.Scene, cam: THREE.PerspectiveCamera, only?: THREE.Object3D): void {
+    const { r } = this;
+    this.size(...this.inner(r.getDrawingBufferSize(new THREE.Vector2())));
+    const mask = cam.layers.mask;
+    cam.layers.disable(LATE);
+    r.setRenderTarget(this.hdr);
+    if (only) {
+      // hors de la scène le temps du calcul : ses propres lampes seraient sinon comptées deux fois
+      const home = only.parent;
+      only.removeFromParent();
+      r.compile(only, cam, scene);
+      home?.add(only);
+    } else r.compile(scene, cam);
+    r.setRenderTarget(null);
+    cam.layers.mask = mask;
+  }
+
   /**
    * Avant la première image : toutes les matières sont confiées d'un coup à la carte graphique, qui les compile en parallèle. La page reste vivante et
    * annonce l'avancement, au lieu de se figer le temps de la première image.
    */
   async warm(scene: THREE.Scene, cam: THREE.PerspectiveCamera, tell: (done: number, of: number) => void): Promise<void> {
-    const r = this.r;
-    const v = r.getDrawingBufferSize(new THREE.Vector2());
-    this.size(...this.inner(v));
-    const mask = cam.layers.mask;
-    cam.layers.disable(LATE);
-    r.setRenderTarget(this.hdr);
-    r.compile(scene, cam);
-    r.setRenderTarget(null);
-    cam.layers.mask = mask;
+    const { r } = this;
+    this.prepare(scene, cam);
     const list = [...(r.info.programs ?? [])] as unknown as { isReady(): boolean }[];
     for (const t0 = performance.now(); performance.now() - t0 < 90000; ) {
       const n = list.reduce((k, p) => k + (p.isReady() ? 1 : 0), 0);

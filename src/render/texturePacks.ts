@@ -128,11 +128,12 @@ export class TexturePacks {
   private readonly origin = new WeakMap<Img, Img>();
   private readonly means = new WeakMap<Img, [number, number]>();
   private shown: Shot[] = [];
+  /** Matières dont le relief est retiré en ce moment. */
+  private readonly naked = new Set<Coat>();
   private wait = 0;
   private readonly lite = installLite();
 
-  /** @param shared matières communes à toutes les voitures : elles servent de modèle à celles de la suivante. */
-  constructor(private readonly scene: THREE.Scene, private readonly shared: readonly THREE.Material[]) {}
+  constructor(private readonly scene: THREE.Scene) {}
 
   /** La voiture vient de changer, ou d'être repeinte. */
   car(stuff: Stuff): void {
@@ -141,14 +142,18 @@ export class TexturePacks {
     this.lent = false;
   }
 
-  /** Avant de fabriquer une voiture : les matières communes retrouvent leurs valeurs d'origine, pour que les copies partent de là. Rien n'est redessiné. */
+  /** Le décor a changé (atelier ouvert, sol ou murs refaits) : ses nouvelles matières recevront le pack au prochain `use`. */
+  renew(): void {
+    this.stale = true;
+  }
+
+  /**
+   * Avant de fabriquer ou de repeindre une voiture : les matières retrouvent leurs valeurs d'origine, pour que copies et nouvelles teintes partent de là.
+   * L'image à l'écran ne change pas : rien n'est refabriqué d'ici au prochain `use`.
+   */
   lend(): void {
     this.lent = true;
-    for (const m of this.shared) {
-      const c = this.coats.get(m);
-      if (!c?.bare) continue;
-      this.wear(c, false);
-    }
+    for (const c of [...this.naked]) this.wear(c, false);
   }
 
   /** Applique un pack. Sans changement, ne fait rien. */
@@ -317,6 +322,8 @@ export class TexturePacks {
         q.metalness = c.metalness * metal;
       }
       c.bare = strip;
+      if (strip) this.naked.add(c);
+      else this.naked.delete(c);
     }
     if (lite === undefined) return;
     if (lite !== c.lite) {
