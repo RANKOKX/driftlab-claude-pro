@@ -18,18 +18,25 @@ interface Rule {
   stop: number;
   /** Qui passe d'abord quand il n'y a pas de feu : le plus grand. */
   rank: number;
+  /** Du milieu d'une voie au bord de la chaussée (m) : à gauche sans quitter son côté, à droite, et à gauche en empruntant la voie d'en face. */
+  room: (at: number, w: number) => readonly [left: number, right: number, over: number];
+  /** On peut y faire demi-tour. */
+  back?: boolean;
 }
+/** Moitié de la largeur dessinée, si elle est plausible. */
+const half = (w: number, usual: number): number => (w > 1.5 * usual && w < 3 * usual ? w / 2 : usual);
+const twoWay = (usual: number) => (at: number, w: number): readonly [number, number, number] => [at, half(w, usual) - at, at + Math.min(half(w, usual), 4.2)];
 /** Genres de voie, et positions des traces de pneus dans le même dessin. */
 export const RULES: Readonly<Record<number, Rule>> = {
-  1: { name: 'rue', kmh: 50, lanes: () => [2.1], stop: 5.6, rank: 2 },
-  2: { name: 'avenue', kmh: 50, lanes: () => [2, 5.7], stop: 5.6, rank: 3 },
-  3: { name: 'boulevard', kmh: 50, lanes: () => [-4, -0.45], oneWay: true, stop: 5.6, rank: 4 },
-  4: { name: 'autoroute', kmh: 110, lanes: () => [2.8, 6.4, 10], stop: 0, rank: 6 },
-  5: { name: 'bretelle', kmh: 60, lanes: () => [0], oneWay: true, stop: 0, rank: 1 },
-  6: { name: 'pont', kmh: 50, lanes: () => [2.4], stop: 0, rank: 2 },
-  9: { name: 'route', kmh: 80, lanes: (w) => [0.24 * w], stop: 0, rank: 2 },
-  10: { name: 'voie rapide', kmh: 90, lanes: () => [2.2, 6], stop: 0, rank: 5 },
-  13: { name: 'rue', kmh: 50, lanes: () => [1.75], stop: 1.6, rank: 1 },
+  1: { name: 'rue', kmh: 50, lanes: () => [2.1], stop: 5.6, rank: 2, room: twoWay(4.3), back: true },
+  2: { name: 'avenue', kmh: 50, lanes: () => [2, 5.7], stop: 5.6, rank: 3, room: twoWay(7.6), back: true },
+  3: { name: 'boulevard', kmh: 50, lanes: () => [-4, -0.45], oneWay: true, stop: 5.6, rank: 4, room: (at) => [at + 5.8, 1.35 - at, at + 5.8] },
+  4: { name: 'autoroute', kmh: 110, lanes: () => [2.8, 6.4, 10], stop: 0, rank: 6, room: (at) => [at - 1, 12.4 - at, at - 1] },
+  5: { name: 'bretelle', kmh: 60, lanes: () => [0], oneWay: true, stop: 0, rank: 1, room: () => [2, 2, 2] },
+  6: { name: 'pont', kmh: 50, lanes: () => [2.4], stop: 0, rank: 2, room: twoWay(4.6), back: true },
+  9: { name: 'route', kmh: 80, lanes: (w) => [0.24 * w], stop: 0, rank: 2, room: twoWay(4), back: true },
+  10: { name: 'voie rapide', kmh: 90, lanes: () => [2.2, 6], stop: 0, rank: 5, room: (at) => [at - 0.3, 8.6 - at, at - 0.3] },
+  13: { name: 'rue', kmh: 50, lanes: () => [1.75], stop: 1.6, rank: 1, room: twoWay(3.6), back: true },
 };
 
 export type P3 = readonly [x: number, y: number, z: number];
@@ -59,6 +66,11 @@ export class Lane {
   }
   get rule(): Rule {
     return RULES[this.kind];
+  }
+  /** Largeur praticable autour de cette voie (voir `Rule.room`). */
+  get room(): readonly [left: number, right: number, over: number] {
+    const { rule } = this;
+    return rule.room(rule.lanes(this.wide)[this.rank] ?? 0, this.wide);
   }
   /** Cette voie et ses voisines de même sens ; `steps` : combien de voies plus à droite. */
   beside(): { lane: Lane; steps: number }[] {
@@ -120,6 +132,8 @@ export interface Link {
   len: number;
   /** Traverse-t-on un carrefour, ou s'insère-t-on dans une route ? */
   merge: boolean;
+  /** Deux morceaux de rue que le dessin ne raccorde pas, reliés faute de mieux : on y va au pas. */
+  rough?: boolean;
 }
 
 /** Sol roulable : tous les triangles de chaussée, rangés par cases. */
@@ -227,6 +241,7 @@ export class Network {
     }
     this.join();
     this.cross();
+    this.mend();
     this.light();
     this.soil = null;
   }
@@ -513,11 +528,11 @@ export class Network {
   }
 
   /** Trace un passage et le garde s'il reste sur la chaussée. */
-  private link(from: Lane, out: number, to: Lane, into: number, merge: boolean): Link | null {
+  private link(from: Lane, out: number, to: Lane, into: number, merge: boolean, rough = false): Link | null {
     let [u, v] = [from.dir(out), to.dir(into)];
     const turn = Math.atan2(cross(u[0], u[1], v[0], v[1]), u[0] * v[0] + u[1] * v[1]);
     let [b, a] = [from.point(out), to.point(into)];
-    if (Math.abs(turn) >= 0.5) {
+    if (Math.abs(turn) >= 0.5 && !rough) {
       // un virage trop serré commence un peu avant le carrefour, et finit un peu après
       const [p, q] = reach(b, u, a, v);
       const want = 7.5 * Math.tan(Math.abs(turn) / 2);
@@ -533,14 +548,104 @@ export class Network {
       if (h === null || Math.abs(h - p[1]) > 1.2) off++;
       else curve[i] = [p[0], h, p[2]];
     });
-    if (off > 0.1 * curve.length + (merge ? 3 : 1) && (this.strict || merge)) return null;
+    if (!rough && off > 0.1 * curve.length + (merge ? 3 : 1) && (this.strict || merge)) return null;
     let len = 0;
     for (let i = 1; i < curve.length; i++) len += gap(curve[i], curve[i - 1]);
-    const l: Link = { id: this.links.length, from, out, to, into, turn, curve, len, merge };
+    const l: Link = { id: this.links.length, from, out, to, into, turn, curve, len, merge, ...(rough ? { rough } : {}) };
     this.links.push(l);
     from.exits.push(l);
     to.entries++;
     return l;
+  }
+
+  /** Voie d'en face, à la même hauteur de la rue ; `null` si elle est à sens unique. */
+  facing(l: Lane, t: number): { lane: Lane; t: number } | null {
+    if (!l.rule.back) return null;
+    const [p, u] = [l.point(t), l.dir(t)];
+    let best: { lane: Lane; t: number; d: number } | null = null;
+    for (const q of this.around(p[0], p[1], p[2], 16, 1.5)) {
+      if (q.lane.kind !== l.kind || (best && q.d >= best.d)) continue;
+      const [v, e] = [q.lane.dir(q.t), q.lane.point(q.t)];
+      if (u[0] * v[0] + u[1] * v[1] < -0.85 && cross(u[0], u[1], e[0] - p[0], e[2] - p[2]) < 0) best = q;
+    }
+    return best;
+  }
+
+  /**
+   * Le plan ne doit laisser personne en plan. Une rue qui ne mène nulle part, ou que rien n'amène, est reliée à ce qui s'ouvre devant elle, même si le
+   * dessin du carrefour ne se lit pas ; puis chaque quartier resté à part est raccordé au reste par ses deux bouts les plus proches.
+   */
+  private mend(): void {
+    for (const l of this.lanes) {
+      if (!l.exits.length && !this.bridge(l, true, 45, null)) this.bridge(l, true, 130, null);
+      if (!l.entries && !this.bridge(l, false, 45, null)) this.bridge(l, false, 130, null);
+    }
+    for (let turn = 0; turn < 3; turn++) {
+      const home = this.districts();
+      const size = new Map<number, number>();
+      for (const l of this.lanes) size.set(home[l.id], (size.get(home[l.id]) ?? 0) + l.len);
+      const [main] = [...size].sort((a, b) => b[1] - a[1])[0] ?? [0];
+      let made = 0;
+      for (const d of size.keys()) {
+        if (d === main) continue;
+        const inside = (q: Lane): boolean => home[q.id] === d;
+        const list = this.lanes.filter(inside);
+        for (const leaving of [true, false]) if (list.some((l) => this.bridge(l, leaving, 110, (q) => !inside(q)))) made++;
+      }
+      if (!made) break;
+    }
+  }
+  /** Quartier de chaque voie : deux voies y sont ensemble si l'on passe de l'une à l'autre, demi-tours compris. */
+  private districts(): number[] {
+    const up = this.lanes.map((_, i) => i);
+    const at = new Map(this.lanes.map((l, i) => [l, i]));
+    const root = (i: number): number => {
+      while (up[i] !== i) i = up[i] = up[up[i]];
+      return i;
+    };
+    const tie = (a: Lane, b: Lane): void => void (up[root(at.get(a)!)] = root(at.get(b)!));
+    for (const l of this.links) tie(l.from, l.to);
+    for (const l of this.lanes) {
+      if (l.right) tie(l, l.right);
+      const o = this.facing(l, l.len / 2);
+      if (o) tie(l, o.lane);
+    }
+    const out: number[] = [];
+    this.lanes.forEach((l, i) => (out[l.id] = root(i)));
+    return out;
+  }
+  /** Relie un bout de voie au meilleur départ (ou à la meilleure arrivée) qu'il a devant lui. @param ok voies permises. */
+  private bridge(l: Lane, leaving: boolean, far: number, ok: ((q: Lane) => boolean) | null): boolean {
+    const tip = leaving ? l.p[l.p.length - 1] : l.p[0];
+    const u = l.dir(leaving ? l.len : 0);
+    let best: { q: Lane; t: number; cost: number } | null = null;
+    const weigh = (q: Lane, t: number): void => {
+      if (q === l || (ok && !ok(q)) || l.beside().some((b) => b.lane === q)) return;
+      const [e, v] = [q.point(t), q.dir(t)];
+      const d = Math.hypot(e[0] - tip[0], e[2] - tip[2]);
+      if (d < 1 || d > far || Math.abs(e[1] - tip[1]) > 1.2 + 0.12 * d) return;
+      const turn = Math.abs(Math.atan2(cross(u[0], u[1], v[0], v[1]), u[0] * v[0] + u[1] * v[1]));
+      const tight = sharp(leaving ? bow(tip, u, e, v) : bow(e, v, tip, u));
+      if (turn > 2.5 || tight > 0.24) return;
+      const cost = d + 14 * turn + 60 * Math.max(0, tight - 0.12);
+      if (!best || cost < best.cost) best = { q, t, cost };
+    };
+    const n = Math.ceil(far / CELL);
+    const [a0, b0] = [Math.floor(tip[0] / CELL), Math.floor(tip[2] / CELL)];
+    const seen = new Set<Lane>();
+    for (let a = a0 - n; a <= a0 + n; a++)
+      for (let b = b0 - n; b <= b0 + n; b++)
+        for (const [q] of this.index.get(a * 4096 + b) ?? []) {
+          if (seen.has(q)) continue;
+          seen.add(q);
+          weigh(q, leaving ? 0 : q.len);
+          // le côté d'une rue fait aussi l'affaire
+          const g = q.near(tip[0] + (leaving ? 9 : -9) * u[0], tip[2] + (leaving ? 9 : -9) * u[1]);
+          for (const t of leaving ? [g.t, g.t + 9] : [g.t, g.t - 9]) if (t > 6 && t < q.len - 6) weigh(q, t);
+        }
+    const b = best as { q: Lane; t: number } | null;
+    if (!b) return false;
+    return !!(leaving ? this.link(l, l.len, b.q, b.t, b.t > 0, true) : this.link(b.q, b.t, l, 0, b.t < b.q.len, true));
   }
 
   /** À chaque bout de rue son feu : celui qui regarde les voitures qui en viennent, mât à leur droite. */
@@ -637,6 +742,20 @@ function meetAt(a: P3, b: P3, c: P3, d: P3): [number, number] | null {
   const k = cross(c[0] - a[0], c[2] - a[2], vx, vz) / s;
   const q = cross(c[0] - a[0], c[2] - a[2], ux, uz) / s;
   return k >= 0 && k < 1 && q >= 0 && q < 1 ? [k, q] : null;
+}
+
+/** Courbure la plus forte d'un tracé (1/m), mesurée sur trois mètres environ. */
+export function sharp(p: readonly P3[]): number {
+  let most = 0;
+  for (let i = 0, a = 0, b = 0; i < p.length; i++) {
+    while (a < i && Math.hypot(p[i][0] - p[a + 1][0], p[i][2] - p[a + 1][2]) > 1.5) a++;
+    b = Math.max(b, i);
+    while (b < p.length - 1 && Math.hypot(p[b][0] - p[i][0], p[b][2] - p[i][2]) < 1.5) b++;
+    const [ux, uz, vx, vz] = [p[i][0] - p[a][0], p[i][2] - p[a][2], p[b][0] - p[i][0], p[b][2] - p[i][2]];
+    const d = (Math.hypot(ux, uz) + Math.hypot(vx, vz)) / 2;
+    if (a < i && b > i && d > 0.5) most = Math.max(most, Math.abs(Math.atan2(cross(ux, uz, vx, vz), ux * vx + uz * vz)) / d);
+  }
+  return most;
 }
 
 /** Trajectoire d'un bout de voie à l'autre : ligne droite puis arc de cercle pour tourner, raccord doux sinon. Un point par mètre. */

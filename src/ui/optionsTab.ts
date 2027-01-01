@@ -93,7 +93,7 @@ export class OptionsTab {
     this.drawn = key;
     const focus = this.page.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.pick : undefined;
     const d = displayOf(id);
-    const out: Node[] = [el('h2', '', 'Options'), el('p', 'g-lead', 'Cette voiture n’a que les options choisies ici. Elles s’affichent sur son écran : page Voiture, bouton Options.')];
+    const out: Node[] = [el('h2', '', 'Options'), el('p', 'g-lead', 'Cette voiture n’a que les options choisies ici. Elles se rangent sur son écran, dans l’onglet Voiture, à côté de ses commandes.')];
 
     out.push(el('h3', '', 'Écran de la voiture', el('small', '', 'sens et taille')));
     out.push(this.chips('Sens de l’écran', FORMS.map((f) => [f.id, f.name]), d.form, (form) => this.screen({ form })));

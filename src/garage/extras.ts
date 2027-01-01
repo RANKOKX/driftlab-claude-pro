@@ -187,7 +187,7 @@ export const TABS: readonly Tab[] = ['boite', 'moteur', 'electrique', 'batterie'
 export const OPTIONS: readonly { id: Option; group: 'Aide à la conduite' | 'Confort' | 'Affichage'; name: string; says: string; kg: number }[] = [
   { id: 'pilote', group: 'Aide à la conduite', name: 'Pilote automatique', says: 'Depuis l’écran de la voiture : touche l’endroit voulu sur la carte, elle y va seule en suivant le code de la route. Freiner ou tourner le volant la rend au conducteur', kg: 9 },
   { id: 'regulateur', group: 'Aide à la conduite', name: 'Régulateur et limiteur', says: 'Tient la vitesse, ou empêche de la dépasser. Touche < (encore < : limiteur, puis arrêt) ou boutons à l’écran ; freiner coupe le régulateur', kg: 1 },
-  { id: 'radar', group: 'Aide à la conduite', name: 'Radar de recul', says: 'En marche arrière : distance de l’obstacle, et bips de plus en plus rapprochés', kg: 2 },
+  { id: 'radar', group: 'Aide à la conduite', name: 'Radar 3D et caméra de recul', says: 'Voit tout ce qui entoure la voiture, en volume, sur son écran ; en marche arrière : caméra, lignes de guidage, distances et bips', kg: 4 },
   { id: 'une-pedale', group: 'Aide à la conduite', name: 'Conduite à une pédale', says: 'Lâcher l’accélérateur freine fort et recharge la batterie', kg: 0 },
   { id: 'toit-ouvrant', group: 'Confort', name: 'Toit ouvrant', says: 'Un panneau de verre qui coulisse vers l’arrière, commandé depuis l’écran de la voiture ; il se ferme seul quand il pleut', kg: 19 },
   { id: 'vitres', group: 'Confort', name: 'Vitres électrochromes', says: 'Claires, teintées ou sombres, d’un appui sur l’écran de la voiture', kg: 4 },

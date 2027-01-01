@@ -7,11 +7,20 @@ export interface Leg {
   from: number;
   exit: Lane;
   until: number;
+  /** `null` : l'étape finit là, à l'arrivée ou pour faire demi-tour. */
   link: Link | null;
 }
 export interface Spot {
   lane: Lane;
   t: number;
+}
+/** Endroit d'où partir, ou auquel arriver, et ce qu'il coûte de le choisir (s). */
+export interface Choice extends Spot {
+  extra: number;
+  /** Au départ : la voiture est à contresens, elle doit d'abord faire demi-tour sur place. */
+  about?: boolean;
+  /** Au départ : distance (m) qu'il lui faut pour rejoindre le milieu de la voie. */
+  run?: number;
 }
 
 /** Pourquoi s'arrêter, ou céder, avant un carrefour. */
@@ -48,6 +57,10 @@ export interface Way {
   signs: Sign[];
   /** Changements de voie. */
   shifts: Sign[];
+  /** Place autour du milieu de la voie (m) : jusqu'au bord gauche sans quitter son côté, au bord droit, et au bord gauche en empruntant la voie d'en face. */
+  left: Float32Array;
+  right: Float32Array;
+  over: Float32Array;
 }
 
 const MERGE_ROOM: Readonly<Record<number, number>> = { 4: 75, 10: 60 };
@@ -59,20 +72,30 @@ const same = (a: Lane, t: number, b: Lane): number => (a === b ? t : (t * b.len)
 function cost(l: Link): number {
   const v = Math.min(l.from.rule.kmh, l.to.rule.kmh) / 3.6;
   const sharp = Math.abs(l.turn) > 0.5;
-  return l.len / (sharp ? 6 : v) + (sharp ? (l.turn < 0 ? 5 : 2.5) : 0) + (l.from.light >= 0 ? 6 : 0);
+  return l.len / (sharp ? 6 : v) + (sharp ? (l.turn < 0 ? 5 : 2.5) : 0) + (l.from.light >= 0 ? 6 : 0) + (l.rough ? 25 : 0);
 }
+/** Ce que coûte un demi-tour (s) : bien plus que les vingt secondes qu'il prend, car faire le tour du pâté de maisons est plus naturel. */
+export const ABOUT = 65;
 
-/** Chemin le plus court en temps. @param goals arrivées possibles, avec ce que coûte chacune (s). @returns `null` si aucune route n'y mène. */
-export function findRoute(net: Network, start: Spot, goals: readonly (Spot & { extra: number })[]): { legs: Leg[]; goal: Spot; seconds: number } | null {
+/**
+ * Chemin le plus court en temps. Il peut passer par un demi-tour, là où la rue le permet : sans cela, une voiture tournée du mauvais côté ne trouverait
+ * parfois aucune route. @param starts départs possibles. @param goals arrivées possibles. @param closed voies barrées, à éviter autant que possible.
+ * @returns `null` si aucune route n'y mène.
+ */
+export function findRoute(net: Network, starts: readonly Choice[], goals: readonly Choice[], closed: ReadonlySet<Lane> = new Set()): { legs: Leg[]; start: Choice; goal: Spot; seconds: number; turns: number } | null {
   interface Node {
     at: number;
     spot: Spot;
     via: Node | null;
-    /** Comment on a quitté l'étape précédente. */
+    /** Comment on a quitté l'étape précédente : par quelle voie, où, et par quel passage ; sans passage, c'est un demi-tour. */
     exit: Lane | null;
+    until: number;
     link: Link | null;
+    start: Choice;
   }
   const best = new Float64Array(net.links.length).fill(Infinity);
+  /** Demi-tours déjà trouvés : pour chaque voie où l'on en ressort, le moins cher pour chaque endroit essayé. */
+  const faced = new Map<string, number>();
   const heap: Node[] = [];
   const push = (n: Node): void => {
     let i = heap.push(n) - 1;
@@ -95,34 +118,60 @@ export function findRoute(net: Network, start: Spot, goals: readonly (Spot & { e
     }
     return top;
   };
-  let end: { node: Node; goal: Spot; at: number } | null = null;
-  push({ at: 0, spot: start, via: null, exit: null, link: null });
+  const by = new Map<Lane, Choice[]>();
+  /** Endroits d'une voie d'où un demi-tour tombe juste avant une arrivée. */
+  const aims = new Map<Lane, number[]>();
+  for (const g of goals) {
+    by.set(g.lane, [...(by.get(g.lane) ?? []), g]);
+    const o = net.facing(g.lane, clamp(g.t - 16, 2, g.lane.len));
+    if (o) aims.set(o.lane, [...(aims.get(o.lane) ?? []), o.t]);
+  }
+  let end: { node: Node; goal: Choice; at: number } | null = null;
+  for (const s of starts) push({ at: s.extra, spot: s, via: null, exit: null, until: 0, link: null, start: s });
   while (heap.length) {
     const n = pop();
     if (end && n.at >= end.at) break;
     if (n.link && n.at > best[n.link.id]) continue;
     for (const { lane, steps } of n.spot.lane.beside()) {
       const t = same(n.spot.lane, n.spot.t, lane);
-      const room = Math.abs(steps) * shiftRoom(lane) + (steps ? 4 : 0);
+      const room = Math.abs(steps) * shiftRoom(lane) + (steps ? 4 : 0) + (n.via ? 0 : (n.start.run ?? 0));
       const v = lane.rule.kmh / 3.6;
-      for (const g of goals) {
-        if (g.lane !== lane || g.t < t + room) continue;
-        const at = n.at + (g.t - t) / v + 3 * Math.abs(steps) + g.extra;
+      const jam = closed.has(lane) ? 400 : 0;
+      for (const g of by.get(lane) ?? []) {
+        if (g.t < t + room) continue;
+        const at = n.at + (g.t - t) / v + 3 * Math.abs(steps) + g.extra + jam;
         if (!end || at < end.at) end = { node: n, goal: g, at };
       }
       for (const l of lane.exits) {
         if (l.out < t + room) continue;
-        const at = n.at + (l.out - t) / v + 3 * Math.abs(steps) + cost(l);
+        const at = n.at + (l.out - t) / v + 3 * Math.abs(steps) + cost(l) + jam;
         if (at >= best[l.id]) continue;
         best[l.id] = at;
-        push({ at, spot: { lane: l.to, t: l.into }, via: n, exit: lane, link: l });
+        push({ at, spot: { lane: l.to, t: l.into }, via: n, exit: lane, until: l.out, link: l, start: n.start });
+      }
+      // demi-tour : tout de suite, au bout de la rue, ou à la hauteur d'une arrivée qui est de l'autre côté
+      if (steps || !lane.rule.back) continue;
+      const first = t + 12 + room;
+      for (const [i, until] of [Math.min(first, lane.len - 4), lane.len - 16, ...(aims.get(lane) ?? [])].entries()) {
+        if (until < t + 2 + room || until > lane.len - 3) continue;
+        const other = net.facing(lane, until);
+        if (!other || other.t > other.lane.len - 9) continue;
+        const key = `${other.lane.id} ${i < 2 ? i : Math.round(until)}`;
+        const at = n.at + (until - t) / (i ? v : 6) + ABOUT + jam;
+        if (at >= (faced.get(key) ?? Infinity)) continue;
+        faced.set(key, at);
+        push({ at, spot: other, via: n, exit: lane, until, link: null, start: n.start });
       }
     }
   }
   if (!end) return null;
   const legs: Leg[] = [{ lane: end.node.spot.lane, from: end.node.spot.t, exit: end.goal.lane, until: end.goal.t, link: null }];
-  for (let n = end.node; n.via; n = n.via) legs.unshift({ lane: n.via.spot.lane, from: n.via.spot.t, exit: n.exit!, until: n.link!.out, link: n.link });
-  return { legs, goal: end.goal, seconds: end.at };
+  let turns = 0;
+  for (let n = end.node; n.via; n = n.via) {
+    if (!n.link) turns++;
+    legs.unshift({ lane: n.via.spot.lane, from: n.via.spot.t, exit: n.exit!, until: n.until, link: n.link });
+  }
+  return { legs, start: end.node.start, goal: end.goal, seconds: end.at, turns };
 }
 
 /** Devoir d'un conducteur au bout de cette voie, s'il prend ce passage. */
@@ -144,34 +193,38 @@ function dutyOf(net: Network, l: Link): Duty {
   return !top || top < own ? 'libre' : top > own ? 'cede' : 'droite';
 }
 
+type Room = readonly [left: number, right: number, over: number];
 interface Mark {
   s: number;
   limit: number;
   /** Rayon (m) sur lequel le tracé peut être adouci à cet endroit. */
   soft: number;
+  room: Room;
 }
+/** Dans un carrefour, et en changeant de voie : juste de quoi s'écarter un peu. */
+const TIGHT: Room = [2, 2, 2];
 
 /** Trace le trajet, de la voiture telle qu'elle est posée jusqu'à l'arrivée. @param grip accélération de côté acceptée dans les virages (m/s²). */
-export function trace(net: Network, pose: { p: P3; u: readonly [number, number] }, legs: readonly Leg[], grip: number): Way {
+export function trace(net: Network, pose: { p: P3; u: readonly [number, number]; run?: number }, legs: readonly Leg[], grip: number): Way {
   const raw: P3[] = [];
   const marks: Mark[] = [];
   const crossings: Crossing[] = [];
   const signs: Sign[] = [];
   const shifts: Sign[] = [];
   let s = 0;
-  const add = (p: P3, limit: number, soft: number): void => {
+  const add = (p: P3, limit: number, soft: number, room: Room = TIGHT): void => {
     const last = raw[raw.length - 1];
     const d = last ? Math.hypot(p[0] - last[0], p[2] - last[2]) : 0;
     if (last && d < 0.05) return;
     s += d;
     raw.push(p);
-    marks.push({ s, limit, soft });
+    marks.push({ s, limit, soft, room });
   };
   const softOf = (v: number): number => clamp(0.28 * v, 1.4, 9);
   const along = (l: Lane, a: number, b: number): void => {
     const v = l.rule.kmh / 3.6;
     const n = Math.max(1, Math.ceil((b - a) / 2));
-    for (let i = 0; i <= n; i++) add(l.point(a + ((b - a) * i) / n), v, softOf(v));
+    for (let i = 0; i <= n; i++) add(l.point(a + ((b - a) * i) / n), v, softOf(v), l.room);
   };
 
   legs.forEach((leg, n) => {
@@ -182,8 +235,7 @@ export function trace(net: Network, pose: { p: P3; u: readonly [number, number] 
       const here = lane.point(t);
       const off = Math.hypot(here[0] - pose.p[0], here[2] - pose.p[2]);
       const room = lane === leg.exit ? leg.until - t : 30;
-      const run = clamp(7 + 3 * off, 7, Math.max(7, Math.min(32, room - 1)));
-      const to = Math.min(t + run, lane.len);
+      const to = Math.min(t + (pose.run ?? clamp(7 + 3 * off, 7, 32)), t + room, lane.len);
       for (const p of bow([pose.p[0], here[1], pose.p[2]], pose.u, lane.point(to), lane.dir(to))) add(p, Math.min(v, off > 1 ? 7 : v), 1.4);
       t = to;
     }
@@ -210,7 +262,7 @@ export function trace(net: Network, pose: { p: P3; u: readonly [number, number] 
     const l = leg.link;
     if (!l) return;
     const enter = s;
-    const slow = Math.min(v, l.to.rule.kmh / 3.6);
+    const slow = l.rough ? 5 : Math.min(v, l.to.rule.kmh / 3.6);
     for (const p of l.curve) add(p, slow, Math.abs(l.turn) > 0.35 ? 1.4 : softOf(slow));
     const edge = enter + (lane.len - l.out);
     const duty = dutyOf(net, l);
@@ -223,7 +275,7 @@ export function trace(net: Network, pose: { p: P3; u: readonly [number, number] 
 
   // un point par mètre
   const n = Math.max(3, Math.floor(s) + 1);
-  const way: Way = { n, x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n), k: new Float64Array(n), limit: new Float64Array(n), v: new Float64Array(n), crossings, signs, shifts };
+  const way: Way = { n, x: new Float64Array(n), y: new Float64Array(n), z: new Float64Array(n), k: new Float64Array(n), limit: new Float64Array(n), v: new Float64Array(n), crossings, signs, shifts, left: new Float32Array(n), right: new Float32Array(n), over: new Float32Array(n) };
   const soft = new Float64Array(n);
   for (let i = 0, j = 0; i < n; i++) {
     const at = Math.min(i, s);
@@ -232,6 +284,7 @@ export function trace(net: Network, pose: { p: P3; u: readonly [number, number] 
     for (const [q, out] of [way.x, way.y, way.z].entries()) out[i] = raw[j][q] + (raw[j + 1][q] - raw[j][q]) * k;
     way.limit[i] = Math.min(marks[j].limit, marks[j + 1].limit);
     soft[i] = Math.min(marks[j].soft, marks[j + 1].soft);
+    for (const [q, out] of [way.left, way.right, way.over].entries()) out[i] = Math.min(marks[j].room[q], marks[j + 1].room[q]);
   }
   smooth(way, soft);
   bendOf(way);

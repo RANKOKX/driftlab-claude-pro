@@ -155,7 +155,7 @@ export class PanelFit<T extends Panel> {
   /** Appui à côté de la fenêtre. */
   private beside(at: Node): void {
     const { el, shut } = this;
-    if (!this.panel.open || !el || shut.contains(at) || el.contains(at)) return;
+    if (!this.panel.open || !el || shut.contains(at) || el.contains(at) || this.tail?.contains(at)) return;
     const veil = this.nodes.find((n) => n.contains(el));
     if (this.nodes.some((n) => n !== veil && n.contains(at))) return;
     this.close();
@@ -172,11 +172,54 @@ export class PanelFit<T extends Panel> {
     const { open } = this.panel;
     if (open === this.was) return;
     this.was = open;
-    if (!open) return void this.shut.classList.remove('on');
+    if (!open) {
+      this.tail?.remove();
+      return void this.shut.classList.remove('on');
+    }
     this.fit();
     // elle peut s'ouvrir en glissant, ou ne prendre sa taille qu'une fois dessinée
     for (const ms of [40, 160, 420]) window.setTimeout(() => this.fit(), ms);
   }
+
+  /** Partie basse d'un écran vertical, montrée sous la fenêtre, ou à côté si l'appareil est couché ; `null` si elle n'y est pas. */
+  get lower(): HTMLCanvasElement | null {
+    return this.panel.open && this.tail?.isConnected ? this.tail : null;
+  }
+  /** Nouveau dessin de cette partie basse. @param image `null` : l'écran de la voiture est horizontal. */
+  under(image: HTMLCanvasElement | null): void {
+    if (!image || !this.panel.open) {
+      if (this.tail?.isConnected) this.tail.remove();
+      return;
+    }
+    const fresh = !this.tail?.isConnected;
+    if (!this.tail) {
+      this.tail = document.createElement('canvas');
+      this.tail.id = 'under';
+      this.tail.style.cssText = 'position:fixed;touch-action:none;border-radius:0 0 10px 10px;cursor:pointer';
+    }
+    const { tail } = this;
+    if (tail.width !== image.width || tail.height !== image.height) [tail.width, tail.height] = [image.width, image.height];
+    tail.getContext('2d')!.drawImage(image, 0, 0);
+    if (fresh) {
+      document.body.append(tail);
+      this.fit();
+    }
+  }
+  private tail: HTMLCanvasElement | null = null;
+  /** Où va la partie basse, d'après la place du dessin qu'elle prolonge : dessous, ou à droite sur un téléphone couché. */
+  private beneath(): DOMRect | null {
+    const { canvas, tail } = this;
+    if (!canvas || !tail?.isConnected) return null;
+    const r = canvas.getBoundingClientRect();
+    const k = tail.height / tail.width;
+    return innerWidth > 1.25 * innerHeight && this.touch ? new DOMRect(r.right + 2, r.top, r.height / k, r.height) : new DOMRect(r.left, r.bottom + 1, r.width, r.width * k);
+  }
+  /** Place prise par la fenêtre et par ce qui la prolonge. */
+  private readonly whole = (el: HTMLElement): Area => {
+    const a = extent(el);
+    const b = this.beneath();
+    return b ? { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) } : a;
+  };
 
   /** Dessin montré dans la fenêtre ; `null` si elle est fermée. */
   get canvas(): HTMLCanvasElement | null {
@@ -198,6 +241,13 @@ export class PanelFit<T extends Panel> {
     return null;
   }
 
+  /** Plan où la fenêtre est posée. */
+  private layer(el: HTMLElement): number {
+    let z = 0;
+    for (let n: HTMLElement | null = el; n && n !== document.body; n = n.parentElement) z = Math.max(z, Number(getComputedStyle(n).zIndex) || 0);
+    return z;
+  }
+
   private fit(): void {
     if (!this.panel.open) return;
     const el = this.find();
@@ -211,8 +261,10 @@ export class PanelFit<T extends Panel> {
       const a = room();
       // le bouton prend sa place à droite, ou au-dessus : ce qui laisse la fenêtre la plus grande
       const beside = [{ ...a, right: a.right - 56 }, { ...a, top: a.top + 52 }];
-      k = settle(el, this.touch ? beside : [a]);
-      if (k < 1 && !this.touch) k = settle(el, beside);
+      k = settle(el, this.touch ? beside : [a], 0.2, this.whole);
+      if (k < 1 && !this.touch) k = settle(el, beside, 0.2, this.whole);
+      const r = this.beneath();
+      if (r && this.tail) Object.assign(this.tail.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, zIndex: String(this.layer(el) + 1) });
     }
     this.shut.classList.toggle('on', this.touch || k < 1 || !el);
   }

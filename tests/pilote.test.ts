@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Driver, type Color, type Other } from '../src/pilot/driver';
+import { Helm } from '../src/pilot/helm';
 import { Lamps } from '../src/pilot/lamps';
 import { Others } from '../src/pilot/others';
+import { Radar } from '../src/pilot/radar';
 import { findRoute, trace, type Way } from '../src/pilot/route';
 import { Network, type Lane, type Signal } from '../src/pilot/survey';
 import type { Vehicle } from '../src/sim/vehicle';
+import { findStrip, inside, type Shot } from '../src/ui/pageMap';
 
 /*
  * Petite ville d'essai, dessinée comme celle du jeu (voir `groundMaterial`) : deux rues et une avenue, courbées comme les vraies, qui se coupent en deux
@@ -94,7 +97,7 @@ describe('relevé des rues', () => {
 });
 
 const go = (from: Lane, to: Lane): Way => {
-  const r = findRoute(net, { lane: from, t: 10 }, [{ lane: to, t: to.len - 30, extra: 0 }])!;
+  const r = findRoute(net, [{ lane: from, t: 10, extra: 0 }], [{ lane: to, t: to.len - 30, extra: 0 }])!;
   return trace(net, { p: from.point(10), u: from.dir(10) }, r.legs, 2.4);
 };
 
@@ -111,9 +114,20 @@ describe('trajet', () => {
     for (const c of w.crossings) expect(c.enter - c.line).toBeCloseTo(5.6, 1);
   });
 
-  it('une arrivée hors d’atteinte est refusée', () => {
-    const wrong = net.lanes.find((l) => !l.entries)!;
-    expect(findRoute(net, { lane: south, t: 5 }, [{ lane: wrong, t: 5, extra: 0 }])).toBe(null);
+  it('tourné du mauvais côté, ou déjà au bord du carrefour, il trouve quand même une route', () => {
+    // une voie où rien n'amène : le seul moyen d'y être est d'y faire demi-tour
+    const edge = net.lanes.find((l) => !l.entries)!;
+    const r = findRoute(net, [{ lane: south, t: 5, extra: 0 }], [{ lane: edge, t: edge.len - 20, extra: 0 }])!;
+    expect(r.turns).toBeGreaterThan(0);
+    expect(r.legs.filter((l) => !l.link).length).toBe(r.turns + 1);
+    // à deux mètres du bout de la rue, et qu'il faille tourner à droite ou à gauche
+    for (const l of west.exits) expect(findRoute(net, [{ lane: west, t: west.len - 2, extra: 0 }, { lane: l.to, t: l.into, extra: 8 }], [{ lane: l.to, t: l.to.len - 20, extra: 0 }])).not.toBe(null);
+    // rue barrée devant : demi-tour tout de suite, et l'on passe par l'autre carrefour
+    const mid = lane(75, 0, 1, 0);
+    const back = lane(0, 80, 0, 1);
+    const other = findRoute(net, [{ lane: mid, t: 30, extra: 0 }, { ...net.facing(mid, 30)!, extra: 60, about: true }], [{ lane: back, t: back.len - 30, extra: 0 }], new Set([mid]))!;
+    expect(other.start.about).toBe(true);
+    expect(findRoute(net, [], [{ lane: south, t: 5, extra: 0 }])).toBe(null);
   });
 });
 
@@ -125,7 +139,7 @@ function car(w: Way): { v: Vehicle; step(c: ReturnType<Driver['drive']>, dt: num
     speed: 0,
     ch: { pos: new THREE.Vector3(w.x[0], 0.5, w.z[0]), fwd: new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw)), vel: new THREE.Vector3() },
     spec: { wheelbase: 2.6, cgHeight: 0.5 },
-    plan: { reach: { front: 2.1, rear: 2.2 } },
+    plan: { reach: { front: 2.1, rear: 2.2, side: 0.95 } },
     steering: { lock: 8, left: { phi: 0 }, right: { phi: 0 } },
     harness: { leftOn: false, rightOn: false },
   };
@@ -142,6 +156,38 @@ function car(w: Way): { v: Vehicle; step(c: ReturnType<Driver['drive']>, dt: num
     },
   };
 }
+/** Une boîte posée sur la route, et le moteur physique réduit à ce que le radar lui demande : où un rayon la touche. */
+interface Box {
+  x: number;
+  z: number;
+  yaw: number;
+  l: number;
+  w: number;
+}
+const radarOf = (list: readonly Box[]): Radar => {
+  const castRayAndGetNormal = (r: { origin: THREE.Vector3; dir: THREE.Vector3 }, most: number): object | null => {
+    let best: { timeOfImpact: number; normal: object; collider: object } | null = null;
+    for (const [handle, b] of list.entries()) {
+      const [c, s] = [Math.cos(b.yaw), Math.sin(b.yaw)];
+      const at = (x: number, z: number): [number, number] => [x * c - z * s, x * s + z * c];
+      const [o, d] = [at(r.origin.x - b.x, r.origin.z - b.z), at(r.dir.x, r.dir.z)];
+      let [near, far] = [0, most];
+      for (const [p, q, e] of [[o[0], d[0], b.l], [o[1], d[1], b.w]]) {
+        if (Math.abs(q) < 1e-9) far = Math.abs(p) > e ? -1 : far;
+        else (near = Math.max(near, Math.min((-e - p) / q, (e - p) / q))), (far = Math.min(far, Math.max((-e - p) / q, (e - p) / q)));
+      }
+      if (far < near || near <= 0 || (best && best.timeOfImpact <= near)) continue;
+      best = { timeOfImpact: near, normal: { x: 1, y: 0, z: 0 }, collider: { handle, halfExtents: () => ({ x: b.l, y: 0.7, z: b.w }), translation: () => ({ x: b.x, y: 0.7, z: b.z }), rotation: () => ({ x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) }), parent: () => ({ isFixed: () => true }) } };
+    }
+    return best;
+  };
+  return new Radar({ physics: { world: { castRayAndGetNormal } }, clear: (_a, _b, most) => most, group: () => new THREE.Group() });
+};
+/** Boîte à cet endroit du trajet, décalée de tant vers la droite, dans le sens de la rue. */
+const boxAt = (w: Way, s: number, off: number, l: number, half: number): Box => {
+  const [ux, uz] = [w.x[s + 1] - w.x[s], w.z[s + 1] - w.z[s]];
+  return { x: w.x[s] - uz * off, z: w.z[s] + ux * off, yaw: Math.atan2(-uz, ux), l, w: half };
+};
 const still = (w: Way, s: number): Other => ({ x: w.x[s], y: 0, z: w.z[s], vx: 0, vz: 0, hx: w.x[s + 1] - w.x[s], hz: w.z[s + 1] - w.z[s], waits: false });
 
 describe('conduite', () => {
@@ -149,7 +195,7 @@ describe('conduite', () => {
     const w = go(west, south);
     const { v, step } = car(w);
     let color: Color = 'rouge';
-    const d = new Driver(w, v, () => ({ light: () => color, cars: [], clear: (_a, _b, most) => most }));
+    const d = new Driver(w, v, () => ({ light: () => color, cars: [], radar: radarOf([]) }));
     let [t, off] = [0, 0];
     for (; t < 40; t += 1 / 60) step(d.drive(1 / 60), 1 / 60);
     expect(v.speed).toBeLessThan(0.1);
@@ -167,19 +213,95 @@ describe('conduite', () => {
     expect(off).toBeLessThan(0.9);
   });
 
-  it('il s’arrête derrière une voiture immobile, et devant un obstacle', () => {
+  it('il s’arrête derrière une voiture qui attend, et devant ce qui barre toute la rue', () => {
     const w = go(west, south);
     for (const how of ['voiture', 'mur'] as const) {
       const { v, step } = car(w);
-      const at = new THREE.Vector3(w.x[60], 0, w.z[60]);
-      const clear = (a: THREE.Vector3, _b: THREE.Vector3, most: number): number => (how === 'mur' ? Math.min(most, Math.max(0, Math.hypot(at.x - a.x, at.z - a.z))) : most);
-      const d = new Driver(w, v, () => ({ light: () => 'vert', cars: how === 'voiture' ? [still(w, 62)] : [], clear }));
-      for (let t = 0; t < 14; t += 1 / 60) step(d.drive(1 / 60), 1 / 60);
+      const radar = radarOf(how === 'mur' ? [boxAt(w, 60, 0, 0.3, 7)] : []);
+      const d = new Driver(w, v, () => ({ light: () => 'vert', cars: how === 'voiture' ? [still(w, 62)] : [], radar }));
+      for (let t = 0; t < 16; t += 1 / 60) {
+        radar.update(1 / 60, v, 12, false, []);
+        step(d.drive(1 / 60), 1 / 60);
+      }
       expect(v.speed, how).toBeLessThan(0.2);
-      const gap = Math.hypot(at.x - v.ch.pos.x, at.z - v.ch.pos.z) - 2.1;
+      const gap = Math.hypot(w.x[60] - v.ch.pos.x, w.z[60] - v.ch.pos.z) - 2.1;
       expect(gap, how).toBeGreaterThan(0.4);
-      expect(gap, how).toBeLessThan(6);
+      expect(gap, how).toBeLessThan(9);
     }
+  });
+
+  it('il passe à côté de ce qui dépasse sur sa voie, sans y toucher, puis y revient', () => {
+    const w = go(west, south);
+    for (const off of [1.9, -1.3, 0.2]) {
+      const { v, step } = car(w);
+      const box = boxAt(w, 62, off, 1.6, 0.5);
+      const radar = radarOf([box]);
+      const d = new Driver(w, v, () => ({ light: () => 'vert', cars: [], radar }));
+      let least = Infinity;
+      for (let t = 0; t < 40 && d.s < 95; t += 1 / 60) {
+        radar.update(1 / 60, v, 12, false, []);
+        step(d.drive(1 / 60), 1 / 60);
+        // du flanc de la voiture au flanc de l'obstacle, quand ils sont côte à côte
+        if (Math.abs(d.s - 62) < 2.5) least = Math.min(least, Math.abs(d.off - off) - 0.95 - 0.5);
+      }
+      expect(d.s, `décalé de ${off}`).toBeGreaterThan(94);
+      expect(least, `décalé de ${off}`).toBeGreaterThan(0.1);
+      expect(Math.abs(d.off), `décalé de ${off}`).toBeLessThan(0.4);
+    }
+  });
+
+  it('une direction lente à répondre ne le fait pas zigzaguer, même à vingt images par seconde', () => {
+    const w = go(west, south);
+    for (const fps of [60, 20]) {
+      const helm = new Helm();
+      let [x, z, yaw, hand, rate, phi, back, side, off] = [w.x[0], w.z[0] + 0.8, Math.atan2(w.z[3] - w.z[0], w.x[3] - w.x[0]) + 0.12, 0, 0, 0, 0, 0, 0];
+      for (let t = 0, s = 0, sent = 0; t < 12; t += 1 / 240) {
+        if (Math.round(t * 240) % (240 / fps) === 0) sent = helm.turn(1 / fps, { x, z, yaw, speed: 9, course: yaw, phi, base: 2.6 }, w, s);
+        // un volant qu'il faut lancer, une colonne qui se tord : près d'une demi-seconde de retard
+        rate = Math.min(1.1, Math.max(-1.1, rate + (30 * (sent - hand) - 8.5 * rate) / 240));
+        hand += rate / 240;
+        phi += ((0.6 * hand - phi) * 14) / 240;
+        yaw += ((9 * Math.tan(phi)) / 2.6) / 240;
+        x += (Math.cos(yaw) * 9) / 240;
+        z += (Math.sin(yaw) * 9) / 240;
+        s = (x - w.x[0]) / 1;
+        if (t > 5) off = Math.max(off, Math.abs(helm.sent));
+        const turn = Math.abs(rate) > 0.05 ? Math.sign(rate) : 0;
+        if (turn && turn !== side) back++, (side = turn);
+      }
+      expect(back, `${fps} images par seconde`).toBeLessThan(7);
+      expect(off).toBeLessThan(0.12);
+    }
+  });
+});
+
+describe('onglets de l’écran de la voiture', () => {
+  const [nx, ny] = [80, 46];
+  /** Une page en tout petit : un fond, un contenu qui n'est qu'à elle, et six onglets dont le sien est allumé. */
+  const page = (k: number, side: 'bas' | 'gauche'): Shot => {
+    const data = new Uint8ClampedArray(4 * nx * ny).fill(14);
+    const fill = (x0: number, y0: number, w: number, h: number, c: readonly number[]): void => {
+      for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) c.forEach((q, i) => (data[4 * (y * nx + x) + i] = q));
+    };
+    for (let i = 0; i < 3 + k; i++) fill(16 + ((i * 11 + 7 * k) % 52), 2 + ((i * 7 + 5 * k) % 30), 9, 5, [60 + 30 * k, 90, 200 - 25 * k]);
+    for (let i = 0; i < 6; i++) {
+      const c = i === k ? [77, 166, 255] : [110, 125, 140];
+      if (side === 'bas') fill(4 + i * 13, 40, 7, 4, c);
+      else fill(3, 2 + i * 7, 7, 4, c);
+    }
+    return { id: `page${k}`, data };
+  };
+  it('ils se trouvent en comparant les pages, en bas comme sur un côté ; des pages sans onglets n’en donnent pas', () => {
+    for (const side of ['bas', 'gauche'] as const) {
+      const s = findStrip([0, 1, 2, 3, 4, 5].map((k) => page(k, side)), nx, ny)!;
+      expect(s.side).toBe(side);
+      expect(s.cells.map((c) => c.id)).toEqual([0, 1, 2, 3, 4, 5].map((k) => `page${k}`));
+      const rest = inside(s);
+      expect(side === 'bas' ? rest.h : rest.w).toBeGreaterThan(0.75);
+    }
+    const plain = [0, 1, 2, 3, 4, 5].map((k) => page(k, 'bas'));
+    for (const p of plain) (p.data as Uint8ClampedArray).fill(14, 4 * nx * 38);
+    expect(findStrip(plain, nx, ny)).toBe(null);
   });
 });
 

@@ -203,8 +203,8 @@ export class Cockpit {
   /** La dalle elle-même, horizontale ou verticale, et l'image de sa partie basse. */
   centre!: CentreScreen;
   readonly below: { c: CanvasRenderingContext2D; t: THREE.CanvasTexture; m: THREE.MeshBasicMaterial };
-  /** Options de la voiture : elles s'ajoutent aux pages du jeu, et occupent la partie basse d'un écran vertical. */
-  deck: { paint(c: CanvasRenderingContext2D, page: string, power: number): void; below(c: CanvasRenderingContext2D, v: Vehicle, power: number): void; readonly live: boolean } | null = null;
+  /** Ce qui entoure les pages du jeu : options de la voiture, onglets en haut et partie basse d'un écran vertical, caméra de recul. */
+  deck: { draw(c: CanvasRenderingContext2D, pages: CarScreen, v: Vehicle, power: number, dt: number, tall: boolean): void; below(c: CanvasRenderingContext2D, v: Vehicle, power: number): void; readonly live: boolean } | null = null;
   private belowAcc = 1;
   /** Images par seconde de l'écran : davantage quand on le regarde. */
   screenRate = 6;
@@ -670,18 +670,19 @@ export class Cockpit {
     this.screenAcc += dt;
     // l'écran central ne se redessine que si quelqu'un peut le voir : à sa place, ou agrandi devant le joueur
     const watched = seen || this.screenRate > 12;
-    const tablet = this.tablet.dirty ? 99 : watched ? this.screenAcc * this.screenRate : 0;
+    const tablet = this.tablet.dirty ? 99 : watched ? this.screenAcc * Math.max(this.screenRate, this.close && this.deck?.live ? (this.lean ? 9 : 15) : 0) : 0;
     const figures = this.figures.mesh.visible && seen ? this.figures.stale * (this.close ? (this.lean ? 15 : 30) : this.lean ? 2 : 6) : 0;
     const lcd = this.needled.visible && seen ? this.acc / 0.125 : 0;
     this.belowAcc += dt;
     // la carte et les options n'ont pas besoin d'aller vite : trois images par seconde, davantage quand le pilote conduit
-    const below = this.centre.tall && seen && this.deck ? this.belowAcc * (this.close ? (this.deck.live ? 9 : 3) : 0.7) * (this.lean ? 0.5 : 1) + (this.freshDeck ? 99 : 0) : 0;
+    const below = this.centre.tall && watched && this.deck ? this.belowAcc * (this.close || this.screenRate > 12 ? (this.deck.live ? 12 : 3) : 0.7) * (this.lean ? 0.5 : 1) + (this.freshDeck ? 99 : 0) : 0;
     // un seul écran redessiné et envoyé à la fois, et seulement à son tour
     const most = Math.max(tablet, figures, lcd, below);
     if (most < 1 || (!this.turn && most < 99)) return;
     if (most === tablet) {
-      this.tablet.draw(this.screen.c, v, live, Math.min(this.screenAcc, 0.4));
-      this.deck?.paint(this.screen.c, String(this.tablet.page), live);
+      const since = Math.min(this.screenAcc, 0.4);
+      if (this.deck) this.deck.draw(this.screen.c, this.tablet, v, live, since, this.centre.tall);
+      else this.tablet.draw(this.screen.c, v, live, since);
       this.screenAcc = 0;
       this.screen.t.needsUpdate = true;
       this.onDraw?.();
@@ -690,6 +691,7 @@ export class Cockpit {
       this.freshDeck = false;
       this.deck?.below(this.below.c, v, live);
       this.below.t.needsUpdate = true;
+      this.onDraw?.();
     } else if (most === figures) this.figures.draw(v, power, this.lights, gearLetter(v), this.odometer);
     else {
       this.acc = 0;

@@ -1,5 +1,4 @@
 import './equipment.css';
-import * as THREE from 'three';
 import type { Option } from '../garage/extras';
 import { clamp } from '../sim/math';
 import type { DriveInputs, Vehicle } from '../sim/vehicle';
@@ -14,8 +13,8 @@ const REACH = 3;
 /** Ce que les équipements lisent du reste du jeu. */
 export interface Around {
   has: (o: Option) => boolean;
-  /** Distance libre (m) depuis un point, dans une direction, `max` au plus. */
-  clear: (from: THREE.Vector3, dir: THREE.Vector3, max: number) => number;
+  /** Distance (m) de ce qu'il y a derrière la voiture, telle que la voit le radar 3D ; infinie s'il n'y a rien. */
+  behind: () => number;
   say: (text: string, ms: number) => void;
   /** Volume des bips, de 0 à 1. */
   volume: () => number;
@@ -62,16 +61,12 @@ export class Equipment {
   /** Accélérateur de fond, appris en tenant la vitesse. */
   private base = 0;
   private v: Vehicle | null = null;
-  private wait = 0;
   private beep = 0;
   private free = REACH;
   private audio: AudioContext | null = null;
   private placed = '';
   /** Secondes depuis l'apparition : les boutons du jeu se posent parfois un peu après. */
   private since = 0;
-  private readonly from = new THREE.Vector3();
-  private readonly dir = new THREE.Vector3();
-  private readonly side = new THREE.Vector3();
 
   constructor(private readonly o: Around) {
     this.root.id = 'equip';
@@ -168,7 +163,7 @@ export class Equipment {
     this.since += dt;
     for (const t of [0.5, 2.5]) if (was < t && this.since >= t) this.placed = '';
     const back = this.o.has('radar') && v.gearbox.targetGear < 0 && v.speed > -5;
-    if (back) this.look(dt, v);
+    if (back) this.look(dt);
     if (!fresh) return;
     this.cruise.hidden = !this.o.has('regulateur') || !!line;
     this.pilot.hidden = !line;
@@ -205,21 +200,9 @@ export class Equipment {
 
   // ---------------------------------------------------------------- radar
 
-  /** Trois mesures au ras du bouclier arrière, dix fois par seconde, et un bip d'autant plus pressé que l'obstacle est près. */
-  private look(dt: number, v: Vehicle): void {
-    if ((this.wait -= dt) <= 0) {
-      this.wait = 0.1;
-      const { fwd, pos, up } = v.ch;
-      const { rear, side } = v.plan.reach;
-      this.dir.copy(fwd).negate();
-      this.side.crossVectors(fwd, up).normalize();
-      let free = REACH;
-      for (const s of [-0.8, 0, 0.8]) {
-        this.from.copy(pos).addScaledVector(fwd, -(rear - 0.1)).addScaledVector(this.side, s * side).addScaledVector(up, 0.5 - v.spec.cgHeight);
-        free = Math.min(free, this.o.clear(this.from, this.dir, REACH + 0.1) - 0.1);
-      }
-      this.free = Math.max(0, free);
-    }
+  /** La distance que donne le radar 3D, et un bip d'autant plus pressé que l'obstacle est près. */
+  private look(dt: number): void {
+    this.free = Math.min(REACH, Math.max(0, this.o.behind()));
     this.beep -= dt;
     if (this.free >= REACH || this.beep > 0) return;
     this.beep = clamp(0.1 + 0.24 * (this.free - 0.3), 0.09, 0.75);

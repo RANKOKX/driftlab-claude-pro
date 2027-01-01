@@ -33,6 +33,7 @@ import { CRASH_SITE, GameScene } from './render/scene';
 import { keepScreenColors } from './render/hdr';
 import { Pipeline } from './render/pipeline';
 import { Planar } from './render/planar';
+import { RearCamera } from './render/rearCamera';
 import { Rain } from './render/rain';
 import { Skies } from './render/skies';
 import type { WeatherName } from './render/weather';
@@ -57,8 +58,9 @@ import { GARAGE_PLACE, GarageSite } from './garage/site';
 import { GarageVisit, HOME } from './garage/visit';
 import { displayOf, hasOption, sheetOf, total, type CarFacts, type Option } from './garage/extras';
 import { Fitting, factsOf } from './garage/fitting';
-import { drawGuide } from './pilot/guide';
-import { Pilot } from './pilot/pilot';
+import { LINES } from './pilot/driver';
+import { behind, drawNear, drawRear, drawScene } from './pilot/guide';
+import { Pilot, SWEEP } from './pilot/pilot';
 import { Ride, type Workshop } from './ride';
 import { Cloud } from './save/cloud';
 import { Store } from './save/store';
@@ -383,17 +385,24 @@ async function boot(): Promise<void> {
       } else if (!PLAY.lab && vehicle.assisted && still < 0.15 && q.throttle < 0.04 && q.brake < 0.04) held = true;
       return held ? { ...q, handbrake: 1 } : q;
     };
-    /** Pilote automatique : une option de la voiture, qui demande où aller sur la carte et y conduit. */
+    /** Pilote automatique : une option de la voiture, qui demande où aller sur la carte et y conduit. Un téléphone envoie moins de rayons de radar. */
     let manual = false;
+    let helped = true;
+    if (PLAY.touch || LEAN.on) (SWEEP.n = PLAY.touch ? 8 : 12), (LINES.n = PLAY.touch ? 3 : 4);
     const pilot = new Pilot({
+      physics,
       town: () => ({ roads: city.roads, signals: city.signals, group: city.life.group, cars: () => city.life.traffic.cars }),
       clear: (from, dir, max) => physics.clearance(from, dir, max),
       say: (text, ms) => hud.notify(text, ms),
       wet: () => physics.wet,
       changed: (on) => {
-        // il conduit en boîte automatique, et rend la voiture comme il l'a trouvée
-        if (on) (manual = !vehicle.assisted), (vehicle.assisted = true);
-        else if (manual) vehicle.assisted = false;
+        // il conduit en boîte automatique et sans l'aide au clavier, qui bride le volant ; il rend la voiture comme il l'a trouvée
+        if (on) (manual = !vehicle.assisted), (helped = vehicle.steerAssist), (vehicle.assisted = true), (vehicle.steerAssist = false);
+        else {
+          if (manual) vehicle.assisted = false;
+          vehicle.steerAssist = helped;
+        }
+        deck.wide = on;
         view.cockpit.refreshDeck();
       },
     });
@@ -453,7 +462,7 @@ async function boot(): Promise<void> {
       if (!tech) seeDrive = x;
     }, canvas);
     const auto = new AutoQuality(pace);
-    const turns = new Turns<'retros' | 'rue' | 'ecrans' | 'affichage'>();
+    const turns = new Turns<'retros' | 'rue' | 'ecrans' | 'affichage' | 'recul'>();
     const sound = new Sound();
     /** Applique les réglages à l'instant. Ce qui demande de refabriquer est déjà prêt, sauf au démarrage. */
     const applyNow = (s: Settings): void => {
@@ -625,6 +634,7 @@ async function boot(): Promise<void> {
         ['Écran', `${pace.known ? `${Math.round(pace.hertz)} rafraîchissements par seconde${pace.steady ? '' : ' (cadence variable)'}` : 'pas encore mesuré'}, une image calculée ${pace.every === 1 ? 'à chaque fois' : `toutes les ${pace.every} fois`}${pace.ahead ? ', avec une image d’avance' : ''}`],
         ...(ink ? [['Écrans de bord', `${ink.card.toFixed(1).replace('.', ',')} ms par la carte graphique, ${ink.core.toFixed(1).replace('.', ',')} ms par le processeur : ${ink.soft ? 'dessinés par le processeur' : 'dessinés par la carte'}`] as const] : []),
         ['Pilote automatique', pilot.report],
+        ['Écran de la voiture', deck.report],
         ['Pièces complémentaires', `${fitting.report}${gear.size ? ` ; options : ${[...gear].join(', ')}` : ''} ; boîte ${fitting.facts.box}, ${fitting.facts.gears} rapports`],
         ['Pannes rattrapées', faults.list.length ? faults.list.map((f) => `${f.where} (${f.count} fois) : ${f.text}`).join(' ; ') : 'aucune'],
       ];
@@ -683,9 +693,10 @@ async function boot(): Promise<void> {
       const add = (id: string, name: string, state: string, on: boolean, act: () => void): void => void out.push({ id, name, sign: id, state, on, act: () => (act(), view.cockpit.refreshDeck()) });
       const flip = (id: Option): void => {
         const on = !asleep.has(id);
-        if (gear.has(id)) add(id, { 'une-pedale': 'Une pédale', radar: 'Radar', 'tete-haute': 'Tête haute', temoins: 'Témoins' }[id as string] ?? id, on ? 'En marche' : 'Coupé', on, () => void (on ? asleep.add(id) : asleep.delete(id)));
+        if (gear.has(id)) add(id, { 'une-pedale': 'Une pédale', 'tete-haute': 'Tête haute', temoins: 'Témoins' }[id as string] ?? id, on ? 'En marche' : 'Coupé', on, () => void (on ? asleep.add(id) : asleep.delete(id)));
       };
-      if (gear.has('pilote')) add('pilote', 'Pilote auto', pilot.goal ? pilot.goal.name || 'En route' : 'Où aller ?', pilot.active, () => (pilot.active ? pilot.stop('Pilote automatique coupé.') : choose()));
+      if (gear.has('pilote')) add('pilote', 'Pilote auto', pilot.goal ? pilot.goal.name || 'En route' : 'Où aller ?', pilot.active, () => (pilot.active ? (deck.wide = true) : choose()));
+      if (gear.has('radar')) add('radar', 'Radar 3D', deck.wide ? 'Affiché' : 'Voir autour', deck.wide, () => (deck.wide = !deck.wide));
       const sun = view.gen?.sun;
       if (sun) add('toit-ouvrant', 'Toit ouvrant', sun.target > 0.5 ? 'Ouvert' : sun.target > 0 ? 'Entrouvert' : 'Fermé', sun.target > 0, () => (sun.target = sun.target > 0.5 ? 0 : sun.target > 0 ? 1 : 0.14));
       if (gear.has('vitres')) add('vitres', 'Vitres', ['Claires', 'Teintées', 'Sombres'][shade], shade > 0, () => (shade = (shade + 1) % 3));
@@ -693,7 +704,7 @@ async function boot(): Promise<void> {
         const { held } = equipment;
         for (const by of ['regulateur', 'limiteur'] as const) add(by, by === 'regulateur' ? 'Régulateur' : 'Limiteur', held?.by === by ? `${Math.round(held.speed * 3.6)} km/h` : 'Coupé', held?.by === by, () => equipment.toggle(by));
       }
-      for (const o of ['une-pedale', 'radar', 'tete-haute', 'temoins'] as const) flip(o);
+      for (const o of ['une-pedale', 'tete-haute', 'temoins'] as const) flip(o);
       // dans les portes et le plancher : rien à commander, mais elle est là
       if (gear.has('insonorisation')) add('insonorisation', 'Insonorisation', 'Toujours active', true, () => undefined);
       return out;
@@ -703,19 +714,31 @@ async function boot(): Promise<void> {
       const at = [c, w, h, v.ch.pos.x, v.ch.pos.z, Math.atan2(-v.ch.fwd.z, v.ch.fwd.x)];
       (map.draw as (...a: unknown[]) => void).apply(map, zoom === undefined && map.draw.length < 7 ? at : [...at, zoom ?? 1]);
     };
-    const deck = new Deck({ tiles, map: chart, wide: () => visit.active || maps.toggle(), guide: () => (pilot.active ? (c, w, h) => drawGuide(c, w, h, vehicle, pilot) : null) });
+    /** Caméra de recul, et depuis combien de temps la marche arrière est quittée : en manœuvre, l'image ne clignote pas d'un sens à l'autre. */
+    const lens = new RearCamera(PLAY.touch || LEAN.on ? 256 : 480);
+    let forward = 9;
+    const reversing = (): boolean => gear.has('radar') && forward < 0.8 && !visit.active && !tech;
+    const deck: Deck = new Deck({
+      tiles,
+      map: chart,
+      wide: () => void (visit.active || maps.toggle()),
+      scene: () => (pilot.active || gear.has('radar') ? (c, w, h) => drawScene(c, w, h, vehicle, pilot.radar, pilot) : null),
+      piloting: () => pilot.active,
+      halt: () => pilot.stop('Pilote automatique coupé.'),
+      back: () => (reversing() ? { camera: (c, w, h) => drawRear(c, w, h, vehicle, pilot.radar, lens), near: (c, w, h) => drawNear(c, w, h, vehicle, pilot.radar) } : null),
+    });
     touchDeck({
       deck,
       canvas,
       camera: gs.camera,
       near: () => rig.mode === 1 && (!visit.active || deck.preview) && !menu.open && !maps.open,
       panes: () => [view.cockpit.centre.panel, view.cockpit.centre.lower],
-      big: () => fit.canvas,
+      big: () => [fit.canvas, fit.lower],
       pressed: () => view.cockpit.refreshDeck(),
     });
     const equipment = new Equipment({
       has,
-      clear: (from, dir, max) => physics.clearance(from, dir, max),
+      behind: () => behind(pilot.radar),
       say: (text, ms) => hud.notify(text, ms),
       volume: () => settings.volume * settings.effectSound,
       piloting: () => (pilot.active ? pilot.line : ''),
@@ -822,6 +845,7 @@ async function boot(): Promise<void> {
       extras.sync();
       choices.sync();
       deck.reset();
+      pilot.radar.clear();
       view.cockpit.deck = deck;
       view.cockpit.display = displayOf(ride.config.id);
       headUp.mount(view.root, view.eye);
@@ -892,6 +916,7 @@ async function boot(): Promise<void> {
       view.cockpit.onDraw = () => {
         page = view.cockpit.tablet.page;
         screen.copy();
+        fit.under(view.cockpit.centre.tall ? view.cockpit.below.c.canvas : null);
       };
       pip.attach(view);
       ui3d.attach(vehicle, view.mech);
@@ -1012,7 +1037,7 @@ async function boot(): Promise<void> {
     let byShow = false;
     let kickAt = 0;
     /** Systèmes techniques montrés avec certaines pièces : on voit ce que l'on choisit, en marche. */
-    const STUDY: Partial<Record<CatId | 'accueil' | 'options', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
+    const STUDY: Partial<Record<CatId | 'accueil', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
     const study = (sys: System | null): void => {
       if (sys === studied && sys === null) return;
       studied = sys;
@@ -1037,7 +1062,7 @@ async function boot(): Promise<void> {
         const s = ui3d.shots[sys] ?? WIDE;
         return { ...s, dist: s.dist * (sys === 'moteur' || sys === 'transmission' ? 1 : clamp(0.52 / ui.room, 1, 1.55)) };
       }
-      const at: Partial<Record<CatId | 'accueil' | 'options', TechShot>> = {
+      const at: Partial<Record<CatId | 'accueil', TechShot>> = {
         accueil: { target: [0.1, -0.12, 0], az: 36, el: 8, dist: 1.5 * k + 0.35 },
         caisse: { target: [0, -0.12, 0], az: 40, el: 9, dist: 1.52 * k + 0.4 },
         peinture: { target: [0, -0.1, 0], az: 58, el: 13, dist: 1.36 * k + 0.4 },
@@ -1492,6 +1517,11 @@ async function boot(): Promise<void> {
       if (aiming && !maps.open) aiming = false;
       aim.classList.toggle('on', aiming);
       if (pilot.active && (visit.active || stations.hold || !gear.has('pilote'))) pilot.stop();
+      // le garage est quitté avec son onglet Options ouvert : l'écran de la voiture redevient celui de tous les jours
+      if (!visit.active && choices.open) choices.close();
+      forward = vehicle.gearbox.targetGear < 0 ? 0 : forward + dt;
+      const scan = !pilot.active && !visit.active && simDt > 0 && (reversing() || (deck.wide && (rig.mode === 1 || screen.open)));
+      if (scan) faults.run('radar 3D', () => pilot.radar.update(simDt, vehicle, reversing() ? SWEEP.n + 8 : SWEEP.n, reversing(), pilot.others?.list ?? []));
       if (!visit.active && !menu.open && !maps.open && !stations.hold) input = pilot.active ? (faults.run('pilote automatique', () => void (input = pilot.drive(input, simDt))), input) : equipment.drive(input, simDt);
       let steps = 0;
       diag.mark('commandes');
@@ -1528,11 +1558,15 @@ async function boot(): Promise<void> {
       city.ahead = rig.mode === 1 ? 2 : light ? 1 : 0;
       // travaux qui ne sont pas refaits à chaque image : à chacun son tour, pour que toutes les images soient aussi longues les unes que les autres
       const mirror = rig.mode === 1 && !tech && view.mirrors.enabled;
+      // marche arrière : la caméra filme si quelqu'un peut voir l'écran de la voiture
+      const rear = reversing() && (rig.mode === 1 || screen.open);
+      if (!rear) lens.rest();
       const street = !hall && !tech && surround.wants(pos);
       turns.next(
         dt,
         {
-          ...(mirror ? { retros: view.mirrors.every / 60 } : {}),
+          ...(mirror ? { retros: (view.mirrors.every / 60) * (rear ? 2 : 1) } : {}),
+          ...(rear ? { recul: PLAY.touch ? 1 / 9 : 1 / 16 } : {}),
           ...(street ? { rue: surround.every / 60 } : {}),
           ecrans: rig.mode === 1 ? 1 / 30 : 1 / 12,
           affichage: thrift(settings)?.panels ?? (light ? 0.045 : settings.details < 2 ? 0.033 : 1 / 60),
@@ -1690,6 +1724,7 @@ async function boot(): Promise<void> {
       // tout est à sa place : les positions sont calculées une seule fois, et servent à toutes les vues de cette image
       gs.scene.updateMatrixWorld();
       view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech, turns.has('retros'));
+      if (rear && turns.has('recul')) faults.run('caméra de recul', () => lens.render(pipe, gs.renderer, gs.scene, view.root, vehicle));
       surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity, turns.has('rue'));
       if (hall) {
         if (floorOn && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);

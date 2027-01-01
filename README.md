@@ -102,13 +102,13 @@ Dans le code : `garage/extras.ts` (catalogue, compatibilités, sauvegarde), `gar
 
 Dernier onglet du garage. Une voiture n'en a **aucune au départ** : seules celles choisies ici existent, et elles apparaissent sur son écran. Tout est gratuit et gardé voiture par voiture, avec les pièces complémentaires.
 
-**Écran de la voiture** : horizontal (12, 15, 17 ou 20 pouces) ou vertical (12, 15, 17 ou 19 pouces). Il change tout de suite, sans refabriquer la voiture. Le vertical garde les pages du jeu en haut ; dessous, la carte et les options restent toujours visibles. Ce choix ne se fait qu'ici, pas dans les réglages.
+**Écran de la voiture** : horizontal (12, 15, 17 ou 20 pouces) ou vertical (12, 15, 17 ou 19 pouces). Il change tout de suite, sans refabriquer la voiture. Le vertical met les onglets tout en haut, la page dessous, puis, en bas, les options dans l'onglet Voiture et la carte dans les autres. Ce choix ne se fait qu'ici, pas dans les réglages.
 
 | Option | Ce qu'elle fait |
 |---|---|
 | **Pilote automatique** | conduit jusqu'à l'endroit touché sur la carte (voir plus bas) |
 | **Régulateur et limiteur** | touche `<` (une fois : régulateur ; encore : limiteur ; encore : arrêt), boutons à l'écran avec + et −, ou écran de la voiture ; freiner coupe le régulateur, accélérer le dépasse |
-| **Radar de recul** | distance de l'obstacle et bips, en marche arrière, sous 18 km/h |
+| **Radar 3D et caméra de recul** | tout ce qui entoure la voiture, en volume, sur son écran ; en marche arrière : caméra, lignes de guidage qui suivent le volant, distances et bips (voir plus bas) |
 | **Conduite à une pédale** | hybrides et électriques : lâcher l'accélérateur freine et recharge |
 | **Toit ouvrant** | un panneau de verre qui s'entrouvre, puis coulisse au-dessus du toit ; on entend mieux la ville, et il se ferme seul quand il pleut. Il faut une voiture créée au garage, avec un toit fixe, assez long, et rien dessus |
 | **Vitres électrochromes** | claires, teintées ou sombres, à la demande |
@@ -116,15 +116,28 @@ Dernier onglet du garage. Une voiture n'en a **aucune au départ** : seules cell
 | **Affichage tête haute** | vitesse, rapport et régulateur projetés devant la route, dans la vue intérieure |
 | **Témoins de passage** | rampe de voyants, sur les voitures qui ont des rapports |
 
-Ce qui ne va pas avec la voiture est expliqué dans l'onglet. Dans le code : `garage/extras.ts` (catalogue), `ui/optionsTab.ts` (onglet), `ui/deck.ts` et `ui/deckTouch.ts` (écran de la voiture), `render/centreScreen.ts` (sens et taille), `render/sunroof.ts` (toit), `ui/equipment.ts` (affichages à l'écran). Une option de plus : une ligne dans `extras.ts`, et sa case dans `tiles` (`main.ts`).
+Ce qui ne va pas avec la voiture est expliqué dans l'onglet. Dans le code : `garage/extras.ts` (catalogue), `ui/optionsTab.ts` (onglet), `ui/deck.ts`, `ui/pageMap.ts` et `ui/deckTouch.ts` (écran de la voiture), `render/centreScreen.ts` (sens et taille), `render/sunroof.ts` (toit), `ui/equipment.ts` (affichages à l'écran). Une option de plus : une ligne dans `extras.ts`, et sa case dans `tiles` (`main.ts`).
 
 ### Pilote automatique
 
-Sur l'écran de la voiture, page **Voiture**, bouton **Options**, case **Pilote auto** (en bas de l'écran s'il est vertical) : la carte s'ouvre, on touche un lieu ou une rue, elle se referme et la voiture y va. Il reste dans sa voie, tient la limite (50 en ville, 80 sur route, 90 sur voie rapide, 110 sur autoroute), s'arrête aux feux et aux lignes d'arrêt, laisse passer ceux qui ont la priorité, garde ses distances, met ses clignotants et change de voie quand la place est libre. L'écran montre ce qu'il voit : rues, trajet, feux, voitures, limite. **Freiner, tourner le volant ou « Arrêter » rend la voiture** ; il la rend aussi à l'arrivée, au garage, et s'il ne peut plus avancer.
+Sur l'écran de la voiture, onglet **Voiture**, case **Pilote auto** : la carte s'ouvre, on touche un lieu ou une rue, elle se referme et la voiture y va. Il reste dans sa voie, tient la limite (50 en ville, 80 sur route, 90 sur voie rapide, 110 sur autoroute), s'arrête aux feux et aux lignes d'arrêt, laisse passer ceux qui ont la priorité, garde ses distances, met ses clignotants et change de voie quand la place est libre. L'écran passe à la vue **Radar 3D** : rues, trajet, feux, voitures, obstacles, limite. **Freiner, tourner le volant ou « Arrêter » rend la voiture** ; il la rend aussi à l'arrivée, au garage, et s'il ne peut plus avancer.
+
+- **Le volant** : la direction du jeu répond avec un peu de retard (volant, colonne, crémaillère, assistance). Il mesure ce retard et la portée du volant en roulant, prévoit où sera la voiture quand ses roues auront obéi, et corrige d'autant plus doucement que la direction est lente : plus de gauche-droite. Si la voiture oscille quand même, il s'adoucit de lui-même. L'aide de direction au clavier (touche H) est coupée pendant qu'il conduit, puis rendue.
+- **Les obstacles** : tout ce que voit le radar 3D compte. Il passe à côté si la place existe, d'abord dans sa voie, sinon par celle d'en face quand personne n'y vient ; sinon il s'arrête. Trop près pour tourner, il recule un peu. Rue barrée : il en cherche une autre.
+- **Le chemin** : il essaie toutes les voies proches, au départ comme à l'arrivée, et fait demi-tour en plusieurs manœuvres quand il le faut. Deux rues que le dessin ne raccorde pas sont reliées au plus court, et prises au pas. Si rien ne mène à l'endroit touché, il va au plus près.
 
 Il n'a pas de plan à lui. La première fois, il **relève les rues** dans leur dessin : chaque morceau de chaussée porte, pour son marquage, sa position en travers et le long de la rue et son genre (`groundMaterial`), d'où la ligne exacte de chaque voie. Une rue ajoutée à la ville est donc connue d'office. La couleur des feux se lit sur leurs lampes ; un feu illisible est traité comme un stop. Les autres voitures se reconnaissent à ce qu'elles avancent sur les voies.
 
-Dans le code : `pilot/survey.ts` (relevé), `pilot/route.ts` (chemin et tracé), `pilot/driver.ts` (conduite), `pilot/lamps.ts` (feux), `pilot/others.ts` (circulation), `pilot/guide.ts` (vue à l'écran), `pilot/pilot.ts` (tout ensemble). Échap → « Mesurer ce qui bloque » donne une ligne **Pilote automatique** : voies et feux relevés, feux déjà lus, circulation reconnue ou non.
+Dans le code : `pilot/survey.ts` (relevé), `pilot/route.ts` (chemin et tracé), `pilot/helm.ts` (volant), `pilot/radar.ts` (radar), `pilot/detour.ts` (passer à côté), `pilot/shuttle.ts` (demi-tour et marche arrière), `pilot/driver.ts` (conduite), `pilot/lamps.ts` (feux), `pilot/others.ts` (circulation), `pilot/guide.ts` (vues à l'écran), `pilot/pilot.ts` (tout ensemble). Échap → « Mesurer ce qui bloque » donne une ligne **Pilote automatique** : voies et feux relevés, circulation reconnue ou non, ce que le radar interroge, retard et portée du volant mesurés.
+
+### Radar 3D et caméra de recul
+
+Le radar envoie des rayons tout autour de la voiture, à plusieurs hauteurs, et garde en mémoire quelques secondes les points durs touchés : murs, poteaux, barrières, mobilier. Il donne aussi leur forme aux voitures et aux passants que la ville dessine.
+
+- Onglet **Voiture**, case **Radar 3D** : la voiture vue de derrière, et ce qui l'entoure en volume ; rouge à moins de 1,2 m, orange à moins de 3 m. « ‹ Commandes » y met fin.
+- **Marche arrière** : la caméra s'affiche d'elle-même à la place de la page, avec le chemin que prendra la voiture selon le volant, et chaque objet encadré avec sa distance. À côté (ou dessous, sur un écran vertical), la voiture vue de dessus avec les distances dans chaque direction. Toucher un onglet la referme jusqu'à la marche arrière suivante. Les bips viennent du même radar.
+
+La caméra redessine la rue seize fois par seconde (neuf sur téléphone), seulement en marche arrière et si l'écran est visible (`render/rearCamera.ts`).
 
 ## Écran de la voiture
 
@@ -134,7 +147,9 @@ L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, 
 - **Énergie** : une hybride choisit entre recharge, électrique ou les deux, avec les flux en direct ; les autres voient leur puissance et leur consommation.
 - **Roues** : couple reçu par chaque roue ; avec quatre roues motrices, répartition automatique, ponts bloqués ou deux roues.
 - **Carte**, **Voiture** (pneus, phares, portières, vitres, nitro) et **Lumière** (couleur et effet des LED).
-- **Options** : bouton sur la page Voiture, si la voiture en a (voir plus haut). Sur un écran vertical, elles sont toujours en bas.
+- **Options** choisies au garage : dans l'onglet **Voiture**, à côté de ses commandes (dessous, sur un écran vertical). Les onglets restent toujours visibles, et chaque bouton du jeu répond là où il est montré.
+
+Le jeu ne dit pas où sont ses onglets : l'écran les trouve en comparant ses pages entre elles (`ui/pageMap.ts`). S'il n'y arrive pas, les pages sont montrées telles quelles, et les options à côté.
 
 ## Compteurs
 
