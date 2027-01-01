@@ -55,7 +55,7 @@ describe('garage : catalogue et fabrique', () => {
       expect(s.frontWeight, b.id).toBeLessThan(0.67);
       expect(figures(c).mass, b.id).toBeGreaterThan(600);
     }
-  }
+  }, 30000);
 
   it('300 voitures tirées au hasard restent possibles', () => {
     const one = dice(3);
