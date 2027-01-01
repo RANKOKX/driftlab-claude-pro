@@ -1022,7 +1022,7 @@ async function boot(): Promise<void> {
         surround.fix(room.env, room.level * 0.95);
         // même point de vue pour une pièce ; recadrage pour une autre voiture
         if (shown === 'accueil' || shown === 'caisse') look(shown);
-        else study(STUDY[shown] ?? null);
+        else study(STUDY[shown as keyof typeof STUDY] ?? null);
         if (studied) view.see.value = 1;
       } else if (sys) setTech(sys);
       else rig.chase();
@@ -1074,7 +1074,7 @@ async function boot(): Promise<void> {
         lumiere: { target: [0, -0.2, 0], az: 48, el: 10, dist: 1.42 * k + 0.4 },
         decor: { target: [0, 1.1, 0], az: 206, el: 9, dist: 13.6 },
       };
-      return at[cat] ?? HOME(vehicle);
+      return at[cat as keyof typeof at] ?? HOME(vehicle);
     };
     /** Gros plan du moment, et secondes avant de reprendre la vue de l'onglet. */
     let close: { key: string; t: number } | null = null;
@@ -1088,7 +1088,7 @@ async function boot(): Promise<void> {
     const approach = async (config: CarConfig): Promise<void> => {
       const wide = framing(shown);
       if (!wide || shown === 'accueil' || shown === 'caisse' || shown === 'decor') return;
-      const sys = STUDY[shown];
+      const sys = STUDY[shown as keyof typeof STUDY];
       const s = (sys && shown !== 'chassis' ? { ...(ui3d.shots[sys] ?? wide), dist: (ui3d.shots[sys] ?? wide).dist * 0.66 } : closeUp(vehicle, sheet(), config, shown)) ?? { ...wide, dist: wide.dist * 0.78 };
       const key = [...s.target, s.az, s.el].map((x) => x.toFixed(1)).join();
       const there = close?.key === key;
