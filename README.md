@@ -26,7 +26,7 @@ Le programme n'est pas signé : au premier lancement, Windows affiche « Windows
 
 | Version | Pour qui | Ce qui change |
 |---|---|---|
-| PC, **GENERAL** | jouer | compteur, score de dérapage, moteur qui démarre en accélérant, vue mécanique simplifiée ; ni pannes, ni fuites, ni essais |
+| PC, **GENERAL** | jouer, seul ou à plusieurs | compteur, score de dérapage, moteur qui démarre en accélérant, vue mécanique simplifiée ; ni pannes, ni fuites, ni essais |
 | PC, **EXPERIMENTAL FOR DEVELOPER** | tester | tout : vue technique complète, télémétrie (`G`), curseur « Voir à travers », fuites, incendie, pannes, crash-tests, contrôle technique |
 | Mobile, **téléphone** | jouer | flèches, gaz, frein, frein à main et huit boutons ; image allégée au départ |
 | Mobile, **tablette** | jouer | volant à l'écran, plus de boutons avec leur nom |
@@ -182,6 +182,57 @@ Voitures créées, voiture en cours et dernier endroit sont gardés sur l'appare
 Ces valeurs ne sont pas secrètes : ce sont les règles qui protègent les données. En changeant de version du jeu, garder son `public/firebase-config.js` rempli.
 
 La copie sur Google Drive (bouton dans les réglages) est facultative : activer **Google Drive API** dans le projet Google Cloud du même nom. Sans Firebase, un identifiant client dans `public/google.json` permet aussi d'enregistrer directement sur le Drive.
+
+## Multijoueur
+
+Sur **PC, GENERAL** seulement : ni version optimisée, ni mobile, ni version de test. Quatre joueurs au plus.
+
+1. Chacun se connecte avec son propre compte Google.
+2. L'un ouvre **Échap → Multijoueur → Créer et héberger** et reçoit un code à six chiffres, tiré au hasard.
+3. L'autre ouvre **Échap → Multijoueur**, entre le code, puis **Rejoindre**.
+
+Si le navigateur demande l'accès aux appareils du réseau local, accepter : c'est ce qui permet à deux ordinateurs de la même maison de se parler.
+
+Le nom de chacun flotte au-dessus de sa voiture ; hors de l'image, une flèche au bord de l'écran dit où il est et à quelle distance. **Aller à côté** pose la voiture près de celle d'un ami. L'heure et la météo sont celles de l'hôte, le menu ne met plus le jeu en pause, et l'on peut se toucher.
+
+### À faire une seule fois : autoriser les salons
+
+Tant que ce n'est pas fait, « Créer et héberger » répond que la base refuse.
+
+1. [console.firebase.google.com](https://console.firebase.google.com) → le projet du jeu → **Firestore Database** → onglet **Règles**.
+2. Coller ce bloc juste sous la ligne `match /databases/{database}/documents {`, sans rien effacer d'autre.
+3. **Publier**. Recopier aussi le bloc dans `firestore.rules`, pour que le fichier du projet reste à jour.
+
+```
+    match /salons/{code} {
+      allow get: if request.auth != null;
+      allow create: if request.auth != null && code.matches('^[0-9]{6}$') && request.resource.data.hote == request.auth.uid;
+      allow update: if request.auth != null && resource.data.hote == request.auth.uid && request.resource.data.hote == request.auth.uid;
+      allow delete: if request.auth != null && resource.data.hote == request.auth.uid;
+      match /invites/{uid} {
+        allow read, write: if request.auth != null && request.auth.uid == uid;
+        allow read, write: if request.auth != null && request.auth.uid == get(/databases/$(database)/documents/salons/$(code)).data.hote;
+      }
+    }
+```
+
+### Comment ça marche (`src/net/`)
+
+- **L'hôte est le serveur.** La base Firebase ne sert qu'à se trouver avec le code. Ensuite les jeux se parlent directement, de navigateur à navigateur, et celui de l'hôte fait suivre à chacun les positions des autres.
+- **Le plus d'actualisations possible** : une position part à chaque image calculée, soit 60 à 144 par seconde. Elle pèse 66 octets ; une position perdue n'est jamais attendue, la suivante la remplace.
+- **Un mouvement fluide** : plutôt que de montrer la voiture là où elle était, le jeu calcule où elle est maintenant, avec sa vitesse, sa rotation et le temps qu'a mis le message. Chaque nouvelle position corrige l'écart, qui fond en un dixième de seconde (`net/motion.ts`).
+- **Les voitures sont les vraies** : la fiche de la voiture passe une fois, et chaque jeu la fabrique, avec sa peinture, ses roues, ses feux et le son de son moteur.
+
+### Limites
+
+- **Certains réseaux refusent la liaison directe** : partage de connexion 4G ou 5G, école, entreprise. Le jeu le dit ; il faut alors un autre réseau. Passer partout demanderait un serveur relais, payant.
+- **La partie vit chez l'hôte** : s'il ferme la page, elle s'arrête pour tous.
+- **La circulation et les feux tricolores ne sont pas partagés** : chaque ordinateur fait rouler les siens. Les autres voitures sont donc coupées pendant la partie ; « Chacun la sienne » les remet.
+- Les bosses et la fumée d'une voiture ne se voient que chez son conducteur, et ses phares n'éclairent pas la route chez les autres.
+- Le jeu marque un petit arrêt quand un ami arrive : sa voiture se fabrique.
+- La liaison étant directe, chacun peut connaître l'adresse Internet des autres, et voit leur prénom Google : ne donner le code qu'à des amis.
+
+Un souci ? Échap → **Mesurer ce qui bloque** : la ligne « Multijoueur » dit qui est là, en combien de temps il répond, et combien de positions arrivent par seconde.
 
 ## Volant, pédales et boîte
 

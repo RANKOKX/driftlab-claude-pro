@@ -226,7 +226,7 @@ export class SettingsMenu {
   private readonly sync: (() => void)[] = [];
   private readonly auto = document.createElement('p');
 
-  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; device?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: [HTMLElement, HTMLElement]; diagnose?: () => void } = {}) {
+  constructor(readonly s: Settings, private readonly apply: (s: Settings) => void, private readonly canvas: HTMLCanvasElement, actions: { label: string; run: () => void }[] = [], cloud?: HTMLElement, more: { wheel?: () => void; wheelState?: () => string; version?: () => void; device?: () => void; homing?: { on: () => boolean; set: (on: boolean) => void }; dials?: [HTMLElement, HTMLElement]; diagnose?: () => void; multi?: { el: HTMLElement; render: () => void } } = {}) {
     const { lab, touch } = PLAY;
     this.el.id = 'settings';
     this.el.setAttribute('role', 'dialog');
@@ -242,6 +242,13 @@ export class SettingsMenu {
     head.append(h, close);
     this.el.append(head);
 
+    if (more.multi) {
+      // en tête : c'est ce que l'on vient chercher quand un ami attend
+      const { multi } = more;
+      this.section('Multijoueur');
+      this.el.append(multi.el);
+      this.sync.push(() => multi.render());
+    }
     this.section('Image');
     this.choice('Qualité', 'quality', [...qualities()], () => this.preset());
     this.auto.className = 'hint';

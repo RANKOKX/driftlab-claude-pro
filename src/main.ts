@@ -58,6 +58,8 @@ import { GARAGE_PLACE, GarageSite } from './garage/site';
 import { GarageVisit, HOME } from './garage/visit';
 import { displayOf, hasOption, sheetOf, total, type CarFacts, type Option } from './garage/extras';
 import { Fitting, factsOf } from './garage/fitting';
+import { Double, plotOf, type Solid } from './net/double';
+import { Party, type Sky } from './net/party';
 import { LINES } from './pilot/driver';
 import { behind, drawNear, drawRear, drawScene } from './pilot/guide';
 import { Pilot, SWEEP } from './pilot/pilot';
@@ -86,6 +88,8 @@ import { Hud } from './ui/hud';
 import { icon } from './ui/icons';
 import { Launch } from './ui/launch';
 import { MapPanel } from './ui/mapPanel';
+import { MateTags } from './ui/mateTags';
+import { MultiPanel } from './ui/multiPanel';
 import { PlayHud } from './ui/play';
 import { MODES as DRIVES, type ScreenPage } from './ui/carScreen';
 import { ScreenPanel } from './ui/screenPanel';
@@ -130,6 +134,12 @@ async function boot(): Promise<void> {
   pace.listen();
   try {
     // menu de lancement d'abord : rien de lourd ne tourne, et la version choisie décide de ce qui sera fabriqué
+    /** Partie à plusieurs : sur PC General seulement, et pas en version optimisée. Le ciel de l'hôte vaut pour tous ; `null`, chacun le sien. */
+    let party: Party | null = null;
+    let together: Sky | null = null;
+    /** Circulation que donnent les réglages, et si on la garde pendant une partie : chaque ordinateur fait rouler la sienne. */
+    let folk = 0;
+    let crowd = false;
     const store = new Store();
     const cloud = new Cloud(store, import.meta.env.BASE_URL);
     void cloud.init();
@@ -266,6 +276,7 @@ async function boot(): Promise<void> {
       readBody(curP, curQ);
       prevP.copy(curP);
       prevQ.copy(curQ);
+      party?.teleported();
     };
     vehicle.reset(home.x, home.z, home.yaw, home.y);
     sync();
@@ -497,7 +508,8 @@ async function boot(): Promise<void> {
       city.fine = (lean?.slim ? lean.fine : slim ? 90 : [130, 200, 420][lod]) * (s.distance > 2000 ? 1.5 : 1) * near;
       city.life.detail = (lean?.slim ? lean.cars : [0.35, 0.55, s.distance > 2000 ? 1.4 : 1][lod]) * near;
       city.interiors = lod > 0 && d < 3;
-      city.life.wanted = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : lod === 0 ? 0.75 : 1));
+      folk = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : lod === 0 ? 0.75 : 1));
+      city.life.wanted = party?.active && !crowd ? 0 : folk;
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
       const mega = (gs.renderer.getPixelRatio() ** 2 * window.innerWidth * window.innerHeight) / 1e6;
       pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2, thin: light };
@@ -635,6 +647,7 @@ async function boot(): Promise<void> {
         ...(ink ? [['Écrans de bord', `${ink.card.toFixed(1).replace('.', ',')} ms par la carte graphique, ${ink.core.toFixed(1).replace('.', ',')} ms par le processeur : ${ink.soft ? 'dessinés par le processeur' : 'dessinés par la carte'}`] as const] : []),
         ['Pilote automatique', pilot.report],
         ['Écran de la voiture', deck.report],
+        ...(party ? [['Multijoueur', party.report] as Fact] : []),
         ['Pièces complémentaires', `${fitting.report}${gear.size ? ` ; options : ${[...gear].join(', ')}` : ''} ; boîte ${fitting.facts.box}, ${fitting.facts.gears} rapports`],
         ['Pannes rattrapées', faults.list.length ? faults.list.map((f) => `${f.where} (${f.count} fois) : ${f.text}`).join(' ; ') : 'aucune'],
       ];
@@ -649,17 +662,18 @@ async function boot(): Promise<void> {
     let sky = '';
     let spell = 0;
     const weather = (s: Settings, next?: WeatherName): void => {
-      const name = next ?? (s.weather === 'variable' ? skies.weather.name : s.weather);
-      const key = `${name} ${s.hour}`;
+      const name = (together?.weather as WeatherName | undefined) ?? next ?? (s.weather === 'variable' ? skies.weather.name : s.weather);
+      const hour = (together?.hour as Settings['hour'] | undefined) ?? s.hour;
+      const key = `${name} ${hour}`;
       if (key === sky) return;
       const first = sky === '';
       sky = key;
-      const night = s.hour === 'nuit';
+      const night = hour === 'nuit';
       if (night !== gs.night) {
         gs.setNight(night);
         city.setNight(night);
       }
-      skies.set(name, s.hour === 'nuit' ? skies.hour : s.hour, first);
+      skies.set(name, hour === 'nuit' ? skies.hour : hour, first);
     };
     /** Compteurs à aiguilles ou à écran, et affichage de cet écran, choisis voiture par voiture. */
     const dashes = new DashPicker(() => ({ id: ride.config.id, electric: !!vehicle.power }), (d) => (view.cockpit.gauges = d));
@@ -791,6 +805,177 @@ async function boot(): Promise<void> {
       sun.target = 1;
       window.setTimeout(() => (sun.target = 0), 4200);
     };
+    // ================================================================ partie à plusieurs
+    /** Corps qui suivent les voitures des autres, et voix de leurs moteurs : gardés d'une voiture à l'autre. Ombre au sol de chacune, et sa fiche. */
+    const solids = new Map<string, Solid>();
+    const voices = new Map<number, { sound: Sound; of: Double | null; rest: number }>();
+    const blots = new WeakMap<Double, ContactShadow>();
+    const sheets = new WeakMap<Double, CarConfig>();
+    /** Matières de chacun, à lui seul : avec les miennes, ses phares allumeraient les miens, et sa peinture repeindrait ma voiture. */
+    const stuffs = new Map<number, typeof mats>();
+    /** Voiture d'un autre joueur : fabriquée comme la mienne, un peu plus simple, et posée dans la ville. */
+    const another = (config: unknown, slot: number): Promise<Double> => {
+      const made = queue.then(async () => {
+        const rest = PhysicsWorld.fresh();
+        const own = stuffs.get(slot) ?? createMaterials(gs.renderer.capabilities.getMaxAnisotropy(), 0.5);
+        stuffs.set(slot, own);
+        const dress = legal({ ...ORIGINAL, ...(config as CarConfig) });
+        const grade = MESH.level;
+        const less = Math.min(grade, 3) as Grade;
+        MESH.level = less;
+        const next = await Ride.build({ ...shop, physics: rest, mats: own }, dress).finally(() => {
+          if (MESH.level === less) MESH.level = grade;
+        });
+        const { root, looseWheels, glow } = next.view;
+        // une lampe de plus dans la ville changerait la recette de toutes ses matières
+        const lamps: THREE.Object3D[] = [];
+        root.traverse((o) => {
+          if ((o as THREE.Light).isLight) lamps.push(o);
+          const m = (o as THREE.Mesh).material;
+          for (const q of m ? (Array.isArray(m) ? m : [m]) : []) {
+            q.userData.rank = 0;
+            if (q.transparent) q.forceSinglePass = true;
+          }
+        });
+        for (const l of lamps) l.removeFromParent();
+        const size = Double.size(next.vehicle);
+        const key = `${slot} ${size.map((n) => n.toFixed(1)).join(' ')}`;
+        if (!solids.has(key)) solids.set(key, physics.addDynamicBox([40 * slot, -900, 0], size, 1400).body as unknown as Solid);
+        const d = new Double(next, rest, solids.get(key)!);
+        sheets.set(d, dress);
+        const blot = new ContactShadow();
+        blots.set(d, blot);
+        gs.scene.add(root, looseWheels, glow.floor, blot.group);
+        city.shadow.patch(root, 1);
+        keepScreenColors(root);
+        pipe.prepare(gs.scene, gs.camera, root);
+        const leave = d.dispose.bind(d);
+        d.dispose = () => {
+          glow.floor.removeFromParent();
+          blot.group.removeFromParent();
+          leave();
+        };
+        return d;
+      });
+      queue = made.then(
+        () => undefined,
+        () => undefined,
+      );
+      return made;
+    };
+    if (PLAY.edition === 'general' && !LEAN.on)
+      party = new Party({
+        cloud,
+        car: () => sheet(),
+        sky: () => ({ hour: settings.hour, weather: skies.weather.name }),
+        setSky: (s) => {
+          const known = s && (SKIES as readonly string[]).includes(s.weather) && ['matin', 'jour', 'soir', 'nuit'].includes(s.hour);
+          together = known ? s : null;
+          weather(settings);
+        },
+        build: another,
+        say: (text, ms) => hud.notify(text, ms),
+        changed: () => {
+          city.life.wanted = party?.active && !crowd ? 0 : folk;
+          multi?.render();
+        },
+      });
+    const tags = party && new MateTags();
+    const multi: MultiPanel | null =
+      party &&
+      new MultiPanel({
+        party,
+        login: cloud,
+        near: ({ name, double: d }) => {
+          if (!d?.here) return;
+          // à sa droite, tourné comme lui
+          const [f, r] = [new THREE.Vector3(1, 0, 0).applyQuaternion(d.quat), new THREE.Vector3(0, 0, 1).applyQuaternion(d.quat)];
+          travel({ ...home, name: `À côté de ${name}`, x: d.pos.x + 3.6 * r.x, y: d.floor, z: d.pos.z + 3.6 * r.z, yaw: Math.atan2(-f.z, f.x) });
+          menu.toggle(false);
+        },
+        traffic: {
+          on: () => crowd,
+          set: (on) => {
+            crowd = on;
+            city.life.wanted = party?.active && !crowd ? 0 : folk;
+          },
+        },
+      });
+    if (multi) cloud.listeners.push(() => multi.render());
+    /** Les autres joueurs, à chaque image : leurs voitures à leur place, et la mienne envoyée. */
+    const meet = (dt: number, floor: number): void => {
+      if (!party?.active) return;
+      const now = party.tick(last, dt);
+      for (const d of party.doubles.values()) {
+        d.update(now, dt, gs.camera.position, gs.night);
+        const { vehicle: v, view: q } = d.ride;
+        const blot = blots.get(d)!;
+        blot.group.visible = d.here;
+        q.glow.floor.visible = d.here;
+        if (!d.here) continue;
+        blot.update(v, d.pos, d.quat, d.floor);
+        q.glow.update(dt, v, gs.night, d.pos, d.quat, d.floor);
+      }
+      const { ch, corners, steering, electrical, harness, engine } = vehicle;
+      party.send(
+        {
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          q: [quat.x, quat.y, quat.z, quat.w],
+          v: [ch.vel.x, ch.vel.y, ch.vel.z],
+          steer: (steering.left.phi + steering.right.phi) / 2,
+          spin: [corners[0].omega, corners[1].omega, corners[2].omega, corners[3].omega],
+          rpm: vehicle.rpm,
+          gas: vehicle.throttleEff,
+          brake: vehicle.brakeEff,
+          gear: vehicle.gearbox.targetGear,
+          low: pos.y - floor,
+          lamps: electrical.headlights,
+          left: harness.leftOn || harness.hazard,
+          right: harness.rightOn || harness.hazard,
+          live: engine.ignition,
+          nitro: vehicle.nitroOn,
+          hand: vehicle.handbrakeEff > 0.1,
+          away: visit.active,
+        },
+        now,
+      );
+    };
+    /** Moteur des autres, d'autant plus faible qu'ils sont loin, et étouffé depuis l'habitacle. */
+    const quiet = { ...settings };
+    const outside = { ...ear };
+    const calm = [0, 0, 0, 0];
+    const hearThem = (dt: number, volumes: Settings): void => {
+      for (const [slot, d] of party?.doubles ?? []) {
+        const far = d.here ? d.pos.distanceTo(gs.camera.position) : Infinity;
+        let voice = voices.get(slot);
+        if (!voice && far < 120) voices.set(slot, (voice = { sound: new Sound(), of: null, rest: 0 }));
+        if (!voice) continue;
+        if (voice.of !== d) {
+          voice.of = d;
+          voice.sound.dress(sheets.get(d)!);
+        }
+        if (far > 180) continue;
+        const k = clamp(9 / (far + 5), 0, 1) * (ear.inside ? 0.45 : 0.8);
+        Object.assign(outside, { inside: false, distance: Math.max(far, 3), behind: 0.5 });
+        Object.assign(quiet, volumes, { engineSound: volumes.engineSound * k, effectSound: volumes.effectSound * k * 0.5, citySound: 0 });
+        voice.sound.update(dt, 1, d.ride.vehicle, outside, calm, quiet, false);
+        // la ville, elle, ne s'entend qu'une fois : par mes oreilles
+        const air = voice.sound.city as unknown as Record<'update' | 'weather', (...a: unknown[]) => void> | null;
+        air?.update([], cityEar, d.pos, 0, 0, 0, 1);
+        air?.weather(0, 0, 1, 0, 0, false, 0);
+        voice.rest = 1;
+      }
+      // trop loin, au garage ou parti : sa voix s'éteint, puis ne coûte plus rien
+      for (const [slot, voice] of voices) {
+        const d = party?.doubles.get(slot);
+        if (voice.rest <= 0 || (d && d.here && d.pos.distanceTo(gs.camera.position) <= 180)) continue;
+        voice.rest -= dt;
+        voice.sound.update(dt, 1, vehicle, outside, calm, quiet, true);
+      }
+    };
+
     const menu = new SettingsMenu(settings, applySettings, canvas, [{ label: 'Réparer la voiture', run: repair }], new CloudBox(cloud).el, {
       wheel: () => wheelPage.show(),
       wheelState: () => (!controls.wheel.profile.steer ? 'non réglé' : !controls.wheel.profile.on ? 'désactivé' : !controls.wheel.present ? 'débranché' : { moteur: 'retour de force actif', manette: 'mode manette, sans retour de force', absent: 'branché', impossible: 'branché', 'a activer': 'retour de force à activer', 'sans moteur': 'sans retour de force' }[force.state]),
@@ -800,6 +985,7 @@ async function boot(): Promise<void> {
       homing: { on: () => controls.wheel.profile.recenter, set: (on) => ((controls.wheel.profile.recenter = on), saveProfile(controls.wheel.profile)) },
       dials: [dashes.chips('kind', 'choice', ''), dashes.chips('face', 'choice', '')],
       diagnose: () => void diag.run(),
+      ...(multi ? { multi } : {}),
     });
     /** Qualité d'image, réglable aussi depuis le garage. */
     const levels = new QualityPicker(() => settings.quality, (q) => menu.quality(q));
@@ -859,7 +1045,10 @@ async function boot(): Promise<void> {
       driveFx.onPop = (a) => sound.bang(0.3 + 0.5 * a);
       sound.dress(ride.config);
       gs.attachBeams(view.root, vehicle.plan.lamps.head, vehicle.spec.cgHeight);
-      pipe.shade = (on) => view.shade(on);
+      pipe.shade = (on) => {
+        view.shade(on);
+        for (const d of party?.doubles.values() ?? []) if (d.here) d.ride.view.shade(on);
+      };
       // la voiture est dessinée la première : ce qu'elle cache n'est alors pas calculé
       view.root.traverse((o) => {
         const m = (o as THREE.Mesh).material;
@@ -1022,7 +1211,7 @@ async function boot(): Promise<void> {
         surround.fix(room.env, room.level * 0.95);
         // même point de vue pour une pièce ; recadrage pour une autre voiture
         if (shown === 'accueil' || shown === 'caisse') look(shown);
-        else study(STUDY[shown as keyof typeof STUDY] ?? null);
+        else study(STUDY[shown] ?? null);
         if (studied) view.see.value = 1;
       } else if (sys) setTech(sys);
       else rig.chase();
@@ -1074,7 +1263,7 @@ async function boot(): Promise<void> {
         lumiere: { target: [0, -0.2, 0], az: 48, el: 10, dist: 1.42 * k + 0.4 },
         decor: { target: [0, 1.1, 0], az: 206, el: 9, dist: 13.6 },
       };
-      return at[cat as keyof typeof at] ?? HOME(vehicle);
+      return at[cat] ?? HOME(vehicle);
     };
     /** Gros plan du moment, et secondes avant de reprendre la vue de l'onglet. */
     let close: { key: string; t: number } | null = null;
@@ -1088,7 +1277,7 @@ async function boot(): Promise<void> {
     const approach = async (config: CarConfig): Promise<void> => {
       const wide = framing(shown);
       if (!wide || shown === 'accueil' || shown === 'caisse' || shown === 'decor') return;
-      const sys = STUDY[shown as keyof typeof STUDY];
+      const sys = STUDY[shown];
       const s = (sys && shown !== 'chassis' ? { ...(ui3d.shots[sys] ?? wide), dist: (ui3d.shots[sys] ?? wide).dist * 0.66 } : closeUp(vehicle, sheet(), config, shown)) ?? { ...wide, dist: wide.dist * 0.78 };
       const key = [...s.target, s.az, s.el].map((x) => x.toFixed(1)).join();
       const there = close?.key === key;
@@ -1490,9 +1679,10 @@ async function boot(): Promise<void> {
           }
         }
       }
-      const rate = RATES[rateIdx];
+      const rate = party?.active ? 1 : RATES[rateIdx]; // pas de ralenti à plusieurs : les autres n'y seraient pas
       // menu ouvert : pause en roulant ; à l'arrêt le moteur continue, pour voir l'effet des réglages. Au doigt, l'écran de la voiture cache aussi les commandes
-      const paused = ((menu.open || (PLAY.touch && screen.open)) && Math.abs(vehicle.speed) > 0.8) || maps.open || wheelPage.open;
+      // à plusieurs, le monde ne s'arrête pas : les autres continuent de rouler
+      const paused = party?.active ? false : ((menu.open || (PLAY.touch && screen.open)) && Math.abs(vehicle.speed) > 0.8) || maps.open || wheelPage.open;
       const simDt = paused ? 0 : dt * rate;
       acc += simDt;
       // le pompiste fait couper le moteur pendant le plein, et le relance avant de laisser partir
@@ -1510,7 +1700,7 @@ async function boot(): Promise<void> {
         drive.toggleIgnition = late && !visit.busy && visit.phase !== 'entree' && lively !== vehicle.engine.ignition;
         if (drive.toggleIgnition) kickAt = now;
       }
-      let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: 1, toggleIgnition: false } : stations.hold ? { ...keep(drive), throttle: 0, brake: 0.5, handbrake: 1, steer: 0, shiftUp: false, shiftDown: false } : keep(drive);
+      let input: DriveInputs = visit.active ? visit.inputs(drive) : menu.open || maps.open ? { ...drive, throttle: 0, brake: 0.4, steer: 0, clutch: 0, handbrake: party?.active && Math.abs(vehicle.speed) > 1 ? 0 : 1, toggleIgnition: false } : stations.hold ? { ...keep(drive), throttle: 0, brake: 0.5, handbrake: 1, steer: 0, shiftUp: false, shiftDown: false } : keep(drive);
       // la carte s'est peut-être refermée d'elle-même après le choix ; sinon, c'est fait ici, et le choix abandonné est oublié
       if (picked && maps.open) maps.toggle(false);
       picked = false;
@@ -1530,6 +1720,7 @@ async function boot(): Promise<void> {
         prevQ.copy(curQ);
         visit.pull();
         vehicle.step(PHYSICS_DT, input);
+        if (party?.active) for (const d of party.doubles.values()) d.push(PHYSICS_DT, plotOf(vehicle, curP, curQ));
         physics.step();
         readBody(curP, curQ);
         // les actions ponctuelles (changement de rapport, contact) ne sont appliquées qu'une fois
@@ -1601,6 +1792,7 @@ async function boot(): Promise<void> {
       const floor = hall ? ROOM.y : low < Infinity ? low : Math.max(city.floor(pos.x, pos.z), pos.y - 6);
       fx.ground = shards.ground = floor;
       contact.update(vehicle, pos, quat, floor);
+      faults.run('autres joueurs', () => meet(dt, floor));
       view.cockpit.screenRate = screen.open ? 14 : rig.mode === 1 ? 10 : light ? 0.5 : 3;
       view.glow.update(dt, vehicle, gs.night || hall, pos, quat, floor);
       // tombée à l'eau ou sortie du monde
@@ -1676,6 +1868,7 @@ async function boot(): Promise<void> {
       ear.behind = ear.distance > 0.1 ? 0.5 - 0.5 * clamp(gs.camera.position.clone().sub(pos).normalize().dot(vehicle.ch.fwd), -1, 1) : 0.5;
       const volumes = heard();
       sound.update(dt, rate, vehicle, ear, bangs, volumes, paused);
+      if (party?.active || voices.size) faults.run('son des autres joueurs', () => hearThem(dt, volumes));
       if (sound.city) {
         cityEar.pos.copy(gs.camera.position);
         cityEar.right.set(1, 0, 0).applyQuaternion(gs.camera.quaternion);
@@ -1690,6 +1883,7 @@ async function boot(): Promise<void> {
       }
       diag.mark('ecran');
       gs.camera.updateMatrixWorld();
+      if (party) tags?.update(party.mates, gs.camera, pos, !menu.open && !maps.open && !visit.active && !tech);
       if (settings.weather === 'variable' && !hall && (spell -= simDt) < 0) {
         // un temps en appelle un autre, sans sauter du grand soleil à l'orage
         const after: Record<WeatherName, WeatherName[]> = { clair: ['nuageux', 'nuageux', 'brume'], nuageux: ['clair', 'pluie', 'pluie'], brume: ['clair', 'nuageux'], pluie: ['orage', 'nuageux', 'brume'], orage: ['pluie', 'nuageux'] };
@@ -1913,6 +2107,7 @@ async function boot(): Promise<void> {
       setRate: (i: number) => (rateIdx = i),
       travel,
       pilot,
+      party,
       maps,
       driveFx,
       fx,
