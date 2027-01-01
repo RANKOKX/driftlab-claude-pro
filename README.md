@@ -22,7 +22,7 @@ Le programme n'est pas signé : au premier lancement, Windows affiche « Windows
 
 ## Menu de lancement et versions
 
-À l'arrivée, le jeu propose la connexion Google, puis **PC** ou **Version mobile**.
+À l'arrivée, le jeu propose la connexion Google, puis **PC**, **Version mobile** ou **Version optimisée**.
 
 | Version | Pour qui | Ce qui change |
 |---|---|---|
@@ -30,8 +30,29 @@ Le programme n'est pas signé : au premier lancement, Windows affiche « Windows
 | PC, **EXPERIMENTAL FOR DEVELOPER** | tester | tout : vue technique complète, télémétrie (`G`), curseur « Voir à travers », fuites, incendie, pannes, crash-tests, contrôle technique |
 | Mobile, **téléphone** | jouer | flèches, gaz, frein, frein à main et huit boutons ; image allégée au départ |
 | Mobile, **tablette** | jouer | volant à l'écran, plus de boutons avec leur nom |
+| **Optimisée** | les appareils que les autres versions font ramer | le jeu entier, garage et vue mécanique compris, avec trois qualités à elle : Bas, Moyen, Haut |
 
-La physique est la même partout. La dernière version jouée est proposée en premier ; « Changer de version » est en bas des réglages. Lien direct : `?version=general`, `labo`, `telephone` ou `tablette`.
+La physique est la même partout. La dernière version jouée est proposée en premier ; « Changer de version » est en bas des réglages. Lien direct : `?version=general`, `labo`, `telephone`, `tablette` ou `optimisee` (et `&qualite=bas`, `moyen` ou `haut`).
+
+### Version optimisée
+
+C'est la version GENERAL, téléphone ou tablette, choisie d'après l'appareil, entièrement allégée (`ui/lean.ts`). Ses réglages sont gardés à part. **Haut** est la qualité Basse des autres versions ; les deux autres sont en dessous.
+
+| | Pixels calculés, au plus | Textures | Tôle peinte | Circulation au départ (PC) |
+|---|---|---|---|---|
+| Haut | 2,1 millions | simples | 8 580 points | normale |
+| Moyen | 0,9 million | réduites de moitié | 7 532 | calme |
+| Bas | 0,45 million | réduites de moitié | 6 288 | aucune |
+
+Au doigt, la tôle est celle de la version mobile dans les trois. Dans toute la version, les images de la voiture naissent deux fois plus petites, et trente images par seconde sont admises si elles sont régulières. Une ligne réglée à la main (Réglages → Image) part de la qualité choisie et y reste attachée.
+
+### Images de chargement
+
+`public/chargement/1.webp` à `10.webp`, et la même en petit (`1-petit.webp`…) pour les petits écrans. Elles passent toutes, dans le désordre, avant qu'une seule ne revienne ; la 4 sert aussi à l'ouverture de la vue mécanique. Pour en changer une, la remplacer sous le même nom : 16/9, sujet un peu à droite, coin bas gauche sombre (le titre y est).
+
+### Petits écrans
+
+La page ne se zoome pas (`ui/noZoom.ts`) : ni à deux doigts, ni d'un double appui, ni avec Ctrl et la molette ; Ctrl + 0 remet toujours la taille normale. Une fenêtre plus grande que l'écran est réduite et recentrée, avec un bouton pour la fermer toujours visible (`ui/fit.ts`) : c'est le cas de l'écran de la voiture sur un téléphone.
 
 ## Garage
 
@@ -53,7 +74,7 @@ Un bâtiment de 76 × 44 m au bord du boulevard, 60 m après le départ, avec qu
 
 ## Écran de la voiture
 
-L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, ou touche `ù` (bouton **Écran**) pour l'avoir en grand. Contact coupé, il attend avec un bouton **Démarrer**.
+L'écran au milieu du tableau de bord se touche : clic dans la vue intérieure, ou touche `ù` (bouton **Écran**) pour l'avoir en grand. Sur téléphone et tablette, il prend la place des commandes, et le jeu se met en pause si la voiture roule ; la croix en haut à droite, ou un appui à côté, le ferme. Contact coupé, il attend avec un bouton **Démarrer**.
 
 - **Conduite** : éco, confort ou sport, sur toutes les voitures (touche `*`). Le mode change la réponse de la pédale, les passages de rapports, l'assistance de direction, la récupération, les aides et le son ; les LED prennent sa couleur si la voiture en est équipée.
 - **Énergie** : une hybride choisit entre recharge, électrique ou les deux, avec les flux en direct ; les autres voient leur puissance et leur consommation.
@@ -162,7 +183,7 @@ Chaque qualité a son nombre de points, donc de plis possibles, et son moteur so
 | Minimale | 7 532 | 41 127 | 46 511 | 19 cm | petit |
 | Mobile | 6 288 | 32 720 | 34 375 | 30 cm | petit |
 
-Chaque point est recalculé quand la tôle se froisse. Sous la qualité haute, ceux qui ne changent presque rien à la forme ni aux reflets sont retirés à la fabrication (`render/thin.ts`). Le moteur simplifié est un seul maillage, qui se froisse avec le reste (`render/bay.ts`). Le calcul de la voiture, lui, ne change pas. Roues, disques, étriers et plaquettes restent partout.
+Chaque point est recalculé quand la tôle se froisse. Sous la qualité haute, ceux qui ne changent presque rien à la forme ni aux reflets sont retirés à la fabrication (`render/thin.ts`). Le moteur simplifié est un seul maillage, qui se froisse avec le reste (`render/bay.ts`). Le calcul de la voiture, lui, ne change pas. Roues, disques, étriers et plaquettes restent partout. Vus de la route, les pneus ont eux aussi leur nombre de facettes par palier : 1 344 triangles chacun sur mobile, 2 880 en basse, 12 288 en haute (`render/evenTire.ts`).
 
 En vue mécanique et au garage, toutes les vraies pièces sont là, dans toutes les qualités. Le garage garde la qualité d'image choisie, réglable dans sa barre du haut.
 

@@ -3,10 +3,12 @@ import type { Cloud } from '../save/cloud';
 import type { Store } from '../save/store';
 import { CloudBox } from './cloudBox';
 import { EDITIONS, askedEdition, keepEdition, lastEdition, type Edition } from './edition';
+import { room, settle, type Area } from './fit';
 import { icon } from './icons';
+import { LEVELS, advised, askedLean, leanEdition, startLean, wasLean, type Level } from './lean';
 import { padName } from '../input/wheel';
 
-type Step = 'accueil' | 'pc' | 'mobile';
+type Step = 'accueil' | 'pc' | 'mobile' | 'optimisee';
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...kids: (Node | string)[]): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -21,9 +23,25 @@ const button = (cls: string, act: () => void, ...kids: (Node | string)[]): HTMLB
   return b;
 };
 
+/** Pictogramme dessiné ici, du même trait que les autres. */
+const glyph = (lines: string): Element => {
+  let e: Element = icon('volant').cloneNode(false) as Element;
+  if (!(e instanceof SVGSVGElement)) {
+    e = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [k, v] of Object.entries({ class: 'ico', width: '28', height: '28', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) e.setAttribute(k, v);
+  }
+  e.setAttribute('viewBox', '0 0 24 24');
+  e.innerHTML = lines;
+  return e;
+};
+const BOLT = '<path d="M13 3 5 13.5h6L10 21l8.5-10.5h-6.2z"/>';
+/** Une, deux ou trois barres pleines. */
+const bars = (n: number): string => [0, 1, 2].map((i) => `<path d="M${6 + 6 * i} 19v-${5 + 4.5 * i}"${i < n ? ' stroke-width="3.2"' : ' opacity=".3"'}/>`).join('');
+
 /**
- * Menu de lancement : compte Google, puis PC (General ou Experimental for developer) ou Mobile (téléphone ou tablette). Rien de lourd n'est
- * encore chargé : les boutons répondent tout de suite, et le jeu se fabrique ensuite pour la version choisie.
+ * Menu de lancement : compte Google, puis PC (General ou Experimental for developer), Mobile (téléphone ou tablette), ou la version optimisée, pour tous les
+ * appareils, avec ses trois qualités. Rien de lourd n'est encore chargé : les boutons répondent tout de suite, et le jeu se fabrique ensuite pour la
+ * version choisie.
  */
 export class Launch {
   private readonly root = el('main');
@@ -52,9 +70,14 @@ export class Launch {
 
   /** Demande la version ; se résout quand le joueur a choisi. */
   ask(): Promise<Edition> {
-    const direct = askedEdition();
-    if (direct) return Promise.resolve(direct);
+    const lean = askedLean();
+    const direct = lean === undefined ? askedEdition() : leanEdition();
+    if (direct) {
+      startLean(lean);
+      return Promise.resolve(direct);
+    }
     document.body.append(this.root);
+    window.addEventListener('resize', this.fit);
     this.render();
     this.renderAccount();
     // un volant n'apparaît qu'après un appui sur un de ses boutons : on guette
@@ -67,6 +90,7 @@ export class Launch {
         window.clearInterval(this.spy);
         keepEdition(e);
         window.removeEventListener('keydown', this.key);
+        window.removeEventListener('resize', this.fit);
         this.root.classList.add('gone');
         window.setTimeout(() => this.root.remove(), 450);
         ok(e);
@@ -80,8 +104,42 @@ export class Launch {
     this.stage.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   }
 
-  /** Téléphone et tablette passent en plein écran : le geste du joueur est nécessaire pour l'obtenir. */
-  private pick(e: Edition): void {
+  /** Petit écran : les versions se mettent côte à côte, puis perdent leur explication ; en dernier, l'ensemble est montré un peu plus petit. */
+  private readonly fit = (): void => {
+    const { root, stage } = this;
+    if (!root.isConnected) return;
+    const col = root.querySelector<HTMLElement>('.l-col')!;
+    for (const k of ['scale', 'translate', 'transform-origin', 'width', 'max-width']) col.style.removeProperty(k);
+    root.classList.remove('l-tight', 'l-bare');
+    stage.style.setProperty('--n', String(stage.querySelectorAll('.l-card:not(.l-wide)').length));
+    // ce qui se lit et se touche : la colonne elle-même peut être plus haute que l'écran sans que rien n'en sorte
+    const content = (): Area => {
+      const list = [...col.querySelectorAll('.l-title, .l-stage > *, .l-account > *')].map((q) => q.getBoundingClientRect()).filter((r) => r.height > 0);
+      return { left: Math.min(...list.map((r) => r.left)), top: Math.min(...list.map((r) => r.top)), right: Math.max(...list.map((r) => r.right)), bottom: Math.max(...list.map((r) => r.bottom)) };
+    };
+    const over = (): boolean => {
+      root.scrollTop = 0;
+      const [r, a] = [content(), room(0)];
+      return r.top < -1 || r.bottom > a.bottom + 1 || r.right > a.right + 1;
+    };
+    if (!over()) return;
+    // côte à côte, elles ont besoin de toute la largeur
+    Object.assign(col.style, { width: `${Math.min(880, room(16).right - col.getBoundingClientRect().left)}px`, maxWidth: 'none' });
+    root.classList.add('l-tight');
+    if (!over()) return;
+    root.classList.add('l-bare');
+    // le mode d'emploi de la connexion Google est long : on le fait défiler, plutôt que de tout rendre illisible
+    if (this.details || !over()) return;
+    col.style.transformOrigin = '0 50%';
+    settle(col, [room(6)], 0.7, content);
+  };
+
+  /**
+   * Téléphone et tablette passent en plein écran : le geste du joueur est nécessaire pour l'obtenir.
+   * @param lean version optimisée : sa qualité, ou `null` pour reprendre la dernière.
+   */
+  private pick(e: Edition, lean?: Level | null): void {
+    startLean(lean);
     if (e === 'telephone' || e === 'tablette') {
       const d = document.documentElement;
       void d
@@ -92,8 +150,8 @@ export class Launch {
     this.done(e);
   }
 
-  private card(name: string, title: string, text: string, act: () => void, tag = ''): HTMLButtonElement {
-    return button('l-card', act, icon(name), el('span', 'l-txt', el('b', '', title), el('small', '', text)), ...(tag ? [el('em', '', tag)] : []));
+  private card(sign: string | Element, title: string, text: string, act: () => void, tag = ''): HTMLButtonElement {
+    return button('l-card', act, typeof sign === 'string' ? icon(sign) : sign, el('span', 'l-txt', el('b', '', title), el('small', '', text)), ...(tag ? [el('em', '', tag)] : []));
   }
 
   private render(): void {
@@ -102,14 +160,18 @@ export class Launch {
     const back = button('l-link', () => this.go('accueil'), '← Retour');
     if (this.step === 'accueil') {
       const last = lastEdition();
+      const light = wasLean();
       const coarse = window.matchMedia('(pointer: coarse)').matches;
       const car = this.store.current.name;
       const pc = this.card('ecran', 'PC', 'Clavier, manette ou volant', () => this.go('pc'));
       const mob = this.card('tactile', 'Version mobile', 'Boutons à l’écran, pour téléphone ou tablette', () => this.go('mobile'));
+      const opt = this.card(glyph(BOLT), 'Version optimisée', 'Pour tous les appareils : le jeu entier et son garage, en bien plus léger', () => this.go('optimisee'));
+      opt.classList.add('l-wide');
       s.replaceChildren(
-        ...(last ? [button('l-resume', () => this.pick(last), el('span', '', 'Reprendre'), el('small', '', `${EDITIONS[last].short} · ${car}`))] : []),
+        ...(last ? [button('l-resume', () => this.pick(last, light ? null : undefined), el('span', '', 'Reprendre'), el('small', '', `${light ? 'Version optimisée' : EDITIONS[last].short} · ${car}`))] : []),
         el('h2', '', 'Sur quoi joues-tu ?'),
         ...(coarse ? [mob, pc] : [pc, mob]),
+        opt,
       );
     } else if (this.step === 'pc') {
       s.replaceChildren(
@@ -119,6 +181,13 @@ export class Launch {
         this.card('labo', 'EXPERIMENTAL FOR DEVELOPER', 'Tout est ouvert : télémétrie (G), curseur de transparence, fuites, pannes, crash-tests, contrôle technique.', () => this.pick('labo'), 'Pour tester'),
         this.wheelLink,
       );
+    } else if (this.step === 'optimisee') {
+      const best = advised();
+      s.replaceChildren(
+        back,
+        el('h2', '', 'Version optimisée : quelle qualité ?'),
+        ...LEVELS.map(({ id, name, says }, i) => this.card(glyph(bars(i + 1)), name, says, () => this.pick(leanEdition(), id), id === best ? 'Conseillé ici' : '')),
+      );
     } else {
       s.replaceChildren(
         back,
@@ -127,6 +196,7 @@ export class Launch {
         this.card('tablette', 'Tablette', 'Un grand volant et plus de commandes sous la main.', () => this.pick('tablette')),
       );
     }
+    this.fit();
   }
 
   private renderAccount(): void {
@@ -152,5 +222,6 @@ export class Launch {
       default:
         a.replaceChildren(button('l-google', () => void drive.connect(), drive.wanted ? 'Reprendre la connexion Google' : 'Se connecter avec Google'), line(drive.state === 'erreur' ? drive.message : 'Pour retrouver tes voitures et ton dernier endroit partout.'));
     }
+    this.fit();
   }
 }

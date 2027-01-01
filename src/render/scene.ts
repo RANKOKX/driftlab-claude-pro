@@ -91,14 +91,8 @@ export class GameScene {
     this.light();
   }
 
-  /**
-   * Netteté de l'image : part de la définition de l'écran. @param budget millions de pixels calculés, au plus, sur un écran très dense ; jamais moins d'un
-   * pixel calculé par pixel de page, sinon l'image agrandie devient floue.
-   */
-  setSharpness(k: number, budget = 4): void {
-    const area = Math.max(window.innerWidth * window.innerHeight, 1);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const r = Math.min(dpr, Math.max(1, Math.sqrt((budget * 1e6) / area))) * k;
+  /** Pixels de l'image finale par pixel de page (voir `density` dans `ui/settings.ts`). */
+  setDensity(r: number): void {
     if (Math.abs(r - this.renderer.getPixelRatio()) > 0.01) this.renderer.setPixelRatio(r);
   }
 

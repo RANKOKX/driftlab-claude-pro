@@ -2,12 +2,15 @@ import type { TouchSteer } from '../input/touch';
 import type { Rhythm } from '../render/pace';
 import type { Hour, WeatherName } from '../render/weather';
 import { EDITIONS, PLAY } from './edition';
-import { QUALITIES } from './qualityPicker';
+import { LEAN, THRIFT, type Level, type Thrift } from './lean';
+import { qualities } from './qualityPicker';
 
 /** Réglages du jeu : gardés dans le navigateur, appliqués aussitôt. */
 export interface Settings {
   /** Préréglage choisi ; « perso » dès qu'une ligne d'image est changée à la main. */
-  quality: 'auto' | 'mini' | 'basse' | 'moyenne' | 'haute' | 'ultra' | 'perso';
+  quality: 'auto' | 'mini' | 'basse' | 'moyenne' | 'haute' | 'ultra' | 'perso' | Level;
+  /** Version optimisée : sa qualité, gardée aussi quand une ligne est changée à la main. */
+  lean: Level;
   /** Netteté : part de la définition de l'écran (0,5 à 1). */
   sharpness: number;
   /** Textures : 0 simples, 1 moyennes, 2 fines, 3 très fines (définition des images, relief, richesse des sols et des murs). */
@@ -66,6 +69,7 @@ export interface Settings {
 
 export const DEFAULTS: Settings = {
   quality: 'auto',
+  lean: 'moyen',
   sharpness: 1,
   textures: 2,
   steady: true,
@@ -111,6 +115,16 @@ export const PRESETS: Record<'mini' | 'basse' | 'moyenne' | 'haute' | 'ultra', P
   ultra: { sharpness: 1, textures: 3, shadows: 3, distance: 2600, details: 2, mirrors: true, ao: 2, bloom: true, edges: 2, reflections: 2, volumes: 2, gpuParticles: true },
 };
 export type PresetName = keyof typeof PRESETS;
+/** Les trois qualités de la version optimisée. « Haut » est la qualité Basse, ligne pour ligne. */
+export const LEAN_PRESETS: Record<Level, Preset & Pick<Settings, 'traffic'>> = {
+  bas: { ...PRESETS.mini, traffic: 0 },
+  moyen: { ...PRESETS.mini, traffic: 1 },
+  haut: { ...PRESETS.basse, traffic: 2 },
+};
+/** Sur un téléphone ou une tablette, pas plus de circulation au départ que dans la version mobile. */
+const leanPreset = (l: Level): Partial<Settings> => ({ ...LEAN_PRESETS[l], ...(PLAY.touch ? { traffic: Math.min(LEAN_PRESETS[l].traffic, PLAY.edition === 'tablette' ? 1 : 0) as 0 | 1 } : {}), quality: l, lean: l });
+/** Ce que la version optimisée épargne en plus ; `null` dans les autres versions. */
+export const thrift = (s: Settings): Thrift | null => (LEAN.on ? THRIFT[s.lean] : null);
 
 /** Préréglage que la qualité automatique prend au départ, d'après la carte graphique lue par le navigateur. */
 let base: PresetName = 'moyenne';
@@ -122,24 +136,31 @@ export function setBase(tier: 0 | 1 | 2): PresetName {
  * Nombre de pixels envoyés à l'écran, au plus (en millions), pour les écrans très denses. Un écran 1080p en compte 2,1 et un 1440p 3,7. Au-delà (4K,
  * Retina), l'image garde au moins un pixel par pixel de page.
  */
-export const PIXELS: Record<Settings['quality'], number> = { auto: 2.4, mini: 2.1, basse: 2.1, moyenne: 2.4, haute: 3.8, ultra: 8.4, perso: 8.4 };
+const PIXELS: Record<Exclude<Settings['quality'], Level>, number> = { auto: 2.4, mini: 2.1, basse: 2.1, moyenne: 2.4, haute: 3.8, ultra: 8.4, perso: 8.4 };
 /**
  * Nombre de pixels vraiment calculés, au plus (en millions) ; la dernière passe agrandit ensuite l'image à la taille de l'écran. Sans cette limite, la même
  * qualité demandait deux fois plus de travail à un écran 1440p qu'à un 1080p, et quatre fois plus à un 4K : une tour ramait là où un portable passait.
  */
 const WORK: Record<PresetName, number> = { mini: 1.1, basse: 2.1, moyenne: 2.6, haute: 6, ultra: 99 };
+/** Pixels de l'image finale par pixel de page. Seules les deux premières qualités de la version optimisée descendent sous un : le navigateur agrandit le reste. */
+export function density(s: Settings): number {
+  const lean = thrift(s);
+  const area = Math.max(window.innerWidth * window.innerHeight, 1);
+  const r = Math.sqrt(((lean ? lean.pixels : PIXELS[s.quality as keyof typeof PIXELS]) * 1e6) / area);
+  return Math.min(window.devicePixelRatio || 1, 2, lean?.slim ? Math.max(0.5, r) : Math.max(1, r));
+}
 /** Netteté réelle (part de la définition de l'écran) : celle du réglage, moins ce que la qualité choisie épargne sur un très grand écran. */
 export function share(s: Settings): number {
   if (s.quality === 'perso') return s.sharpness;
+  const lean = thrift(s);
   const area = Math.max(window.innerWidth * window.innerHeight, 1);
-  const dense = Math.min(window.devicePixelRatio || 1, 2, Math.max(1, Math.sqrt((PIXELS[s.quality] * 1e6) / area)));
-  const most = WORK[s.quality === 'auto' ? (PLAY.touch ? 'basse' : base) : s.quality];
+  const most = lean ? lean.work : WORK[s.quality === 'auto' ? (PLAY.touch ? 'basse' : base) : (s.quality as PresetName)];
   // la qualité minimale calcule toujours une image un peu plus petite, même dans une petite fenêtre
-  return Math.min(s.quality === 'mini' ? 0.75 : s.sharpness, Math.sqrt((most * 1e6) / (area * dense * dense)));
+  return Math.min(s.quality === 'mini' ? 0.75 : (lean?.share ?? s.sharpness), Math.sqrt((most * 1e6) / (area * density(s) ** 2)));
 }
 
-/** Chaque genre d'appareil garde ses réglages : essayer la version mobile sur un ordinateur ne change pas ceux du PC. */
-const key = (): string => (PLAY.touch ? `driftlab-reglages-${PLAY.edition}` : 'driftlab-reglages');
+/** Chaque version et chaque genre d'appareil gardent leurs réglages : essayer la version mobile sur un ordinateur ne change pas ceux du PC. */
+const key = (): string => `driftlab-reglages${LEAN.on ? '-optimisee' : ''}${PLAY.touch ? `-${PLAY.edition}` : ''}`;
 /** Départ de chaque version : un téléphone n'a pas la carte graphique d'un PC, et General montre d'abord la route. */
 const defaults = (): Settings => {
   const s = { ...DEFAULTS };
@@ -147,6 +168,7 @@ const defaults = (): Settings => {
   if (PLAY.edition === 'telephone') Object.assign(s, PRESETS.mini, { quality: 'auto', sharpness: 0.8, traffic: 0, touchSteer: 'fleches' });
   else if (PLAY.edition === 'tablette') Object.assign(s, PRESETS.basse, { quality: 'auto', sharpness: 0.85, traffic: 1, touchSteer: 'volant' });
   else Object.assign(s, PRESETS[base]);
+  if (LEAN.on) Object.assign(s, leanPreset(LEAN.pick ?? s.lean));
   return s;
 };
 
@@ -157,6 +179,8 @@ export function loadSettings(): Settings {
     // on ne garde que ce qui a encore le bon type : un vieux réglage ne peut pas casser le jeu
     for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) if (typeof raw[k] === typeof DEFAULTS[k]) (s[k] as unknown) = raw[k];
     // un préréglage est toujours pris dans sa version du jour ; les anciens baissaient la netteté, ce que plus aucun ne fait
+    if (LEAN.on) return leaner(s);
+    if (s.quality in LEAN_PRESETS) s.quality = 'auto';
     if (s.quality in PRESETS) Object.assign(s, PRESETS[s.quality as PresetName]);
     else if (s.quality === 'auto') {
       const d = defaults();
@@ -168,6 +192,18 @@ export function loadSettings(): Settings {
   } catch {
     return defaults();
   }
+}
+
+/** Version optimisée : la qualité demandée au lancement l'emporte ; sinon, la dernière, avec les lignes réglées à la main. */
+function leaner(s: Settings): Settings {
+  const { traffic } = s;
+  const fresh = LEAN.pick !== null && (LEAN.pick !== s.lean || s.quality !== LEAN.pick);
+  if (LEAN.pick) s.lean = LEAN.pick;
+  if (!(s.lean in LEAN_PRESETS)) s.lean = DEFAULTS.lean;
+  if (!fresh && s.quality === 'perso') return s;
+  // la circulation se règle à part : celle que le joueur a choisie dans cette qualité est gardée
+  Object.assign(s, leanPreset(s.lean), fresh ? {} : { traffic });
+  return s;
 }
 
 /** Version des réglages enregistrés : 2, la netteté ne baisse plus d'elle-même ; 3, mobile allégé. */
@@ -207,7 +243,7 @@ export class SettingsMenu {
     this.el.append(head);
 
     this.section('Image');
-    this.choice('Qualité', 'quality', [...QUALITIES], () => this.preset());
+    this.choice('Qualité', 'quality', [...qualities()], () => this.preset());
     this.auto.className = 'hint';
     this.el.append(this.auto);
     if (more.diagnose) {
@@ -240,7 +276,8 @@ export class SettingsMenu {
     this.toggleRow('Éclat autour des lumières vives', 'bloom', custom);
     this.toggleRow('Particules par la carte graphique', 'gpuParticles', custom);
 
-    this.hint('Chaque qualité a son nombre de plis dans la tôle et son moteur sous le capot : petit en Minimale, moyen en Basse, grand en Moyenne, le vrai en Haute et en Ultra. En vue mécanique et au garage, toutes les vraies pièces sont là dans toutes les qualités. Minimale et Basse simplifient aussi le décor, l’habitacle et la lumière.');
+    if (LEAN.on) this.hint('Version optimisée : Haut vaut la qualité Basse des autres versions. Moyen et Bas calculent une image plus petite, puis l’agrandissent, avec des textures et une voiture plus simples. Tout le jeu est là, garage et vue mécanique compris.');
+    else this.hint('Chaque qualité a son nombre de plis dans la tôle et son moteur sous le capot : petit en Minimale, moyen en Basse, grand en Moyenne, le vrai en Haute et en Ultra. En vue mécanique et au garage, toutes les vraies pièces sont là dans toutes les qualités. Minimale et Basse simplifient aussi le décor, l’habitacle et la lumière.');
     this.hint('Sur un écran 1440p ou 4K, ces qualités calculent à peu près autant de pixels que sur un écran 1080p, puis agrandissent l’image. La netteté réelle est affichée ci-dessus.');
     this.choice('Cadence', 'pace', [['auto', 'Régulière'], ['max', 'Sans attente']]);
     this.hint('Régulière : chaque image passe à l’écran à son heure, avec une image d’avance si l’ordinateur en a besoin. Sans attente : tout de suite, mais des saccades peuvent se voir.');
@@ -320,7 +357,7 @@ export class SettingsMenu {
     }
     if (more.version) {
       this.section('Version du jeu');
-      const r = this.row(EDITIONS[PLAY.edition].short);
+      const r = this.row(LEAN.on ? 'Version optimisée' : EDITIONS[PLAY.edition].short);
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = 'Changer de version';
@@ -373,6 +410,7 @@ export class SettingsMenu {
   /** Règle chaque ligne d'image d'après la qualité choisie. */
   private preset(): void {
     const q = this.s.quality;
+    if (q in LEAN_PRESETS) Object.assign(this.s, leanPreset(q as Level));
     if (q in PRESETS) Object.assign(this.s, PRESETS[q as PresetName]);
     if (q === 'auto') Object.assign(this.s, PLAY.touch ? { ...defaults(), ...this.keepPlay() } : PRESETS[base]);
   }

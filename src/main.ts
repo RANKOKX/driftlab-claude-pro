@@ -62,7 +62,10 @@ import { CloudBox } from './ui/cloudBox';
 import { DashPicker } from './ui/dashPicker';
 import { Diagnostic, type Fact } from './ui/diagnostic';
 import { Loading } from './ui/loading';
-import { QUALITIES, QualityPicker } from './ui/qualityPicker';
+import { PanelFit } from './ui/fit';
+import { LEAN } from './ui/lean';
+import { lockZoom } from './ui/noZoom';
+import { QualityPicker, qualities } from './ui/qualityPicker';
 import { DriveBar } from './ui/driveBar';
 import { FaultNote } from './ui/faultNote';
 import { PLAY, startEdition } from './ui/edition';
@@ -78,7 +81,7 @@ import { FillCard } from './ui/fillCard';
 import { Stations } from './city/stations';
 import { portsOf, type PortKind } from './sim/ports';
 import { SeeBar } from './ui/seeBar';
-import { PIXELS, SettingsMenu, loadSettings, setBase, share, type Settings } from './ui/settings';
+import { SettingsMenu, density, loadSettings, setBase, share, thrift, type Settings } from './ui/settings';
 import { RATES, TechUi, viewsOf } from './ui/techUi';
 import { WheelNote } from './ui/wheelNote';
 import { WheelSetup } from './ui/wheelSetup';
@@ -87,10 +90,12 @@ const SKIES: WeatherName[] = ['clair', 'nuageux', 'brume', 'pluie', 'orage'];
 
 const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-/** Téléphone, tablette et qualité minimale : tout ce qui peut l'être est encore réduit de moitié. */
-const slimmed = (s: Settings): boolean => PLAY.touch || s.quality === 'mini';
+/** Téléphone, tablette, qualité minimale et version optimisée : tout ce qui peut l'être est encore réduit de moitié. */
+const slimmed = (s: Settings): boolean => PLAY.touch || s.quality === 'mini' || !!thrift(s)?.slim;
 /** Finesse de la carrosserie, et taille du moteur sous le capot : un palier par qualité (voir `thin.ts` et `bay.ts`). */
 const fineness = (s: Settings): Grade => {
+  const lean = thrift(s);
+  if (lean) return PLAY.touch ? 0 : lean.mesh;
   // téléphone et tablette : le strict nécessaire, et à peine plus si le joueur demande mieux
   if (PLAY.touch) return s.quality === 'auto' || s.details === 0 ? 0 : s.details === 1 ? 1 : 2;
   const own: Partial<Record<Settings['quality'], Grade>> = { mini: 1, basse: 2, moyenne: 3, haute: 4, ultra: 5 };
@@ -101,6 +106,7 @@ const count = (n: number): string => Math.round(n).toLocaleString('fr-FR');
 const heavy = (s: Settings): string => `${s.textures} ${slimmed(s)} ${fineness(s)}`;
 
 async function boot(): Promise<void> {
+  lockZoom();
   const canvas = document.getElementById('c') as HTMLCanvasElement;
   const loading = new Loading();
   const load = async (text: string, part: number): Promise<void> => {
@@ -130,10 +136,13 @@ async function boot(): Promise<void> {
     const wheelPage = new WheelSetup(controls.wheel, force, () => canvas.focus());
     startEdition(await new Launch(cloud, store, () => wheelPage.show(), () => controls.wheel.newcomer()?.id ?? '').ask());
 
-    pace.least = PLAY.touch ? 28 : 47;
+    /** Téléphone, tablette ou version optimisée : images de départ deux fois plus petites, et trente images par seconde suffisent si elles sont régulières. */
+    const small = PLAY.touch || LEAN.on;
+    loading.picture();
+    pace.least = small ? 28 : 47;
     await load('Chargement de la physique…', 0.06);
     const physics = await PhysicsWorld.create();
-    const gs = new GameScene(canvas, PLAY.touch);
+    const gs = new GameScene(canvas, small);
     const clock = new GpuClock(gs.renderer);
     // comment confier les écrans de bord à la carte graphique sans la faire attendre : mesuré avant d'en fabriquer un seul
     const ink = PLAY.touch ? null : chooseInk(gs.renderer);
@@ -143,7 +152,7 @@ async function boot(): Promise<void> {
     const settings = loadSettings();
     MESH.level = fineness(settings);
     await load('Construction de la ville…', 0.14);
-    const city = new City(physics, gs.renderer, gs.sunDir, 1024, PLAY.touch ? 2048 : 4096);
+    const city = new City(physics, gs.renderer, gs.sunDir, 1024, small ? 2048 : 4096);
     gs.scene.add(city.group);
     const site = new GarageSite(city, physics);
     const stations = new Stations(city, physics);
@@ -160,8 +169,8 @@ async function boot(): Promise<void> {
     gs.scene.add(sea.mesh, sea.plain);
     gs.addProps(physics);
     await load('Génération des pneus, jantes, freins, suspensions, moteur et carrosserie…', 0.42);
-    const mats = createMaterials(gs.renderer.capabilities.getMaxAnisotropy(), PLAY.touch ? 0.5 : 1);
-    const packs = new TexturePacks(gs.scene);
+    const mats = createMaterials(gs.renderer.capabilities.getMaxAnisotropy(), small ? 0.5 : 1);
+    const packs = new TexturePacks(gs.scene, small);
     const contact = new ContactShadow();
     gs.scene.add(contact.group);
     const host = { renderer: gs.renderer, shade: city.shadow.uniforms, wind: skies.wind, heightAt: (x: number, z: number) => physics.terrain.height(x, z) };
@@ -404,12 +413,13 @@ async function boot(): Promise<void> {
       const d = s.quality === 'auto' || s.steady ? auto.drop : 0;
       // image calculée plus petite : c'est la chaîne d'image qui l'agrandit, mieux que ne le ferait le navigateur
       const slim = slimmed(s);
+      const lean = thrift(s);
       auto.max = s.details === 0 || slim || gpu.tier === 0 ? 7 : 5;
       auto.free = s.quality === 'auto' || s.steady;
       // un téléphone s'allège entièrement avant de passer à trente images ; un écran rapide change plus tôt de cadence
-      auto.first = PLAY.touch ? auto.max : 2;
+      auto.first = small ? auto.max : 2;
       pace.mode = s.pace;
-      gs.setSharpness(1, PIXELS[s.quality]);
+      gs.setDensity(density(s));
       pipe.scale = clamp(share(s) * (d > 6 ? 0.72 : d > 5 ? 0.86 : 1), 0.33, 1);
       city.textures(s.textures, slim);
       light = s.details === 0 || PLAY.touch;
@@ -423,8 +433,8 @@ async function boot(): Promise<void> {
       const near = d > 2 ? 0.7 : 1;
       city.scale = clamp(s.distance / 1400, 0.35, 2) * [0.45, 0.75, 1][lod] * near * (d > 3 ? 0.75 : 1);
       // rayon où la ville garde tous ses détails, et finesse des autres voitures
-      city.fine = (slim ? 90 : [130, 200, 420][lod]) * (s.distance > 2000 ? 1.5 : 1) * near;
-      city.life.detail = [0.35, 0.55, s.distance > 2000 ? 1.4 : 1][lod] * near;
+      city.fine = (lean?.slim ? lean.fine : slim ? 90 : [130, 200, 420][lod]) * (s.distance > 2000 ? 1.5 : 1) * near;
+      city.life.detail = (lean?.slim ? lean.cars : [0.35, 0.55, s.distance > 2000 ? 1.4 : 1][lod]) * near;
       city.interiors = lod > 0 && d < 3;
       city.life.wanted = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : lod === 0 ? 0.75 : 1));
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
@@ -442,11 +452,11 @@ async function boot(): Promise<void> {
       planar.scale = s.volumes > 1 && !d ? 0.75 : 0.5;
       sea.fine = s.reflections > 0 && d < 4;
       sea.every = lod > 1 ? 1 : 3;
-      rain.amount = slim ? 0.18 : [0.3, 0.6, 1][lod];
+      rain.amount = lean?.slim ? lean.rain : slim ? 0.18 : [0.3, 0.6, 1][lod];
       Field.gpu = s.gpuParticles;
       weather(s);
       mood();
-      driveFx.density = s.smoke;
+      driveFx.density = s.smoke * (lean?.smoke ?? 1);
       driveFx.sparksOn = s.sparks;
       view.mirrors.enabled = s.mirrors && d < 5;
       view.mirrors.fine = lod > 1;
@@ -489,7 +499,7 @@ async function boot(): Promise<void> {
       sound.update(0.016, 1, vehicle, ear, [0, 0, 0, 0], settings, true);
       const s = settings;
       const alive = vehicle.engine.ignition;
-      const say = (what: string): string => `Qualité ${(QUALITIES.find(([q]) => q === s.quality)?.[1] ?? 'personnalisée').toLowerCase()} : ${what}…`;
+      const say = (what: string): string => `${LEAN.on ? 'Version optimisée, niveau' : 'Qualité'} ${(qualities().find(([q]) => q === s.quality)?.[1] ?? (LEAN.on ? 'personnalisé' : 'personnalisée')).toLowerCase()} : ${what}…`;
       try {
         await loading.open(say('préparation'));
         await loading.step(say('rues et façades'), 0.03, 0.22, 1.4);
@@ -538,7 +548,7 @@ async function boot(): Promise<void> {
      */
     const lighten = (): void => {
       const whole = visit.active;
-      view.smooth = PLAY.touch;
+      view.smooth = PLAY.touch || !!thrift(settings)?.slim;
       view.coarse = light && !whole;
       view.trimmed = light && !whole; // habitacle allégé : compteurs et écran restent
       view.plain = whole || MESH.level > 4 ? 0 : MESH.level > 3 ? (PLAY.lab ? 0 : 1) : 2;
@@ -555,9 +565,9 @@ async function boot(): Promise<void> {
     const facts = (): Fact[] => {
       const px = gs.renderer.getDrawingBufferSize(new THREE.Vector2()).multiplyScalar(pipe.scale);
       const { points, triangles, paint } = view.mesh;
-      const q = QUALITIES.find(([k]) => k === settings.quality)?.[1] ?? 'Personnalisée';
+      const q = qualities().find(([k]) => k === settings.quality)?.[1] ?? 'Personnalisée';
       return [
-        ['Qualité', `${q}${settings.quality === 'auto' ? ` (${start})` : ''}, ${auto.drop ? `décor allégé ${auto.drop} fois sur ${auto.max}` : 'décor complet'}, version ${PLAY.edition}`],
+        ['Qualité', `${q}${settings.quality === 'auto' ? ` (${start})` : ''}, ${auto.drop ? `décor allégé ${auto.drop} fois sur ${auto.max}` : 'décor complet'}, version ${PLAY.edition}${LEAN.on ? ' optimisée' : ''}`],
         ['Image calculée', `${count(px.x)} × ${count(px.y)}, soit ${((px.x * px.y) / 1e6).toFixed(1).replace('.', ',')} millions de pixels, pour une page de ${count(window.innerWidth)} × ${count(window.innerHeight)}`],
         ['Carrosserie', `${count(paint)} points pour la tôle peinte, ${count(points)} avec l’habitacle et les garnitures (${count(triangles)} triangles), palier ${MESH.level} sur 5`],
         ['Écran', `${pace.known ? `${Math.round(pace.hertz)} rafraîchissements par seconde${pace.steady ? '' : ' (cadence variable)'}` : 'pas encore mesuré'}, une image calculée ${pace.every === 1 ? 'à chaque fois' : `toutes les ${pace.every} fois`}${pace.ahead ? ', avec une image d’avance' : ''}`],
@@ -736,7 +746,8 @@ async function boot(): Promise<void> {
       view.cockpit.tablet.dirty = true;
     };
     const modeName = (): string | null => (vehicle.power && vehicle.thermal ? { auto: 'les deux', electrique: 'électrique', sport: 'les deux', recharge: 'recharge' }[energyMode] : null);
-    const screen = new ScreenPanel(canvas, gs.camera, () => ({ screen: view.cockpit.tablet, panel: view.cockpit.panel, source: view.cockpit.screen.c.canvas, near: rig.mode === 1 && !visit.active && !menu.open }));
+    const fit = new PanelFit(() => new ScreenPanel(canvas, gs.camera, () => ({ screen: view.cockpit.tablet, panel: view.cockpit.panel, source: view.cockpit.screen.c.canvas, near: rig.mode === 1 && !visit.active && !menu.open })), PLAY.touch);
+    const screen = fit.panel;
     /** Nouvelle couleur, sans reconstruire : tout ce qui se voit, et ce qui s'entend. */
     const repaint = (c: CarConfig): void => {
       packs.lend();
@@ -1272,8 +1283,8 @@ async function boot(): Promise<void> {
         }
       }
       const rate = RATES[rateIdx];
-      // menu ouvert : pause en roulant ; à l'arrêt le moteur continue, pour voir l'effet des réglages
-      const paused = (menu.open && Math.abs(vehicle.speed) > 0.8) || maps.open || wheelPage.open;
+      // menu ouvert : pause en roulant ; à l'arrêt le moteur continue, pour voir l'effet des réglages. Au doigt, l'écran de la voiture cache aussi les commandes
+      const paused = ((menu.open || (PLAY.touch && screen.open)) && Math.abs(vehicle.speed) > 0.8) || maps.open || wheelPage.open;
       const simDt = paused ? 0 : dt * rate;
       acc += simDt;
       // le pompiste fait couper le moteur pendant le plein, et le relance avant de laisser partir
@@ -1334,7 +1345,7 @@ async function boot(): Promise<void> {
           ...(mirror ? { retros: view.mirrors.every / 60 } : {}),
           ...(street ? { rue: surround.every / 60 } : {}),
           ecrans: rig.mode === 1 ? 1 / 30 : 1 / 12,
-          affichage: light ? 0.045 : settings.details < 2 ? 0.033 : 1 / 60,
+          affichage: thrift(settings)?.panels ?? (light ? 0.045 : settings.details < 2 ? 0.033 : 1 / 60),
         },
         city.shadow.busy,
       );
@@ -1413,7 +1424,8 @@ async function boot(): Promise<void> {
       if (fresh) hud.update(since, vehicle, rig.name, bodyMode);
       seeBar.update(view.see.value);
       play?.update(dt, simDt, vehicle, tech === null && !visit.active);
-      touch?.update(dt, tech === null && !visit.active && !menu.open && !maps.open, !vehicle.assisted && vehicle.gearbox.gearCount > 1);
+      fit.sync();
+      touch?.update(dt, tech === null && !visit.active && !menu.open && !maps.open && !screen.open, !vehicle.assisted && vehicle.gearbox.gearCount > 1);
       if (!wheelPage.open) force.update(dt, controls.wheelNow && !paused && !visit.active ? feel() : null);
       wheelNote?.update(dt, visit.active || menu.open || maps.open || wheelPage.open);
       audit.update();
@@ -1564,7 +1576,7 @@ async function boot(): Promise<void> {
       if (techReady || frozen || !running) return;
       techReady = frozen = true;
       try {
-        await loading.open('Vue mécanique : préparation des pièces…');
+        await loading.open('Vue mécanique : préparation des pièces…', 4);
         faults.run('voiture', () => view.update(pos, quat, 0.001, 1, 0));
         gs.scene.updateMatrixWorld();
         tinted();
@@ -1593,7 +1605,7 @@ async function boot(): Promise<void> {
       // tout ce que la ville peut montrer est dessiné une fois : plus rien à envoyer à la carte graphique en pleine course. Un téléphone n'a pas la place
       if (!PLAY.touch) {
         faults.run('pneus sculptés', () => view.ready());
-        await rehearse(gs.renderer, pipe, gs.scene, gs.camera, { skip: visit.inside ? [city.group, sea.mesh, sea.plain] : [room.group] }, (k) => tell(0.45 + 0.35 * k)).catch((err: unknown) => void faults.note('répétition générale', err));
+        await rehearse(gs.renderer, pipe, gs.scene, gs.camera, { skip: visit.inside ? [city.group, sea.mesh, sea.plain] : [room.group], ...(LEAN.on ? { most: 6 } : {}) }, (k) => tell(0.45 + 0.35 * k)).catch((err: unknown) => void faults.note('répétition générale', err));
       }
       if (light || visit.active) return tell(1);
       const ready = async (on: boolean, see: number): Promise<void> => {

@@ -32,6 +32,7 @@ import { buildRimStyle } from './parts/rimStyles';
 import { DISC_FACE_IN, DISC_FACE_OUT, buildBrake, buildTireGeometry, type Tread } from './parts/wheelParts';
 import { cyl, merge } from './geo';
 import { buildTank } from './parts/tank';
+import { evenTire } from './evenTire';
 import { Filling } from './filling';
 import { WheelRooms } from './clearance';
 import { buildBay } from './bay';
@@ -58,6 +59,8 @@ export type BodyMode = 0 | 1 | 2;
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 /** Matière des formes qui ne servent qu'à l'ombre. */
 const SHADE = new THREE.MeshBasicMaterial();
+/** Pneu sans sculpture : facettes autour de la roue, et en travers, par palier de qualité (voir `thin.ts`). */
+const ROUND = [[56, 12], [64, 14], [80, 18], [128, 24], [192, 32], [192, 32]] as const;
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
@@ -304,7 +307,7 @@ export class CarView {
   private buildFuelTank(): void {
     const { m, v } = this;
     const spec = v.spec.fuel;
-    const f = buildTank(v, portsOf(v).carburant!, this.rooms);
+    const f = buildTank(v, portsOf(v).carburant, this.rooms);
     const FU: System[] = ['carburant'];
     const shell = this.focus.tag(mesh(f.shell, this.tech.caseGlass, this.drivelineGroup), FU);
     shell.position.set(spec.tank.cx, spec.tank.cy, spec.tank.cz);
@@ -392,7 +395,10 @@ export class CarView {
       return Object.assign(() => (made ??= make()), { drop: () => made?.dispose() });
     };
     const tires = { front: once(() => buildTireGeometry(v.spec.front.tire, 576, 76, tread)), rear: once(() => buildTireGeometry(v.spec.rear.tire, 576, 76, tread)) };
-    const lite = { front: buildTireGeometry(v.spec.front.tire, 192, 32, tread), rear: buildTireGeometry(v.spec.rear.tire, 192, 32, tread) };
+    // vu de la route, un pneu n'a pas besoin de plus de points que la voiture entière : quatre pneus de 192 × 32 pesaient une fois et demie la caisse d'un mobile
+    const [around, across] = ROUND[MESH.level];
+    const plain = (t: typeof v.spec.front.tire): THREE.BufferGeometry => evenTire(buildTireGeometry(t, around, across, tread), around + 1, across + 1);
+    const lite = { front: plain(v.spec.front.tire), rear: plain(v.spec.rear.tire) };
     const rimF = buildRimStyle(style, v.spec.front.tire.rimDiameter, v.spec.front.tire.rimWidth);
     const rimR = buildRimStyle(style, v.spec.rear.tire.rimDiameter, v.spec.rear.tire.rimWidth);
     this.dressWheels();
@@ -931,7 +937,7 @@ export class CarView {
     if (!this.plain || this.bay.userData.built) return;
     this.bay.userData.built = true;
     this.bay.geometry.dispose();
-    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block : null, this.grade > 2 ? 2 : this.grade > 1 ? 1 : 0);
+    this.bay.geometry = buildBay(this.v, this.v.thermal ? this.mech.ports.block() : null, this.grade > 2 ? 2 : this.grade > 1 ? 1 : 0);
     this.deform.add(this.bay.geometry, 0.55 * FOLD[this.grade]);
   }
   private bare = true;

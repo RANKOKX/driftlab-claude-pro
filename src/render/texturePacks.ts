@@ -135,7 +135,8 @@ export class TexturePacks {
   private wait = 0;
   private readonly lite = installLite();
 
-  constructor(private readonly scene: THREE.Scene) {}
+  /** @param half les matières de la voiture sont nées deux fois plus petites : elles sont réduites une fois de moins, sauf au plus bas. */
+  constructor(private readonly scene: THREE.Scene, private readonly half = false) {}
 
   /** La voiture vient de changer, ou d'être repeinte. */
   car(stuff: Stuff): void {
@@ -247,7 +248,8 @@ export class TexturePacks {
       while (Math.max(w, h) >> cut > most) cut++;
       return [cut, aniso];
     }
-    const [deep, aniso] = CUTS[c.family][this.pack];
+    const [most, aniso] = CUTS[c.family][this.pack];
+    const deep = this.half && this.pack > 0 && c.family !== 'decor' ? most - 1 : most;
     cut = c.m.alphaTest > 0 ? Math.min(deep, 2) : deep;
     while (cut > 0 && Math.min(w, h) >> cut < LEAST) cut--;
     return [cut, aniso];
