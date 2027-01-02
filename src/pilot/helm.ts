@@ -1,4 +1,5 @@
 import { clamp } from '../sim/math';
+import { Preview, STEP, STEPS } from './preview';
 import type { Way } from './route';
 
 /** Ce que la barre lit de la voiture. Angles et écarts sont positifs vers la droite. */
@@ -20,14 +21,22 @@ export type Aside = (s: number) => readonly [off: number, slope: number, bend: n
 const NONE: Aside = () => [0, 0, 0];
 const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
 
-/** Avant d'avoir mesuré : portée du volant (rad à la roue, volant à fond), et retard des roues (s). */
+/** Avant d'avoir mesuré : portée du volant (rad à la roue, volant à fond), et retard des roues (s) ; puis ce qu'il faut de volant en plus avec la vitesse. */
 const FIRST = { reach: 0.55, lag: 0.28 };
+const WIDE = 0.0007;
+/** De combien la vitesse change la marche en biais, avant de l'avoir mesuré. */
+const SLIDE = -0.004;
+/** Fermeté des mains : de combien pousser en plus pour chaque degré qui manque aux roues. */
+const GRIP = 2;
+/** Allure qu'aura la voiture à cet endroit du trajet si elle y arrive à cette vitesse : de combien elle accélère (m/s²). */
+export type Gait = (s: number, v: number) => number;
+const STEADY: Gait = () => 0;
 
 /**
  * La barre. La direction du jeu est une vraie direction : entre la main et la roue, il y a un volant à lancer, une colonne qui se tord, une crémaillère et
  * une assistance qui change avec la vitesse. Les roues obéissent donc en retard, et plus ou moins. Corriger ce que l'on voit sans compter ce retard, c'est
- * corriger trop, puis trop tard dans l'autre sens : un gauche-droite sans fin. Celle-ci mesure en roulant le retard et la portée du volant, prévoit où sera
- * la voiture quand ses roues auront obéi, et corrige d'autant plus doucement que le retard est long.
+ * corriger trop, puis trop tard dans l'autre sens : un gauche-droite sans fin. Celle-ci mesure en roulant le retard et la portée du volant, et comment la
+ * voiture tourne pour de bon ; puis elle regarde trois secondes de route devant elle pour s'y prendre à temps (voir `preview.ts`).
  */
 export class Helm {
   /** Retard des roues (s), et braquage à fond de volant (rad), mesurés en roulant. */
@@ -35,65 +44,168 @@ export class Helm {
   reach = FIRST.reach;
   /** Dernière commande, de −1 (à gauche) à 1 (à droite). */
   sent = 0;
+  /** Ce que la barre veut obtenir ; la commande y ajoute de quoi vaincre ce qui retient le volant. */
+  private aim = 0;
+  /** De quoi vaincre ce qui retient les roues (rad) : le frottement de la colonne, le poids de la voiture en virage. */
+  private held = 0;
+  private readonly model = { a: 0, b: 0 };
   /** Douceur ajoutée quand la voiture se met quand même à osciller : 1 d'habitude. */
   calm = 1;
-  /** Part du virage demandé que la voiture prend vraiment : elle sous-vire plus ou moins. */
-  private slip = 1;
-  private trim = 0;
+  private readonly preview = new Preview();
+  /** Où la colonne emmène les roues (rad) : entre la main et elles. */
+  private column = 0;
+  /** Comment elle tourne : braquage qu'il lui faut, à l'arrêt ou presque, pour un virage donné ; et ce qu'il en faut de plus avec la vitesse. */
+  private turnsBy = 1;
+  private runsWide = WIDE;
+  /** Et de combien elle avance de biais en virage (rad par unité de courbure) : au pas, puis ce que la vitesse y change. */
+  private cuts = NaN;
+  private slides = SLIDE;
+  private readonly seen = { aa: 0, ab: 0, bb: 0, ac: 0, bc: 0, ad: 0, bd: 0 };
+  /** Courbure qu'elle prend toute seule (pneu dégonflé, route bombée, volant mal centré), et angle dont elle dérive. */
+  private pull = 0;
+  private lean = 0;
   /** L'angle lu est-il du même signe que la commande ? Vérifié en tournant, au cas où le jeu le compterait dans l'autre sens. */
   private sense = 0.3;
   private was: { phi: number; yaw: number } | null = null;
-  private readonly guesses = [0, 0.45, 1.25].flatMap((curb) => [0.03, 0.07, 0.12, 0.19, 0.28, 0.4, 0.56, 0.8].map((lag) => ({ curb, lag, a: 0, b: 0, ff: 0, fp: 0, pp: 0, reach: FIRST.reach, miss: 0 })));
+  private readonly guesses = [0, 0.45, 1.25].flatMap((curb) => [0.03, 0.07, 0.12, 0.19, 0.28, 0.4, 0.56, 0.8, 1.1].map((lag) => ({ curb, lag, a: 0, b: 0, ff: 0, fp: 0, pp: 0, reach: FIRST.reach, miss: 0 })));
   private mean = 0;
   private side = 0;
   private since = 0;
   private wobble = 0;
 
   /**
-   * @param s chemin déjà parcouru sur le trajet (m). @param dt temps depuis la dernière commande (s).
+   * @param s chemin déjà parcouru sur le trajet (m). @param dt temps depuis la dernière commande (s). @param gait ce que fera son allure plus loin.
    * @returns commande du volant, de −1 (à gauche) à 1 (à droite).
    */
-  turn(dt: number, hull: Hull, way: Way, s: number, aside: Aside = NONE): number {
+  turn(dt: number, hull: Hull, way: Way, s: number, aside: Aside = NONE, gait: Gait = STEADY): number {
+    // une image où la voiture n'est nulle part (choc, remise en place) n'apprend rien
+    if (!(dt > 0) || !Number.isFinite(hull.x + hull.z + hull.yaw + hull.speed + hull.course + (hull.phi ?? 0))) return this.sent;
     const phi = this.measure(dt, hull);
     const v = Math.max(hull.speed, 0);
-    // où sera la voiture quand les roues auront obéi, si l'on ne change rien
-    const ahead = clamp(0.85 * this.lag + dt + 0.04, 0.08, 0.8);
-    const at = this.foresee(hull, phi, v, ahead);
-    const q = spot(way, s + v * ahead, at.x, at.z);
-    const [want, slope, more] = aside(q.s);
-    const off = clamp(q.off - want, -3, 3);
-    const skew = wrap(at.course - q.dir - Math.atan(slope));
-    // rapidité de la correction (rad/s) : celle d'un conducteur tranquille, moins encore si la direction est lente
-    const quick = clamp(0.42 / (this.lag + dt + 0.06), 0.55, 1.7) / this.calm;
-    const pace = Math.max(v, 2.8);
-    const bend = clamp(q.k + more - (quick / pace) ** 2 * off - ((1.9 * quick) / pace) * Math.sin(clamp(skew, -1.2, 1.2)), -0.2, 0.2);
-    // écart qui reste toujours du même côté : pneu dégonflé, route bombée, volant mal centré
-    if (v > 3 && Math.abs(q.k) < 0.02 && Math.abs(off) < 1) this.trim = clamp(this.trim - 0.008 * off * dt, -0.03, 0.03);
-    const goal = clamp((Math.atan((hull.base * bend) / this.slip) + this.trim) / this.reach, -1, 1);
+    const { base } = hull;
+    // part du virage demandé par les roues que la voiture prend vraiment : elle sous-vire plus ou moins
+    const slip = this.slip(v);
+    const bendOf = (a: number): number => (slip * Math.tan(a)) / base;
+    const q = spot(way, s, hull.x, hull.z);
+    const [want, slope] = aside(q.s);
+    const from = q.dir + Math.atan(slope);
+    // en virage, la voiture avance de biais : au pas, l'arrière coupe ; vite, c'est le nez qui rentre
+    const drift = clamp((Number.isNaN(this.cuts) ? 0.5 * base : this.cuts) + this.slides * v * v, -5, 2.5);
+    const bend = bendOf(phi);
+    const lean = v > 1.2 ? clamp(wrap(hull.course - hull.yaw) - drift * bend, -0.15, 0.15) : 0;
+    this.lean += (lean - this.lean) * Math.min(1, dt / 0.12);
+    this.road(way, q.s, from, v, aside, gait);
+    const most = Math.max(bendOf(this.reach), 0.02);
+    const rate = this.preview.solve(
+      { off: clamp(q.off - want, -2.5, 2.5), skew: clamp(wrap(hull.yaw - from), -0.9, 0.9), bend, hand: bendOf(this.column), sent: bendOf(this.reach * this.aim) },
+      { lag: this.lag, drift, lean: this.lean, pull: this.pull, reach: most, calm: this.calm },
+    );
+    const goal = clamp(Math.atan(((bendOf(this.reach * this.aim) + rate * dt) * base) / slip) / this.reach, -1, 1);
     // des mains, pas un moteur : vite en manœuvre, lentement à grande vitesse
-    const hands = clamp(2.4 - 0.11 * v, 0.5, 2) * dt;
-    this.sent += clamp(goal - this.sent, -hands, hands);
+    const hands = clamp(3.4 - 0.12 * v, 0.7, 3) * dt;
+    this.aim += clamp(goal - this.aim, -hands, hands);
+    this.sent = clamp(this.aim + this.held / this.reach, -1, 1);
     this.watch(dt, v);
     return this.sent;
   }
 
+  /** La route des trois prochaines secondes : à quelle allure, et de combien elle tourne à chaque pas. */
+  private road(way: Way, s: number, from: number, speed: number, aside: Aside, gait: Gait): void {
+    const { v, turn } = this.preview;
+    let [now, was, at] = [speed, from, aside(s)];
+    for (let k = 0; k < STEPS; k++) {
+      const next = Math.max(0, now + clamp(gait(s, now), -8, 3) * STEP);
+      v[k] = (now + next) / 2;
+      now = next;
+      // écarté vers l'intérieur d'un virage, on parcourt le même virage en moins de chemin
+      const bend = way.k[clamp(Math.floor(s), 0, way.n - 1)];
+      s += (v[k] * STEP * Math.cos(at[1])) / clamp(1 - bend * at[0], 0.5, 2);
+      at = aside(s);
+      const a = directionAt(way, s) + Math.atan(at[1]);
+      turn[k] = wrap(a - was);
+      was = a;
+    }
+  }
+
   /** Reprend le volant là où il est. */
   take(hull: Hull): void {
-    this.sent = hull.phi === null ? 0 : clamp(hull.phi / this.reach, -1, 1);
+    this.sent = this.aim = hull.phi === null ? 0 : clamp(hull.phi / this.reach, -1, 1);
+    this.column = this.model.a = this.model.b = this.reach * this.sent;
+    this.held = 0;
     for (const g of this.guesses) g.a = g.b = this.sent;
     this.was = null;
   }
 
+  private slip(v: number): number {
+    return 1 / clamp(this.turnsBy + this.runsWide * v * v, 0.8, 2.2);
+  }
+
   /** @returns braquage du moment (rad), lu ou, à défaut, déduit de la façon dont la voiture tourne. */
-  private measure(dt: number, { phi, yaw, speed, base }: Hull): number {
+  private measure(dt: number, { phi, yaw, course, speed, base }: Hull): number {
     const { was } = this;
     const rate = was && dt > 0 ? wrap(yaw - was.yaw) / dt : 0;
     if (phi !== null && Math.abs(this.sent) > 0.08 && Math.abs(phi) > 0.015) this.sense = clamp(this.sense + Math.sign(this.sent * phi) * 2.5 * dt, -0.3, 0.3);
     const now = phi !== null ? (this.sense < 0 ? -phi : phi) : speed > 2.5 ? Math.atan((base * rate) / speed) : this.reach * this.sent;
-    if (phi !== null && speed > 4 && Math.abs(now) > 0.03) this.slip = clamp(this.slip + (clamp(rate / speed / (Math.tan(now) / base), 0.5, 1.2) - this.slip) * dt * 0.5, 0.55, 1.15);
-    if (was && dt > 0 && dt < 0.2) this.learn(dt, now, (now - was.phi) / dt, speed);
+    if (was && dt > 0 && dt < 0.2) {
+      if (phi !== null && speed > 3) this.feel(dt, Math.tan(now) / base, rate / speed, wrap(course - yaw), speed, base);
+      this.learn(dt, now, (now - was.phi) / dt, speed);
+      this.follow(dt, now, was.phi, phi !== null);
+    } else this.column = now;
     this.was = { phi: now, yaw };
     return now;
+  }
+
+  /**
+   * Comment elle tourne, selon la vitesse : combien il lui faut de volant, et de combien elle avance de biais.
+   * @param wheel courbure que dessinent ses roues. @param path celle qu'elle suit. @param skid angle entre son cap et là où elle va.
+   */
+  private feel(dt: number, wheel: number, path: number, skid: number, v: number, base: number): void {
+    const q = this.seen;
+    const vv = v * v;
+    if (Math.abs(path) > 0.25 || Math.abs(path) * vv > 6) return;
+    // ligne droite : ce qui reste est ce que la voiture fait toute seule
+    if (Math.abs(path) < 0.003 && v > 5) this.pull = clamp(this.pull + (path - wheel * this.slip(v) - this.pull) * (dt / 2.5), -0.006, 0.006);
+    const real = path - this.pull;
+    const fade = Math.exp(-dt * Math.min(1, 40 * (real * v) ** 2) * 0.12);
+    q.aa = q.aa * fade + real * real * dt;
+    q.ab = q.ab * fade + real * real * vv * dt;
+    q.bb = q.bb * fade + real * real * vv * vv * dt;
+    q.ac = q.ac * fade + real * wheel * dt;
+    q.bc = q.bc * fade + real * wheel * vv * dt;
+    q.ad = q.ad * fade + real * skid * dt;
+    q.bd = q.bd * fade + real * skid * vv * dt;
+    // deux fois deux inconnues, et une première idée qui compte tant que l'on n'a presque rien vu
+    const [w1, w2] = [0.012, 12];
+    const [aa, bb] = [q.aa + w1, q.bb + w2];
+    const det = aa * bb - q.ab * q.ab;
+    if (det < 1e-9) return;
+    const fit = (a: number, b: number): readonly [number, number] => [(a * bb - b * q.ab) / det, (b * aa - a * q.ab) / det];
+    const [t, r] = fit(q.ac + w1, q.bc + w2 * WIDE);
+    const [c, d] = fit(q.ad + w1 * 0.5 * base, q.bd + w2 * SLIDE);
+    const k = Math.min(1, 2 * dt);
+    if (Number.isNaN(this.cuts)) this.cuts = 0.5 * base;
+    this.turnsBy += (clamp(t, 0.8, 1.5) - this.turnsBy) * k;
+    this.runsWide += (clamp(r, -0.0004, 0.006) - this.runsWide) * k;
+    this.cuts += (clamp(c, -0.5, 2.5) - this.cuts) * k;
+    this.slides += (clamp(d, -0.02, 0.003) - this.slides) * k;
+  }
+
+  /** Où en est la colonne : ce que le modèle en dit, corrigé par la façon dont les roues bougent vraiment (volant lourd, pneus collés au sol, butée). */
+  private follow(dt: number, phi: number, before: number, read: boolean): void {
+    const r = (2 * dt) / Math.max(this.lag, 0.02);
+    const stay = Math.exp(-r);
+    const u = this.reach * this.aim;
+    const guess = u + (before - u) * stay + (this.column - u) * r * stay;
+    this.column = u + (this.column - u) * stay;
+    if (!read) return;
+    this.column += ((phi - guess) / Math.max(r * stay, 0.05)) * (1 - Math.exp(-dt / 0.09));
+    // où les roues devraient être si rien ne les retenait : tant qu'elles n'y sont pas, on pousse plus fort
+    const m = this.model;
+    const a = m.a - u;
+    m.b = u + (m.b - u) * stay + a * r * stay;
+    m.a = u + a * stay;
+    // en douceur : une direction très vive répond d'un appel au suivant, et pousser d'un coup la ferait vibrer
+    this.held += (clamp(GRIP * (m.b - phi), -0.05, 0.05) - this.held) * (1 - Math.exp(-dt / 0.08));
   }
 
   /**
@@ -107,9 +219,11 @@ export class Helm {
     const fast = (speed / 10) ** 2;
     let [best, least] = [0, Infinity];
     this.guesses.forEach((g, n) => {
-      const k = 1 - Math.exp((-2 * dt) / g.lag);
-      g.a += (this.sent - g.a) * k;
-      g.b += (g.a - g.b) * k;
+      const r = (2 * dt) / g.lag;
+      const stay = Math.exp(-r);
+      const a = g.a - this.sent;
+      g.b = this.sent + (g.b - this.sent) * stay + a * r * stay;
+      g.a = this.sent + a * stay;
       const f = g.b / (1 + g.curb * fast);
       g.ff = g.ff * fade + f * f * dt;
       g.fp = g.fp * fade + f * phi * dt;
@@ -129,24 +243,6 @@ export class Helm {
     this.reach += (g.reach / (1 + g.curb * fast) - this.reach) * Math.min(1, 4 * dt);
   }
 
-  private foresee(h: Hull, phi: number, v: number, time: number): { x: number; z: number; course: number } {
-    let { x, z, yaw } = h;
-    let p = phi;
-    // en virage, la voiture avance de biais : les roues arrière coupent, l'avant s'écarte
-    const drift = (q: number): number => 0.5 * Math.tan(q) * clamp(1.25 - 0.08 * v, 0.2, 1);
-    const lean = v > 1.2 ? wrap(h.course - yaw) - drift(phi) : 0;
-    const n = Math.ceil(time / 0.05);
-    const step = time / n;
-    for (let i = 0; i < n; i++) {
-      p += (this.reach * this.sent - p) * Math.min(1, step / this.lag);
-      yaw += ((v * Math.tan(p) * this.slip) / h.base) * step;
-      const c = yaw + lean + drift(p);
-      x += Math.cos(c) * v * step;
-      z += Math.sin(c) * v * step;
-    }
-    return { x, z, course: yaw + lean + drift(p) };
-  }
-
   /** Le volant va-t-il et vient-il ? Alors la barre s'adoucit, et le reste un moment. */
   private watch(dt: number, v: number): void {
     this.since += dt;
@@ -160,7 +256,7 @@ export class Helm {
     this.wobble = Math.max(0, this.wobble - 0.3 * dt);
     if (this.wobble > 3.2) {
       this.wobble = 1;
-      this.calm = Math.min(2.8, this.calm * 1.35);
+      this.calm = Math.min(2, this.calm * 1.25);
     }
     this.calm += ((1 - this.calm) * dt) / 45;
   }
@@ -184,6 +280,12 @@ export function spot(w: Way, s: number, x: number, z: number, near = 5): { s: nu
   // direction et courbure passent sans saut d'un point au suivant
   const from = heading(w, a);
   return { s: a + f, off: (dx * (z - w.z[a]) - dz * (x - w.x[a])) / d, dir: from + wrap(heading(w, a + 1) - from) * f, k: w.k[a] + (w.k[a + 1] - w.k[a]) * f };
+}
+/** Direction du trajet (rad) à cet endroit, sans saut d'un mètre au suivant. */
+function directionAt(w: Way, s: number): number {
+  const a = clamp(Math.floor(s), 0, w.n - 2);
+  const from = heading(w, a);
+  return from + wrap(heading(w, a + 1) - from) * clamp(s - a, 0, 1);
 }
 const heading = (w: Way, i: number): number => {
   const [p, q] = [Math.max(i - 1, 0), Math.min(i + 1, w.n - 1)];

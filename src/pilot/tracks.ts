@@ -97,10 +97,13 @@ export class Tracks {
       const seen = taken.has(t);
       // déjà vu par une autre vue : le même objet, à un rien près. Nouveau venu : sa vitesse n'est pas encore connue
       const gate = seen ? 0.7 + 0.45 * t.l : t.n < 3 ? 1 + 34 * Math.min(gap, 0.25) : 1.3 + 4 * Math.min(gap, 1.5);
+      const { x, z } = t;
       for (let i = 0; i < list.length; i++) {
         const g = list[i];
-        const [dx, dz] = [g.x - t.x, g.z - t.z];
-        if (Math.abs(dx) > gate || Math.abs(dz) > gate || Math.abs(g.y - t.y) > 2.5) continue;
+        const dx = g.x - x;
+        if (dx > gate || dx < -gate) continue;
+        const dz = g.z - z;
+        if (dz > gate || dz < -gate || Math.abs(g.y - t.y) > 2.5) continue;
         const d = Math.hypot(dx, dz);
         if (d > gate) continue;
         const skew = (g.hx || g.hz) && t.n > 1 ? 1 - Math.abs(g.hx * t.hx + g.hz * t.hz) : 0;
@@ -136,6 +139,13 @@ export class Tracks {
   private learn(now: number, t: Thing, g: Glimpse, view: number, again: boolean): void {
     const trail = this.trails.get(t)!;
     const was = trail[view];
+    // garée, et toujours au même endroit : rien à apprendre. C'est le cas de presque tout ce que l'on voit en ville
+    if (was && t.n > 6 && !t.vx && !t.vz && was.x === g.x && was.z === g.z && was.l === g.l && was.hx === g.hx && now - was.at < 0.7) {
+      was.at = t.at = now;
+      if (view < LIST) t.eyes = now;
+      if (!again) t.n++;
+      return;
+    }
     trail[view] = { x: g.x, z: g.z, hx: g.hx, hz: g.hz, l: g.l, w: g.w, at: now };
     // sa taille : la plus grande de celles que l'on voit, car un corps physique est souvent plus court que l'autobus qu'il porte. La liste, elle, ne la sait pas
     const seen = trail.filter((q, i) => q && now - q.at < 1 && (i < LIST || !t.eyes || t.eyes < 0));
@@ -183,15 +193,21 @@ export class Tracks {
 
   /** Deux pistes pour un seul objet : la plus ancienne reste. */
   private merge(): void {
-    const list = [...this.all.values()];
-    for (let i = 0; i < list.length; i++)
+    // rangés d'ouest en est : chacun ne se compare qu'à ses voisins
+    const list = [...this.all.values()].sort((a, b) => a.x - b.x);
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
       for (let j = i + 1; j < list.length; j++) {
-        const [a, b] = [list[i], list[j]];
+        const b = list[j];
+        const dx = b.x - a.x;
+        if (dx > 0.35 + 0.4 * a.l) break;
         const near = 0.35 + 0.4 * Math.min(a.l, b.l);
-        if (Math.abs(a.x - b.x) > near || Math.abs(a.z - b.z) > near || Math.abs(a.y - b.y) > 1.5 || Math.hypot(a.x - b.x, a.z - b.z) > near) continue;
+        const dz = b.z - a.z;
+        if (dx > near || dz > near || dz < -near || Math.abs(a.y - b.y) > 1.5 || Math.hypot(dx, dz) > near) continue;
         const gone = a.at < b.at || (a.at === b.at && a.n < b.n) ? a : b;
         this.all.delete(gone.id);
         if (gone === a) break;
       }
+    }
   }
 }

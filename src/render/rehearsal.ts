@@ -29,7 +29,8 @@ export async function rehearse(r: THREE.WebGLRenderer, pipe: Pipeline, scene: TH
   const walk = (q: THREE.Object3D): void => {
     if (skip.includes(q)) return;
     const a = q as Actor;
-    if ((a.isMesh || a.isPoints || a.isLine || a.isSprite) && a.material && (a.geometry?.getAttribute('position')?.count ?? 0) > 0 && played.get(q) !== role(a)) cast.push(a);
+    // un quartier découpé ne se dessine plus lui-même : ses morceaux répètent pour lui
+    if ((a.isMesh || a.isPoints || a.isLine || a.isSprite) && a.material && !a.userData.hollow && (a.geometry?.getAttribute('position')?.count ?? 0) > 0 && played.get(q) !== role(a)) cast.push(a);
     for (const c of q.children) walk(c);
   };
   walk(root);

@@ -16,6 +16,9 @@ import { Quarters } from './quarters';
 import { Soup } from './soup';
 import { buildStreets } from './streets';
 import { bend, placed, unbend } from './warp';
+import { Crowd } from '../town/crowd';
+import { Pictures, lighterOf } from '../town/pictures';
+import { Skyline } from '../town/skyline';
 
 /** Même colonne de nombres, tenue à part, sans la recopier. */
 const hold = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.BufferAttribute | THREE.InterleavedBufferAttribute => (a instanceof THREE.BufferAttribute && !(a instanceof THREE.Float16BufferAttribute) ? new THREE.BufferAttribute(a.array, a.itemSize, a.normalized) : a);
@@ -48,13 +51,46 @@ export class City {
   textures(q: Fineness, slim = false): void {
     for (const _ of this.steps(q, slim)) void _;
   }
-  /** Même chose en plusieurs temps, pour montrer l'avancement (0 à 1). */
+  /** Même chose en plusieurs temps, pour montrer l'avancement (0 à 1). Jusqu'aux textures moyennes, murs, rues et arbres sont des images collées. */
   *steps(q: Fineness, slim = false): Generator<number, void> {
     let i = 0;
     for (const k of this.skins) {
       k.set(q, slim);
-      yield ++i / this.skins.length;
+      yield ++i / (this.skins.length + 1);
     }
+    this.pictures.set(q > 1 ? 0 : slim ? 192 : 256);
+    this.shadow.plain = q < 2;
+    yield 1;
+  }
+  private readonly pictures: Pictures;
+  /** Morceaux de ville cachés par les immeubles. */
+  readonly skyline: Skyline;
+  /** Vérifie, pendant le chargement, que rien de visible n'est tenu pour caché (0 à 1). */
+  *check(r: THREE.WebGLRenderer): Generator<number, void> {
+    yield* this.skyline.check(r, this.still, (x, z) => {
+      for (const q of this.quarters) q.update(x, z, this.fine);
+    });
+  }
+  /** Ce que la ville montre en ce moment, pour « Mesurer ce qui bloque ». */
+  get report(): string {
+    const { lumps, hidden, walls } = this.skyline.count;
+    const c = this.skyline.checked;
+    return [
+      this.skyline.enabled ? `${hidden} morceaux cachés par les immeubles sur ${lumps} (${walls} murs relevés${c ? `, vérifié depuis ${c.eyes} rues, ${c.wrong} écart${c.wrong > 1 ? 's' : ''}` : ''})` : 'immeubles : rien de caché, la vérification a échoué',
+      `${this.crowd.kept} objets dessinés sur ${this.crowd.total} à portée`,
+      this.pictures.on ? `arbres et façades en images (${this.pictures.count[0]} espèces)` : 'vrais arbres et vraies façades',
+    ].join(' ; ');
+  }
+  /** Arbres, voitures garées et mobilier : ceux que l'on voit, et eux seuls. */
+  readonly crowd: Crowd;
+  /** À appeler une fois la caméra à sa place pour l'image : ce qu'elle ne peut pas voir n'est pas dessiné. */
+  hide(camera: THREE.Camera): void {
+    this.skyline.update(this.look.setFromMatrixPosition(camera.matrixWorld));
+    this.crowd.sort(camera, this.skyline.enabled ? this.skyline.roofs : null);
+  }
+  /** Avant un rétroviseur ou un reflet : ils n'auront que le mobilier et les voitures garées des environs. */
+  around(at: THREE.Vector3): void {
+    this.crowd.gather(at, 85, this.skyline.enabled ? this.skyline.roofs : null);
   }
   /** Rayon (m) où la ville garde tout son dessin ; au-delà, elle est simplifiée. */
   fine = 520;
@@ -161,7 +197,12 @@ export class City {
       this.shadow.addStatic(g);
       this.shadow.addNear(g);
     }
-    for (const { pool, leaf } of this.life.casters) this.shadow.addSeries(pool.near.geometry, leaf, 520, (m, x, z, r) => pool.fill(m, x, z, r));
+    for (const { pool, leaf } of this.life.casters) this.shadow.addSeries(pool.near.geometry, leaf, 520, (m, x, z, r) => pool.fill(m, x, z, r), lighterOf(pool.near, this.life.group));
+    // ce que les immeubles cachent n'est pas dessiné : rues, quartiers, et l'assise sous les sols
+    this.skyline = new Skyline([...this.quarters.flatMap((q) => q.meshes), ...this.seats.map((q) => q.m)], new Set(this.quarters.flatMap((q) => [...q.full])), this.quarters[1].full, (x, z) => this.floor(x, z));
+    this.crowd = new Crowd(this.life.group);
+    this.group.add(this.crowd.group);
+    this.pictures = new Pictures(renderer, this.life.group, this.life.leafMap, this.uniforms, (o) => this.shadow.patch(o, 0.5));
   }
 
   place(id: string): Place {

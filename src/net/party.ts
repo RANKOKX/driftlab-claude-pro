@@ -78,7 +78,7 @@ export class Party {
   /** Ligne du relevé « Mesurer ce qui bloque ». */
   get report(): string {
     if (!this.room) return this.trouble ? `aucun salon ; dernier essai : ${this.trouble}` : 'aucun salon';
-    const each = this.mates.map((m) => `${m.name} : réponse en ${Number.isFinite(m.ping) ? Math.round(m.ping) : '?'} ms, ${this.rate.get(m.slot)?.was ?? 0} positions par seconde${m.double ? '' : ', voiture en préparation'}`);
+    const each = this.mates.map((m) => `${m.name} : réponse en ${Number.isFinite(m.ping) ? Math.round(m.ping) : '?'} ms, ${this.rate.get(m.slot)?.was ?? 0} positions par seconde${!m.double ? ', voiture en préparation' : m.double.distant ? '' : ', sans version de loin'}`);
     return [this.room.hosting ? 'hôte' : 'invité', ...each].join(' ; ');
   }
   get mates(): Mate[] {
@@ -195,6 +195,13 @@ export class Party {
     for (const d of this.doubles.values()) d.soft = true;
   }
 
+  /** Temps (ms) à laisser entre deux envois, d'après l'ami le plus proche. */
+  private get pause(): number {
+    let near = Infinity;
+    for (const d of this.doubles.values()) if (d.here && this.shown) near = Math.min(near, Math.hypot(d.pos.x - this.shown.x, d.pos.z - this.shown.z));
+    return near < 120 ? 11 : near < 300 ? 22 : 40;
+  }
+
   /** À chaque image : ma voiture part vers les autres. @param s le reste est rempli ici. @param now heure de cette place (voir `tick`). */
   send(s: Omit<Snap, 't' | 'age' | 'w' | 'jump'>, now: number): void {
     const { room } = this;
@@ -211,7 +218,10 @@ export class Party {
       w[2] = ((-b[3] * a[2] - b[0] * a[1] + b[1] * a[0] + b[2] * a[3]) * k) / dt;
     }
     if (!this.was || dt > 0.004) this.was = { q: [...s.q], t: now };
-    this.sentAt = performance.now();
+    // un ami loin d'ici n'a pas besoin de soixante messages par seconde : le chemin entre deux se devine au centimètre près
+    const at = performance.now();
+    if (at - this.sentAt < this.pause && this.shown?.jump === this.jump && this.shown.away === s.away) return;
+    this.sentAt = at;
     room.send((this.shown = { ...s, t: now, age: this.sentAt - now, w, jump: this.jump }));
     if (now - this.since < 1500) return;
     // ce qui change rarement : temps de réponse, ma voiture repeinte, le ciel de l'hôte

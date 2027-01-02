@@ -1,12 +1,11 @@
 import { clamp } from '../sim/math';
 import type { DriveInputs, Vehicle } from '../sim/vehicle';
 import { Detour } from './detour';
-import { Helm, spot, type Hull } from './helm';
+import { Helm, spot, type Gait, type Hull } from './helm';
 import { Outlook, type Me } from './outlook';
 import type { Bar, Radar } from './radar';
 import type { Crossing, Way } from './route';
 import type { Network } from './survey';
-import { speedOf } from './tracks';
 
 export type Color = 'vert' | 'orange' | 'rouge';
 /** Une autre voiture : où elle est, et où elle va (m/s). */
@@ -29,6 +28,8 @@ export interface Sight {
   radar: Radar;
 }
 
+type Moves = Pick<DriveInputs, 'throttle' | 'brake' | 'handbrake' | 'steer'>;
+type Commands = Moves & { left: boolean; right: boolean };
 /** Rayons du radar envoyés le long du trajet à chaque image : moins sur un téléphone. */
 export const LINES = { n: 6 };
 const SOFT = 1.9;
@@ -80,7 +81,7 @@ export class Driver {
   private cruise = (s: number, v: number): number => {
     const { way: w } = this;
     const i = clamp(Math.round(s + 0.9 * v + 1), 0, w.n - 1);
-    return clamp((Math.min(w.v[i], w.limit[clamp(Math.round(s), 0, w.n - 1)], this.detour.limit) - v) / 0.8, -4, 2.2);
+    return clamp((Math.min(w.v[i], w.limit[clamp(Math.round(s), 0, w.n - 1)], this.detour.limit) * this.care - v) / 0.8, -4, 2.2);
   };
   private ahead = (s: number, v: number): number => {
     let a = this.cruise(s, v);
@@ -109,18 +110,34 @@ export class Driver {
   /** Prochaine ligne où il faut s'arrêter maintenant ; `null` si la voie est libre. */
   halt: number | null = null;
 
-  /** @param dt temps simulé (s). @returns commandes de cette image. */
-  drive(dt: number): Pick<DriveInputs, 'throttle' | 'brake' | 'handbrake' | 'steer'> & { left: boolean; right: boolean } {
-    const { v } = this;
-    const speed = v.speed;
+  /** Accélération voulue en ce moment (m/s²). */
+  private want = 0;
+  private gait: Gait = (s, v) => this.ahead(s, v);
+
+  /**
+   * Regarde et décide, une fois par image. @param dt temps simulé (s). @param act agit aussi, pour une image entière ; faux quand la boucle physique appelle
+   * elle-même `act`. @returns commandes de cette image.
+   */
+  drive(dt: number, act = true): Commands {
+    const speed = this.v.speed;
     this.locate();
     const world = this.sight();
     this.feel(dt, speed, world);
-    const want = this.pace(dt, speed, world);
+    this.want = this.pace(dt, speed, world);
+    Object.assign(this.hands, act ? this.act(dt) : {}, this.signal(dt));
+    return this.hands;
+  }
+  /** Dernières commandes. */
+  readonly hands: Commands = { steer: 0, throttle: 0, brake: 0.3, handbrake: 0, left: false, right: false };
+  /**
+   * Agit : le volant et les pédales, d'après l'endroit où la voiture est à cet instant. À rappeler une soixantaine de fois par seconde de temps simulé, même
+   * quand les images sont plus rares : en ville, sur un petit ordinateur, tenir le même volant pendant un dixième de seconde faisait zigzaguer.
+   */
+  act(dt: number): Moves {
+    this.locate();
     // dans le jeu, le volant est positif vers la gauche
-    const steer = -this.helm.turn(dt, this.hull(), this.way, this.s, this.detour.aside);
-    const { throttle, brake, handbrake } = this.pedals(dt, speed, want);
-    return { steer, throttle, brake, handbrake, ...this.signal(dt) };
+    const steer = -this.helm.turn(dt, this.hull(), this.way, this.s, this.detour.aside, this.gait);
+    return Object.assign(this.hands, { steer, ...this.pedals(dt, this.v.speed, this.want) });
   }
 
   // ---------------------------------------------------------------- où l'on est
@@ -158,7 +175,8 @@ export class Driver {
     const reach = clamp(1.1 * speed + (speed * speed) / 5.5 + 9, 18, 90);
     radar.along(way, this.s, front, reach, side + 0.45, (s) => detour.at(s), LINES.n);
     this.look += dt;
-    if (this.look < 0.085) return;
+    // le radar vient de faire son grand tour : juger ce qu'il a vu attend l'image suivante, pour qu'aucune ne porte tout le travail
+    if (this.look < (radar.looked ? 0.15 : 0.085)) return;
     const next = way.crossings.find((c) => c.leave > this.s);
     this.bars = radar.bars(way, this.s - rear - 1, this.s + front + reach, 6);
     // une file d'attente s'allonge de huit mètres par voiture
@@ -188,6 +206,10 @@ export class Driver {
 
   // ---------------------------------------------------------------- allure
 
+  private get care(): number {
+    const { lag, calm } = this.helm;
+    return clamp(1 - 0.7 * (lag - 0.45), 0.5, 1) * (calm > 1.5 ? 0.8 : 1);
+  }
   /** Accélération voulue (m/s²). */
   private pace(dt: number, speed: number, world: Sight): number {
     const { way: w, v } = this;
@@ -196,7 +218,8 @@ export class Driver {
     this.why = '';
     this.halt = null;
     const calm = speed < 6 ? 2.2 : speed < 16 ? 1.9 : 1.3;
-    const most = Math.min(w.v[at(0.9 * speed + 1)], w.limit[at(0)], this.detour.limit) * (this.helm.calm > 1.6 ? 0.8 : 1);
+    // une direction très lente à répondre, ou qui oscille : on va moins vite, pour lui en laisser le temps
+    const most = Math.min(w.v[at(0.9 * speed + 1)], w.limit[at(0)], this.detour.limit) * this.care;
     let a = clamp((most - speed) / 0.8, -4, calm);
 
     // carrefours
@@ -236,7 +259,8 @@ export class Driver {
 
     // un passant tout près du trajet : il peut s'avancer d'un pas
     for (const t of world.radar.things) {
-      if (t.kind !== 'passant') continue;
+      // un parcmètre a la taille d'un passant ; lui n'a jamais bougé
+      if (t.kind !== 'passant' || (!t.moved && world.radar.clock - t.since > 1.5)) continue;
       const q = spot(w, this.s + nose + 6, t.x, t.z, 14);
       if (q.s > this.s && q.s < this.s + nose + 4 + 1.6 * speed && Math.abs(q.off - this.detour.at(q.s)) < 3.2) a = Math.min(a, clamp((5 - speed) / 0.7, -3, 2));
     }

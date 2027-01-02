@@ -134,6 +134,49 @@ export class AutoQuality {
     this.wait = 12;
     this.back = null;
     this.capped = false;
+    this.place = '';
+    this.known.clear();
     this.pace.rest(1500);
   }
+
+  /** Allègement que chaque genre d'endroit a demandé la dernière fois : la ville n'en demande pas autant que la campagne. */
+  private readonly known = new Map<string, number>();
+  private place = '';
+  private key = '';
+  /**
+   * La voiture entre en ville, ou en sort. L'allègement trouvé là-bas la dernière fois revient aussitôt : il n'est plus cherché de nouveau, image saccadée
+   * après image saccadée, à chaque passage. @returns vrai si un allègement vient de changer.
+   */
+  enter(place: string): boolean {
+    if (place === this.place) return false;
+    if (this.place) {
+      this.known.set(this.place, this.drop);
+      this.store();
+    }
+    this.place = place;
+    const was = this.known.get(place);
+    if (!this.free || this.capped || was === undefined) return false;
+    this.trial = 0;
+    this.back = null;
+    return this.set(Math.min(was, this.max));
+  }
+  /** Ce que la partie précédente avait trouvé, pour ces mêmes réglages. */
+  recall(key: string): void {
+    this.key = key;
+    try {
+      const was = JSON.parse(localStorage.getItem(MEMORY) ?? 'null') as { key: string; known: Record<string, number> } | null;
+      if (was?.key !== key) return;
+      for (const [k, n] of Object.entries(was.known)) if (Number.isInteger(n) && n >= 0 && n <= 7) this.known.set(k, n);
+    } catch {
+      // navigation privée : il est retrouvé en roulant
+    }
+  }
+  private store(): void {
+    try {
+      localStorage.setItem(MEMORY, JSON.stringify({ key: this.key, known: Object.fromEntries(this.known) }));
+    } catch {
+      // tant pis
+    }
+  }
 }
+const MEMORY = 'driftlab-allegement';

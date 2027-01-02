@@ -58,7 +58,7 @@ import { GARAGE_PLACE, GarageSite } from './garage/site';
 import { GarageVisit, HOME } from './garage/visit';
 import { displayOf, hasOption, sheetOf, total, type CarFacts, type Option } from './garage/extras';
 import { Fitting, factsOf } from './garage/fitting';
-import { Double, plotOf, type Solid } from './net/double';
+import { Double, plotOf, type Sight, type Solid } from './net/double';
 import { Party, type Sky } from './net/party';
 import { LINES } from './pilot/driver';
 import { behind, drawNear, drawRear, drawScene } from './pilot/guide';
@@ -479,7 +479,11 @@ async function boot(): Promise<void> {
     const applyNow = (s: Settings): void => {
       loaded = heavy(s);
       const own = `${s.quality} ${s.textures} ${s.shadows} ${s.volumes} ${s.reflections} ${s.steady} ${s.pace}`;
-      if (own !== chosen) auto.reset(); // nouveau choix du joueur : on repart sans allègement
+      if (own !== chosen) {
+        // nouveau choix du joueur : on repart sans allègement, sauf celui que cette qualité demandait la dernière fois
+        auto.reset();
+        auto.recall(`${own} ${PLAY.edition} ${LEAN.on}`);
+      }
       chosen = own;
       // allègements du moment : aucun ne touche à la définition de l'image, ni à une matière ou une texture (ce serait un à-coup)
       const d = s.quality === 'auto' || s.steady ? auto.drop : 0;
@@ -505,14 +509,14 @@ async function boot(): Promise<void> {
       const near = d > 2 ? 0.7 : 1;
       city.scale = clamp(s.distance / 1400, 0.35, 2) * [0.45, 0.75, 1][lod] * near * (d > 3 ? 0.75 : 1);
       // rayon où la ville garde tous ses détails, et finesse des autres voitures
-      city.fine = (lean?.slim ? lean.fine : slim ? 90 : [130, 200, 420][lod]) * (s.distance > 2000 ? 1.5 : 1) * near;
+      city.fine = (lean?.slim ? lean.fine : slim ? 80 : [120, 150, 420][lod]) * (s.distance > 2000 ? 1.5 : 1) * near;
       city.life.detail = (lean?.slim ? lean.cars : [0.35, 0.55, s.distance > 2000 ? 1.4 : 1][lod]) * near;
       city.interiors = lod > 0 && d < 3;
       folk = Math.round([0, 14, 34, 58][s.traffic] * (d > 3 ? 0.6 : lod === 0 ? 0.75 : 1));
       city.life.wanted = party?.active && !crowd ? 0 : folk;
       // chaîne d'image : écran très fin, deux mesures par pixel suffisent
       const mega = (gs.renderer.getPixelRatio() ** 2 * window.innerWidth * window.innerHeight) / 1e6;
-      pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2, thin: light };
+      pipe.options = { ao: d > 1 ? 0 : s.ao, bloom: s.bloom, samples: s.edges === 2 && d < 2 ? (mega > 2.2 || d > 0 ? 2 : 4) : 0, fxaa: s.edges > 0, light: s.edges < 2, thin: light || s.textures < 2 };
       skies.air.steps = d > 1 || visit.inside ? 0 : [0, 16, 28][s.volumes];
       skies.clouds.quality(slim ? 384 : [512, 768, 1024][s.volumes], slim ? 24 : [32, 52, 76][s.volumes], [100, 64, 100][s.volumes]);
       skies.haze(s.distance * (d > 3 ? 0.8 : 1));
@@ -646,6 +650,7 @@ async function boot(): Promise<void> {
         ['Carrosserie', `${count(paint)} points pour la tôle peinte, ${count(points)} avec l’habitacle et les garnitures (${count(triangles)} triangles), palier ${MESH.level} sur 5`],
         ['Écran', `${pace.known ? `${Math.round(pace.hertz)} rafraîchissements par seconde${pace.steady ? '' : ' (cadence variable)'}` : 'pas encore mesuré'}, une image calculée ${pace.every === 1 ? 'à chaque fois' : `toutes les ${pace.every} fois`}${pace.ahead ? ', avec une image d’avance' : ''}`],
         ...(ink ? [['Écrans de bord', `${ink.card.toFixed(1).replace('.', ',')} ms par la carte graphique, ${ink.core.toFixed(1).replace('.', ',')} ms par le processeur : ${ink.soft ? 'dessinés par le processeur' : 'dessinés par la carte'}`] as const] : []),
+        ['Ville', visit.inside ? 'au garage' : city.report],
         ['Pilote automatique', pilot.report],
         ['Écran de la voiture', deck.report],
         ...(party ? [['Multijoueur', party.report] as Fact] : []),
@@ -809,7 +814,7 @@ async function boot(): Promise<void> {
     // ================================================================ partie à plusieurs
     /** Corps qui suivent les voitures des autres, et voix de leurs moteurs : gardés d'une voiture à l'autre. Ombre au sol de chacune, et sa fiche. */
     const solids = new Map<string, Solid>();
-    const voices = new Map<number, { sound: Sound; of: Double | null; rest: number }>();
+    const voices = new Map<number, { sound: Sound; of: Double | null; rest: number; wait: number }>();
     const blots = new WeakMap<Double, ContactShadow>();
     const sheets = new WeakMap<Double, CarConfig>();
     /** Matières de chacun, à lui seul : avec les miennes, ses phares allumeraient les miens, et sa peinture repeindrait ma voiture. */
@@ -850,6 +855,15 @@ async function boot(): Promise<void> {
         city.shadow.patch(root, 1);
         keepScreenColors(root);
         pipe.prepare(gs.scene, gs.camera, root);
+        if (d.distant) {
+          const { mesh } = d.distant;
+          gs.scene.add(mesh);
+          city.shadow.patch(mesh, 1);
+          // montrée un instant, le temps que la carte graphique apprenne à la dessiner
+          mesh.visible = true;
+          pipe.prepare(gs.scene, gs.camera, mesh);
+          mesh.visible = false;
+        }
         const leave = d.dispose.bind(d);
         d.dispose = () => {
           glow.floor.removeFromParent();
@@ -904,18 +918,28 @@ async function boot(): Promise<void> {
       });
     if (multi) cloud.listeners.push(() => multi.render());
     /** Les autres joueurs, à chaque image : leurs voitures à leur place, et la mienne envoyée. */
+    const sightAt = new THREE.Matrix4();
+    /** Comment je vois cet endroit : la ville cache le plus souvent un ami dès qu'il tourne au coin de la rue. */
+    const frame = new THREE.Frustum();
+    const ball = new THREE.Sphere(new THREE.Vector3(), 4);
+    const see = (p: THREE.Vector3, far: number): Sight => {
+      if (far > 12 && !visit.inside && city.skyline.enabled && city.skyline.roofs.hides(p.x - 3, p.x + 3, p.z - 3, p.z + 3, p.y + 2)) return 'cachée';
+      ball.center.copy(p);
+      return far < 7 || frame.intersectsSphere(ball) ? 'vue' : 'à côté';
+    };
     const meet = (dt: number, floor: number): void => {
       if (!party?.active) return;
       const now = party.tick(last, dt);
+      frame.setFromProjectionMatrix(sightAt.multiplyMatrices(gs.camera.projectionMatrix, gs.camera.matrixWorldInverse));
+      const reach = [38, 46, 60, 80][settings.textures] ?? 60;
       for (const d of party.doubles.values()) {
-        d.update(now, dt, gs.camera.position, gs.night);
+        d.update(now, dt, gs.camera.position, gs.night, see, reach);
         const { vehicle: v, view: q } = d.ride;
         const blot = blots.get(d)!;
-        blot.group.visible = d.here;
-        q.glow.floor.visible = d.here;
-        if (!d.here) continue;
-        blot.update(v, d.pos, d.quat, d.floor);
-        q.glow.update(dt, v, gs.night, d.pos, d.quat, d.floor);
+        blot.group.visible = d.seen && (d.near || d.pos.distanceTo(gs.camera.position) < 130);
+        q.glow.floor.visible = d.near;
+        if (blot.group.visible) blot.update(v, d.pos, d.quat, d.floor);
+        if (d.near) q.glow.update(dt, v, gs.night, d.pos, d.quat, d.floor);
       }
       const { ch, corners, steering, electrical, harness, engine } = vehicle;
       party.send(
@@ -951,17 +975,22 @@ async function boot(): Promise<void> {
       for (const [slot, d] of party?.doubles ?? []) {
         const far = d.here ? d.pos.distanceTo(gs.camera.position) : Infinity;
         let voice = voices.get(slot);
-        if (!voice && far < 120) voices.set(slot, (voice = { sound: new Sound(), of: null, rest: 0 }));
+        if (!voice && far < 120) voices.set(slot, (voice = { sound: new Sound(), of: null, rest: 0, wait: 0 }));
         if (!voice) continue;
         if (voice.of !== d) {
           voice.of = d;
           voice.sound.dress(sheets.get(d)!);
         }
         if (far > 180) continue;
+        // de près, à chaque image ; plus loin, un moteur à peine audible se règle quinze fois par seconde
+        voice.wait += dt;
+        if (voice.wait < (far < 20 ? 0 : far < 60 ? 0.03 : 0.065)) continue;
+        const beat = voice.wait;
+        voice.wait = 0;
         const k = clamp(9 / (far + 5), 0, 1) * (ear.inside ? 0.45 : 0.8);
         Object.assign(outside, { inside: false, distance: Math.max(far, 3), behind: 0.5 });
         Object.assign(quiet, volumes, { engineSound: volumes.engineSound * k, effectSound: volumes.effectSound * k * 0.5, citySound: 0 });
-        voice.sound.update(dt, 1, d.ride.vehicle, outside, calm, quiet, false);
+        voice.sound.update(beat, 1, d.ride.vehicle, outside, calm, quiet, false);
         // la ville, elle, ne s'entend qu'une fois : par mes oreilles
         const air = voice.sound.city as unknown as Record<'update' | 'weather', (...a: unknown[]) => void> | null;
         air?.update([], cityEar, d.pos, 0, 0, 0, 1);
@@ -1587,7 +1616,10 @@ async function boot(): Promise<void> {
       const dt = (FRAME.dt = clamp(pace.step(now), 0, 0.05));
       last = now;
       diag.begin();
-      if (auto.update(raw) && auto.free) applySettings(settings);
+      // en ville ou à la campagne : chacune garde l'allègement qui lui convient
+      const urban = visit.active || tech ? NaN : city.mood(pos.x, pos.z).town;
+      const shifted = urban > 0.6 ? auto.enter('ville') : urban < 0.25 ? auto.enter('campagne') : false;
+      if ((auto.update(raw) || shifted) && auto.free) applySettings(settings);
       if (!warned && auto.drop >= Math.min(4, auto.max) && auto.fps < 0.8 * Math.min(60, pace.goal) && !visit.active) {
         warned = true;
         const why = gpu.soft ? 'Le navigateur dessine sans ta carte graphique.' : gpu.inner && !PLAY.touch ? `Le jeu est dessiné par « ${gpu.name} », la puce du processeur, pas par une vraie carte graphique.` : 'L’image ralentit.';
@@ -1713,6 +1745,8 @@ async function boot(): Promise<void> {
       forward = vehicle.gearbox.targetGear < 0 ? 0 : forward + dt;
       const scan = !pilot.active && !visit.active && simDt > 0 && (reversing() || (deck.wide && (rig.mode === 1 || screen.open)));
       if (scan) faults.run('radar 3D', () => pilot.radar.update(simDt, vehicle, reversing() ? SWEEP.n + 8 : SWEEP.n, reversing(), pilot.others?.list ?? []));
+      // un menu est ouvert, ou l'on fait le plein : le pilote ne touche plus à rien
+      const led = pilot.active && !visit.active && !menu.open && !maps.open && !stations.hold;
       if (!visit.active && !menu.open && !maps.open && !stations.hold) input = pilot.active ? (faults.run('pilote automatique', () => void (input = pilot.drive(input, simDt))), input) : equipment.drive(input, simDt);
       let steps = 0;
       diag.mark('commandes');
@@ -1720,6 +1754,8 @@ async function boot(): Promise<void> {
         prevP.copy(curP);
         prevQ.copy(curQ);
         visit.pull();
+        // le pilote tient son volant à cadence fixe, même quand les images sont rares
+        if (led) faults.run('pilote automatique', () => void (input = pilot.hold(PHYSICS_DT, input)));
         vehicle.step(PHYSICS_DT, input);
         if (party?.active) for (const d of party.doubles.values()) d.push(PHYSICS_DT, plotOf(vehicle, curP, curQ));
         physics.step();
@@ -1916,11 +1952,17 @@ async function boot(): Promise<void> {
       }
       if (!hall) sea.update(simDt, gs.camera, skies.weather.now.wind);
       diag.mark('ciel');
+      // ce que les immeubles cachent, et ce qui est hors champ, n'est pas dessiné
+      if (!hall) faults.run('ville cachée', () => city.hide(gs.camera));
       // tout est à sa place : les positions sont calculées une seule fois, et servent à toutes les vues de cette image
       gs.scene.updateMatrixWorld();
-      view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech, turns.has('retros'));
-      if (rear && turns.has('recul')) faults.run('caméra de recul', () => lens.render(pipe, gs.renderer, gs.scene, view.root, vehicle));
-      surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity, turns.has('rue'));
+      // rétroviseurs, caméra de recul, rue reflétée dans la peinture : de petites images, qui se contentent de ce qui est proche
+      const small = !hall && ((mirror && turns.has('retros')) || (rear && turns.has('recul')) || (street && turns.has('rue')));
+      if (small) city.around(pos);
+      const aside = (draw: () => void): void => (small ? city.crowd.during(draw, true) : draw());
+      aside(() => view.mirrors.render(pipe, gs.renderer, gs.scene, rig.mode === 1 && !tech, turns.has('retros')));
+      if (rear && turns.has('recul')) faults.run('caméra de recul', () => aside(() => lens.render(pipe, gs.renderer, gs.scene, view.root, vehicle)));
+      aside(() => surround.update(dt, gs.scene, pos, !tech && skies.weather.now.mist < 0.004, gs.scene.environmentIntensity, turns.has('rue')));
       if (hall) {
         if (floorOn && rig.mode !== 1) planar.render(gs.renderer, gs.scene, gs.camera, room.floor, up, view.see.value < 0.02 ? [view.mechGroup] : []);
         else planar.off();
@@ -1929,7 +1971,8 @@ async function boot(): Promise<void> {
       else planar.off();
       diag.mark('reflets');
       pipe.toWorld.value.copy(gs.camera.matrixWorld);
-      pipe.render(gs.scene, gs.camera);
+      if (hall) pipe.render(gs.scene, gs.camera);
+      else city.crowd.during(() => pipe.render(gs.scene, gs.camera));
       diag.mark('dessin');
       // vue de cette image, pour que les particules sachent à la suivante ce qu'elles touchent
       LAST.uV.value.copy(gs.camera.matrixWorldInverse);
@@ -2034,6 +2077,25 @@ async function boot(): Promise<void> {
         applySettings(settings);
       }
     };
+    /** Rien de ce que l'on voit n'est-il tenu pour caché ? Vérifié une fois, au premier chargement, sans figer la page. */
+    let proved = false;
+    const proof = async (tell: (k: number) => void): Promise<void> => {
+      if (proved) return;
+      proved = true;
+      try {
+        let t0 = performance.now();
+        for (const k of city.check(gs.renderer)) {
+          if (performance.now() - t0 < 30) continue;
+          tell(k);
+          await nextFrame();
+          t0 = performance.now();
+        }
+      } catch (err) {
+        // au moindre doute, toute la ville est dessinée, comme avant
+        city.skyline.enabled = false;
+        faults.note('vérification de la ville cachée', err);
+      }
+    };
     /** Confie toutes les matières à la carte graphique. Sur la route, l'autre point de vue (mécanique ou conduite) et les rétroviseurs aussi : y passer ne fige pas l'image. */
     const prime = async (tell: (k: number) => void): Promise<void> => {
       const part = (from: number, to: number) => (n: number, of: number): void => tell(from + ((to - from) * n) / Math.max(of, 1));
@@ -2043,7 +2105,13 @@ async function boot(): Promise<void> {
       // tout ce que la ville peut montrer est dessiné une fois : plus rien à envoyer à la carte graphique en pleine course. Un téléphone n'a pas la place
       if (!PLAY.touch) {
         faults.run('pneus sculptés', () => view.ready());
-        await rehearse(gs.renderer, pipe, gs.scene, gs.camera, { skip: visit.inside ? [city.group, sea.mesh, sea.plain] : [room.group], ...(LEAN.on ? { most: 6 } : {}) }, (k) => tell(0.45 + 0.35 * k)).catch((err: unknown) => void faults.note('répétition générale', err));
+        await rehearse(gs.renderer, pipe, gs.scene, gs.camera, { skip: visit.inside ? [city.group, sea.mesh, sea.plain] : [room.group], ...(LEAN.on ? { most: 6 } : {}) }, (k) => tell(0.45 + 0.31 * k)).catch((err: unknown) => void faults.note('répétition générale', err));
+      }
+      await proof((k) => tell(0.76 + 0.04 * k));
+      // relever les rues prend près d'une seconde : fait pendant le chargement, le pilote ne fige plus le jeu la première fois qu'on lui montre la carte
+      if (gear.has('pilote') && !pilot.net) {
+        await nextFrame();
+        faults.run('pilote automatique', () => void pilot.ready());
       }
       if (light || visit.active) return tell(1);
       const ready = async (on: boolean, see: number): Promise<void> => {

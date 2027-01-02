@@ -44,7 +44,7 @@ export class CityShadow {
   private readonly staticScene = new THREE.Scene();
   private readonly nearScene = new THREE.Scene();
   private readonly center = new THREE.Vector3(1e9, 0, 0);
-  private readonly fills: { m: THREE.InstancedMesh; fill: (m: THREE.InstancedMesh, x: number, z: number, r: number) => void }[] = [];
+  private readonly fills: { m: THREE.InstancedMesh; full: THREE.BufferGeometry; light: THREE.BufferGeometry | null; fill: (m: THREE.InstancedMesh, x: number, z: number, r: number) => void }[] = [];
   private done = new WeakSet<THREE.Material>();
   private farReady = false;
   readonly uniforms = {
@@ -160,14 +160,19 @@ export class CityShadow {
     m.matrixAutoUpdate = false;
     this.nearScene.add(m);
   }
-  addSeries(g: THREE.BufferGeometry, leaf: boolean, cap: number, fill: (m: THREE.InstancedMesh, x: number, z: number, r: number) => void): void {
+  /** @param light même objet en moins de triangles, pour les ombres simples. */
+  addSeries(g: THREE.BufferGeometry, leaf: boolean, cap: number, fill: (m: THREE.InstancedMesh, x: number, z: number, r: number) => void, light: THREE.BufferGeometry | null = null): void {
     const m = new THREE.InstancedMesh(g, leaf ? this.leafy : this.solid, cap);
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     m.frustumCulled = false;
     m.matrixAutoUpdate = false;
     m.count = 0;
     this.nearScene.add(m);
-    this.fills.push({ m, fill });
+    this.fills.push({ m, fill, full: g, light });
+  }
+  /** Ombres simples : arbres et voitures y sont dessinés avec leur version lointaine, cinq fois moins lourde ; à cette finesse, l'ombre est la même. */
+  set plain(on: boolean) {
+    for (const f of this.fills) f.m.geometry = on && f.light ? f.light : f.full;
   }
 
   /** Équipe toutes les matières éclairées d'un objet : elles liront les cartes de la ville. */

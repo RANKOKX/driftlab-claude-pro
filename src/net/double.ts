@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CarView } from '../render/carView';
 import { clamp } from '../sim/math';
 import type { DriveInputs, Vehicle } from '../sim/vehicle';
+import { Distant } from './distant';
 import { Motion, type Pose } from './motion';
 import type { Snap } from './wire';
 
@@ -23,6 +24,12 @@ export interface Solid {
   setAngvel(v: { x: number; y: number; z: number }, wake: boolean): void;
   setGravityScale(k: number, wake: boolean): void;
 }
+
+/** Comment je vois un endroit : dans l'image ; hors de l'image (mais peut-être dans un rétroviseur) ; ou caché par des immeubles. */
+export type Sight = 'vue' | 'à côté' | 'cachée';
+const CLEAR = (): Sight => 'vue';
+/** De loin ou cachée, ses circuits et ses feux ne sont revus que dix fois par seconde (s). */
+const SLOW = 0.1;
 
 const IDLE: DriveInputs = { throttle: 0, brake: 0, handbrake: 1, steer: 0, clutch: 1, shiftUp: false, shiftDown: false, gearTarget: null, toggleIgnition: false };
 const STEP = 1 / 240;
@@ -77,6 +84,15 @@ export class Double {
   private kick = 0;
   private blink = 0;
   private run = 0;
+  /** La vraie voiture est à l'écran ; sinon c'est sa version de loin, ou rien. */
+  near = true;
+  /** On peut la voir, d'une façon ou d'une autre. */
+  seen = false;
+  /** Une seule pièce qui la remplace de loin ; `null` si elle n'a pas pu être tirée de la vraie : on garde alors la vraie partout. */
+  readonly distant: Distant | null = null;
+  private idle = 0;
+  private pause = 1;
+  private home: THREE.Object3D | null = null;
 
   /** @param rest petit monde où la voiture est au repos. @param solid corps qui la suit dans le monde du joueur. */
   constructor(readonly ride: Ridden, private readonly rest: { step(): void }, private readonly solid: Solid | null) {
@@ -95,22 +111,53 @@ export class Double {
     // personne n'est à bord : ses écrans ne sont pas redessinés
     view.cockpit.turn = false;
     view.cockpit.screenRate = 0;
+    try {
+      // telle qu'on la voit d'un peu loin, fermée et posée : c'est cette image-là que garde la version de loin
+      view.coarse = true;
+      view.setDetail(60, false);
+      view.update(this.pos.set(0, 0, 0), this.quat, 1 / 60, 1, 0);
+      this.distant = new Distant(view);
+    } catch (err) {
+      console.warn('[multijoueur] pas de version de loin pour cette voiture', err);
+    }
+    this.pos.set(0, -900, 0);
     view.root.visible = false;
   }
+  /**
+   * Met la vraie voiture dans la ville, ou la range. Rangée, elle reste dans la scène, où la qualité et les textures la trouvent toujours, mais ses centaines
+   * de pièces ne sont plus ni dessinées, ni même parcourues à chaque image.
+   */
+  private stage(on: boolean): void {
+    const { root, looseWheels } = this.ride.view;
+    const { attic } = this;
+    if (root.parent && root.parent !== attic) this.home = root.parent;
+    if (!this.home) return;
+    if (!attic.parent) this.home.add(attic);
+    const to = on ? this.home : attic;
+    if (root.parent !== to) to.add(root, looseWheels);
+    root.visible = looseWheels.visible = on;
+  }
+  private readonly attic = Object.assign(new THREE.Group(), { visible: false, updateMatrixWorld: () => undefined });
   /** Demi-dimensions du corps qui la suit (m). */
   static size(v: Vehicle): [number, number, number] {
     const { front, rear, side, top } = v.plan.reach;
     return [(front + rear) / 2, (top + v.spec.cgHeight - 0.24) / 2, side];
   }
 
-  /** @param now heure (ms). @param dt temps écoulé (s). @param eye place de la caméra. */
-  update(now: number, dt: number, eye: THREE.Vector3, night: boolean): void {
+  /**
+   * @param now heure (ms). @param dt temps écoulé (s). @param eye place de la caméra. @param see comment cet endroit se voit.
+   * @param reach jusqu'où la vraie voiture est dessinée (m) ; au-delà, sa version de loin la remplace.
+   */
+  update(now: number, dt: number, eye: THREE.Vector3, night: boolean, see: (p: THREE.Vector3, far: number) => Sight = CLEAR, reach = 60): void {
     const { view, vehicle: v } = this.ride;
     const p = (this.pose = this.motion.at(now));
     this.here = !!p && !p.last.away && p.silent < 4;
     if (!this.here || this.jump !== p!.last.jump) this.soft = true;
+    const { distant } = this;
     if (!p || !this.here) {
-      view.root.visible = view.looseWheels.visible = false;
+      this.seen = false;
+      this.stage(false);
+      if (distant) distant.mesh.visible = false;
       return;
     }
     const s = p.last;
@@ -120,33 +167,53 @@ export class Double {
     this.run = 0;
     this.floor = s.low > 0 ? p.p[1] - s.low : p.p[1] - v.spec.cgHeight;
     const far = eye.distanceTo(this.pos);
-    view.root.visible = view.looseWheels.visible = far < 900;
-    this.dress(s, dt);
-    view.night = night;
-    view.coarse = far > 22;
-    view.setDetail(far, false);
-    view.update(this.pos, this.quat, dt, 1, 0);
+    const how = far > 900 ? 'cachée' : see(this.pos, far);
+    this.seen = how !== 'cachée';
+    // hors de l'image, elle n'est plus que dans un rétroviseur ou un reflet : la vraie n'y sert que de tout près
+    const most = how === 'à côté' ? Math.min(reach, 16) : reach;
+    this.near = this.seen && (!distant || far < (this.near ? 1.12 : 1) * most);
+    this.stage(this.near);
+    this.idle += dt;
+    this.pause += dt;
+    const full = this.near || this.idle > SLOW;
+    // ses circuits demandent un pas entier de voiture : vingt fois par seconde suffisent à ses feux, même de près
+    const wake = this.pause > (this.near ? 0.045 : SLOW);
+    if (wake) this.pause = 0;
+    this.dress(s, dt, wake);
+    if (full && this.seen) {
+      view.night = night;
+      view.coarse = far > 22;
+      view.setDetail(far, false);
+      view.update(this.pos, this.quat, this.idle, 1, 0);
+      distant?.light();
+    }
+    if (full) this.idle = 0;
+    if (!distant) return;
+    distant.mesh.visible = this.seen && !this.near;
+    if (distant.mesh.visible) distant.place(this.pos, this.quat);
   }
 
-  /** Ce qui bouge sur elle : roues, direction, feux, régime du moteur. */
-  private dress(s: Snap, dt: number): void {
+  /** Ce qui bouge sur elle : roues, direction, feux, régime du moteur. @param full refait aussi ses circuits électriques, qui éclairent ses feux. */
+  private dress(s: Snap, dt: number, full: boolean): void {
     const { vehicle: v } = this.ride;
     const set = (o: object, all: Record<string, unknown>): void => {
       for (const [k, x] of Object.entries(all)) Reflect.set(o, k, x);
     };
-    // au repos dans son petit monde : si ses roues y tournaient, elle y partirait pour de bon
-    for (const c of v.corners) set(c, { omega: 0 });
-    if (Math.abs(v.ch.pos.x) + Math.abs(v.ch.pos.z) > 2) v.reset(0, 0, 0, 0);
-    v.electrical.headlights = s.lamps;
-    // un pas suffit à ses circuits : ils éclairent ses feux comme sur la mienne
     this.kick -= dt;
-    const key = v.engine.ignition !== s.live && this.kick < 0;
-    if (key) {
-      this.kick = 1;
-      v.electrical.setCharge(0.9);
+    if (full) {
+      // au repos dans son petit monde : si ses roues y tournaient, elle y partirait pour de bon
+      for (const c of v.corners) set(c, { omega: 0 });
+      if (Math.abs(v.ch.pos.x) + Math.abs(v.ch.pos.z) > 2) v.reset(0, 0, 0, 0);
+      v.electrical.headlights = s.lamps;
+      // un pas suffit à ses circuits : ils éclairent ses feux comme sur la mienne
+      const key = v.engine.ignition !== s.live && this.kick < 0;
+      if (key) {
+        this.kick = 1;
+        v.electrical.setCharge(0.9);
+      }
+      v.step(STEP, { ...IDLE, toggleIgnition: key });
+      this.rest.step();
     }
-    v.step(STEP, { ...IDLE, toggleIgnition: key });
-    this.rest.step();
     // ce que dit son conducteur l'emporte sur ce que donnerait la voiture arrêtée
     const turning = s.left || s.right;
     this.blink = turning ? (this.blink + dt) % 0.72 : 0;
@@ -171,7 +238,9 @@ export class Double {
     const { solid: b, pose: p } = this;
     if (!b) return;
     if (p && this.here && this.soft) this.soft = overlap(mine, plotOf(this.ride.vehicle, this.pos, this.quat));
-    if (!p || !this.here || this.soft) {
+    // trop loin pour se toucher : inutile que le moteur physique la promène
+    const apart = (this.pos.x - mine.x) ** 2 + (this.pos.z - mine.z) ** 2 > 3600;
+    if (!p || !this.here || this.soft || apart) {
       if (b.translation().y > -800) b.setTranslation(AWAY, false);
       return;
     }
@@ -203,6 +272,8 @@ export class Double {
   dispose(): void {
     this.solid?.setTranslation(AWAY, false);
     const { view } = this.ride;
+    this.distant?.dispose();
+    this.attic.removeFromParent();
     view.root.removeFromParent();
     view.looseWheels.removeFromParent();
     this.ride.dispose();

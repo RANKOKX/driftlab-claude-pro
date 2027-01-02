@@ -17,6 +17,8 @@ export interface Bar {
   patience: number;
   /** C'est un véhicule : à l'approche d'un carrefour, il fait sans doute la queue. */
   car: boolean;
+  /** Combien de fois il a été vu. */
+  n: number;
 }
 
 interface Hit {
@@ -122,15 +124,19 @@ export class Radar {
     this.ray ??= this.tune(v);
     this.rays = 0;
     this.sweep(v, rays, back);
-    if (this.clock - this.scannedAt > 0.085) {
+    // un seul gros travail par image : le regard complet, ou les distances de manœuvre, jamais les deux à la fois
+    this.looked = this.clock - this.scannedAt > 0.085;
+    if (this.looked) {
       this.scannedAt = this.clock;
       this.scan(v, cars);
     }
-    if (this.clock - this.nearAt > 0.06) {
+    if (this.clock - this.nearAt > (this.looked ? 0.12 : 0.06)) {
       this.round(v);
       this.nearAt = this.clock;
     }
   }
+  /** Il vient de regarder tout autour, pendant cette image : ce qui peut attendre la suivante attend. */
+  looked = false;
 
   // ---------------------------------------------------------------- rayons
 
@@ -154,7 +160,9 @@ export class Radar {
           if (!h || d === undefined) return null;
           // le sol, une rampe : on roule dessus
           if (Math.abs(h.normal?.y ?? 0) > 0.55) return null;
-          return { d, known: this.solid.has((h.collider as Collider | undefined)?.handle ?? NaN) };
+          // une voiture qui roule, même trop loin pour être déjà suivie, ne laisse pas de points : elle sera partie quand on arrivera là
+          const c = h.collider as Collider | undefined;
+          return { d, known: this.solid.has(c?.handle ?? NaN) || c?.parent?.()?.isFixed?.() === false };
         };
       } catch {
         // moteur d'une autre version : on s'en passe
@@ -371,32 +379,41 @@ export class Radar {
       let box = this.boxes.get(m.geometry);
       if (box === undefined) this.boxes.set(m.geometry, (box = bodyOf(m)));
       if (!box) return;
-      const a = m.instanceMatrix.array;
-      const w = m.matrixWorld.elements;
-      const plain = w[12] === 0 && w[13] === 0 && w[14] === 0 && w[0] === 1 && w[5] === 1;
-      for (let i = 0; i < m.count; i++) {
-        const k = 16 * i;
-        let [x, y, z] = [a[k + 12], a[k + 13], a[k + 14]];
-        let [xx, xz, zx, zz, tall] = [a[k], a[k + 2], a[k + 8], a[k + 10], a[k + 5]];
-        if (!plain) {
-          const g = MAT.fromArray(a as unknown as number[], k).premultiply(m.matrixWorld).elements;
-          [x, y, z, xx, xz, zx, zz, tall] = [g[12], g[13], g[14], g[0], g[2], g[8], g[10], g[5]];
-        }
-        if (Math.abs(x - pos.x) > DRAWN || Math.abs(z - pos.z) > DRAWN || Math.abs(y - ground) > 12) continue;
-        const [sx, sz] = [Math.hypot(xx, xz), Math.hypot(zx, zz)];
-        if (sx < 0.2 || sz < 0.2 || tall < 0.2) continue;
-        const [mx, mz] = [(box.min.x + box.max.x) / 2, (box.min.z + box.max.z) / 2];
-        const [ex, ez] = [((box.max.x - box.min.x) / 2) * sx, ((box.max.z - box.min.z) / 2) * sz];
-        const long = ex >= ez;
-        const [l, half, h] = [Math.max(ex, ez), Math.min(ex, ez), (box.max.y - box.min.y) * tall];
-        const kind = kindOf(l, half, h);
-        if (kind === 'objet') continue;
-        const [cx, cz] = [x + xx * mx + zx * mz, z + xz * mx + zz * mz];
-        if (Math.hypot(cx - pos.x, cz - pos.z) < 1.2) continue;
-        out.push({ x: cx, y: y + box.min.y * tall, z: cz, hx: long ? xx / sx : zx / sz, hz: long ? xz / sx : zz / sz, l, w: half, h, kind });
-      }
+      this.series(m, box, pos.x, ground, pos.z, out);
     });
     return out;
+  }
+  /** Ceux d'une série qui sont près d'ici. Il y en a des milliers en ville : rien n'est fabriqué tant qu'un objet n'est pas assez près pour compter. */
+  private series(m: THREE.InstancedMesh, box: THREE.Box3, px: number, ground: number, pz: number, out: Glimpse[]): void {
+    const a = m.instanceMatrix.array;
+    const w = m.matrixWorld.elements;
+    const plain = w[12] === 0 && w[13] === 0 && w[14] === 0 && w[0] === 1 && w[5] === 1;
+    for (let k = 0, end = 16 * m.count; k < end; k += 16) {
+      let q: ArrayLike<number> = a;
+      let n = k;
+      if (!plain) {
+        q = MAT.fromArray(a as unknown as number[], k).premultiply(m.matrixWorld).elements;
+        n = 0;
+      }
+      const x = q[n + 12];
+      if (x - px > DRAWN || px - x > DRAWN) continue;
+      const z = q[n + 14];
+      if (z - pz > DRAWN || pz - z > DRAWN) continue;
+      const y = q[n + 13];
+      if (y - ground > 12 || ground - y > 12) continue;
+      const [xx, xz, zx, zz, tall] = [q[n], q[n + 2], q[n + 8], q[n + 10], q[n + 5]];
+      const [sx, sz] = [Math.hypot(xx, xz), Math.hypot(zx, zz)];
+      if (sx < 0.2 || sz < 0.2 || tall < 0.2) continue;
+      const [mx, mz] = [(box.min.x + box.max.x) / 2, (box.min.z + box.max.z) / 2];
+      const [ex, ez] = [((box.max.x - box.min.x) / 2) * sx, ((box.max.z - box.min.z) / 2) * sz];
+      const long = ex >= ez;
+      const [l, half, h] = [Math.max(ex, ez), Math.min(ex, ez), (box.max.y - box.min.y) * tall];
+      const kind = kindOf(l, half, h);
+      if (kind === 'objet') continue;
+      const [cx, cz] = [x + xx * mx + zx * mz, z + xz * mx + zz * mz];
+      if (Math.hypot(cx - px, cz - pz) < 1.2) continue;
+      out.push({ x: cx, y: y + box.min.y * tall, z: cz, hx: long ? xx / sx : zx / sz, hz: long ? xz / sx : zz / sz, l, w: half, h, kind });
+    }
   }
 
   // ---------------------------------------------------------------- ce qu'on en tire
@@ -404,12 +421,22 @@ export class Radar {
   /** Contour de chaque objet proche ; pour ceux qui bougent, aussi là où ils seront dans la seconde. */
   private edges(v: Vehicle, put: (x: number, y: number, z: number) => void, soon = false): void {
     const level = v.ch.pos.y - v.spec.cgHeight + 0.6;
+    const { pos } = v.ch;
     for (const t of this.things) {
+      const far = 17 + t.l + (soon ? speedOf(t) : 0);
+      if (Math.abs(t.x - pos.x) > far || Math.abs(t.z - pos.z) > far) continue;
       // à hauteur de pare-chocs, si elle y monte : un trottoir est souvent une boîte aux trois quarts enterrée
       const y = clamp(level, t.y, t.y + t.h);
       outline(t, (x, z) => put(x, y, z));
       if (soon && speedOf(t) > 0.5) for (const k of [0.5, 1]) outline(t, (x, z) => put(x + t.vx * k, y, z + t.vz * k));
     }
+  }
+  /** Points récents, à portée de manœuvre. */
+  private points(v: Vehicle, put: (x: number, y: number, z: number) => void): void {
+    const { x, y, z, seen } = this;
+    const { x: px, z: pz } = v.ch.pos;
+    const old = this.clock - KEEP;
+    for (let i = 0; i < MOST; i++) if (seen[i] > old && Math.abs(x[i] - px) < 16 && Math.abs(z[i] - pz) < 16) put(x[i], y[i], z[i]);
   }
   /** Distances de manœuvre, secteur par secteur, comptées depuis la tôle. */
   private round(v: Vehicle): void {
@@ -419,7 +446,7 @@ export class Radar {
       const d = this.gap(v, x, y, z);
       if (d) near[d.sector] = Math.min(near[d.sector], d.far);
     };
-    for (let i = 0; i < MOST; i++) if (this.clock - this.seen[i] < KEEP) put(this.x[i], this.y[i], this.z[i]);
+    this.points(v, put);
     this.edges(v, put);
   }
   /** Un point, vu de la voiture : dans quel secteur, et à combien de la tôle. */
@@ -449,7 +476,7 @@ export class Radar {
       // en tournant, la voiture balaie un arc
       if (f > -0.4 && Math.abs(d.r - 0.5 * bend * run * run) < side + margin) best = Math.min(best, Math.max(f, 0));
     };
-    for (let i = 0; i < MOST; i++) if (this.clock - this.seen[i] < KEEP) put(this.x[i], this.y[i], this.z[i]);
+    this.points(v, put);
     this.edges(v, put, true);
     return best;
   }
@@ -463,10 +490,11 @@ export class Radar {
     const a = clamp(Math.floor(from), 0, w.n - 1);
     const b = clamp(Math.ceil(to), 0, w.n - 1);
     if (b - a < 1) return out;
-    const mid = (a + b) >> 1;
-    const size = (b - a) / 2 + wide + 4;
+    let [x0, x1, z0, z1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (let i = a; i <= b; i++) (x0 = Math.min(x0, w.x[i])), (x1 = Math.max(x1, w.x[i])), (z0 = Math.min(z0, w.z[i])), (z1 = Math.max(z1, w.z[i]));
+    (x0 -= wide), (x1 += wide), (z0 -= wide), (z1 += wide);
     const place = (x: number, z: number): { s: number; off: number } | null => {
-      if (Math.abs(x - w.x[mid]) > size || Math.abs(z - w.z[mid]) > size) return null;
+      if (x < x0 || x > x1 || z < z0 || z > z1) return null;
       let [best, far] = [-1, (wide + 1.5) ** 2];
       for (let i = a; i <= b; i += 2) {
         const d = (w.x[i] - x) ** 2 + (w.z[i] - z) ** 2;
@@ -484,12 +512,15 @@ export class Radar {
       if (up < LOW || up > HIGH) continue;
       // des points voisins forment un même obstacle
       const near = out.find((o) => q.s > o.from - 1 && q.s < o.to + 1 && q.off > o.lo - 0.6 && q.off < o.hi + 0.6);
-      if (near) (near.from = Math.min(near.from, q.s)), (near.to = Math.max(near.to, q.s)), (near.lo = Math.min(near.lo, q.off)), (near.hi = Math.max(near.hi, q.off));
-      else out.push({ from: q.s, to: q.s, lo: q.off, hi: q.off, patience: 0, car: false });
+      if (near) (near.from = Math.min(near.from, q.s)), (near.to = Math.max(near.to, q.s)), (near.lo = Math.min(near.lo, q.off)), (near.hi = Math.max(near.hi, q.off)), near.n++;
+      else out.push({ from: q.s, to: q.s, lo: q.off, hi: q.off, patience: 0, car: false, n: 1 });
     }
+    // un obstacle se voit plus d'une fois : un point tout seul n'en est pas un, et l'on ne s'écarte pas pour lui
+    for (let i = out.length - 1; i >= 0; i--) if (out[i].n < 3) out.splice(i, 1);
     for (const t of this.things) {
       if (speedOf(t) > 0.5 || (t.moved && this.clock - t.still < 1.2)) continue;
-      const o: Bar = { from: Infinity, to: -Infinity, lo: Infinity, hi: -Infinity, patience: 0, car: t.kind === 'voiture' || t.kind === 'camion' };
+      if (t.x + t.l < x0 || t.x - t.l > x1 || t.z + t.l < z0 || t.z - t.l > z1) continue;
+      const o: Bar = { from: Infinity, to: -Infinity, lo: Infinity, hi: -Infinity, patience: 0, car: t.kind === 'voiture' || t.kind === 'camion', n: t.n };
       outline(t, (x, z) => {
         const q = place(x, z);
         if (!q) return;

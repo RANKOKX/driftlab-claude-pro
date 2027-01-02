@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Driver, type Color, type Other } from '../src/pilot/driver';
-import { Helm } from '../src/pilot/helm';
+import { Helm, spot } from '../src/pilot/helm';
 import { Lamps } from '../src/pilot/lamps';
 import { Others } from '../src/pilot/others';
 import { Radar } from '../src/pilot/radar';
@@ -317,6 +317,37 @@ describe('conduite', () => {
       }
       expect(back, `${fps} images par seconde`).toBeLessThan(7);
       expect(off).toBeLessThan(0.12);
+    }
+  });
+
+  it('un volant qui répond d’un coup, ou lourd, lent et qui colle : il ne sort pas de sa voie dans un tournant', () => {
+    const w = go(west, south);
+    for (const slow of [0, 1, 2.5]) {
+      const helm = new Helm();
+      let [x, z, yaw, hand, rate, s, v, worst] = [w.x[0], w.z[0], Math.atan2(w.z[3] - w.z[0], w.x[3] - w.x[0]), 0, 0, 0, 4, 0];
+      for (let n = 0, sent = 0; n < 240 * 90 && s < w.n - 12; n++) {
+        const phi = 0.58 * hand;
+        // au pas, les roues arrière coupent le virage : le milieu de la voiture avance un peu de biais
+        const course = yaw + Math.atan(0.5 * Math.tan(phi));
+        if (n % 4 === 0) {
+          sent = helm.turn(1 / 60, { x, z, yaw, speed: v, course, phi, base: 2.6 }, w, s);
+          const q = spot(w, s, x, z);
+          s = q.s;
+          if (s > 12) worst = Math.max(worst, Math.abs(q.off));
+        }
+        // un frottement tient le volant tant que l'on ne pousse pas assez ; lancé, il ne dépasse pas un tour et demi par seconde
+        if (!slow) hand = sent;
+        const push = (90 * (sent - hand)) / (slow || 1) - (15 * rate) / (slow || 1);
+        const grip = 1.2 / (slow || 1);
+        rate = Math.abs(rate) < 0.004 && Math.abs(push) < grip ? 0 : Math.min(1.3, Math.max(-1.3, rate + (push - grip * Math.sign(rate || push)) / 240));
+        hand = Math.min(1, Math.max(-1, hand + rate / 240));
+        yaw += ((v * Math.sin(course - yaw)) / 1.3) / 240;
+        x += (Math.cos(course) * v) / 240;
+        z += (Math.sin(course) * v) / 240;
+        v += Math.min(2, Math.max(-4, w.v[Math.min(Math.round(s + v), w.n - 1)] - v)) / 240;
+      }
+      expect(s, 'il arrive au bout').toBeGreaterThan(w.n - 13);
+      expect(worst, `direction ${slow} fois plus lente`).toBeLessThan(0.45);
     }
   });
 });

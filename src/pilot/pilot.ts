@@ -33,6 +33,8 @@ export interface Cabin {
 }
 /** Rayons du radar par image : tout autour quand il conduit ou que l'on recule. Un téléphone en envoie moins. */
 export const SWEEP = { n: 18 };
+/** Entre deux corrections du volant (s). */
+const TICK = 1 / 60;
 /** Combien de temps une rue barrée est évitée (s). */
 const CLOSED = 240;
 
@@ -249,7 +251,7 @@ export class Pilot {
     const d = this.driver!;
     // restée en marche arrière : un appui franc sur l'accélérateur, et la boîte repasse en avant
     if ((v.auto as { intent?: string } | undefined)?.intent === 'R') return { ...base, steer: 0, throttle: 1, brake: 0, handbrake: 0 };
-    const c = d.drive(dt);
+    const c = d.drive(dt, !this.fine);
     if (d.arrived) {
       if (v.speed < 0.3) {
         const { goal, turning } = this;
@@ -291,6 +293,28 @@ export class Pilot {
       return { ...base, steer: 0, throttle: 0, brake: 0.3 };
     }
     return { ...base, ...this.keys(base, c) };
+  }
+  /** La boucle physique appelle `hold` : le volant et les pédales ne dépendent plus de la cadence des images. */
+  private fine = false;
+  private gap = 0;
+  /**
+   * À chaque pas de la physique : le pilote corrige son volant et ses pédales soixante fois par seconde, que l'image soit en retard ou non.
+   * @param i commandes de l'image, rendues par `drive`.
+   */
+  hold(h: number, i: DriveInputs): DriveInputs {
+    const { driver: d } = this;
+    this.fine = true;
+    if (!this.active || !d || this.move || (this.vehicle!.auto as { intent?: string } | undefined)?.intent === 'R') {
+      this.gap = 0;
+      return i;
+    }
+    this.gap += h;
+    if (this.gap > TICK - 1e-6) {
+      d.act(this.gap);
+      this.gap = 0;
+    }
+    const { steer, throttle, brake, handbrake } = d.hands;
+    return { ...i, steer, throttle, brake, handbrake };
   }
   private keys(base: DriveInputs, c: ReturnType<Driver['drive']>): Partial<DriveInputs> {
     const turn = base as DriveInputs & { turnLeft?: boolean; turnRight?: boolean };
