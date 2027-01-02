@@ -2,8 +2,11 @@ import { clamp } from '../sim/math';
 import type { DriveInputs, Vehicle } from '../sim/vehicle';
 import { Detour } from './detour';
 import { Helm, spot, type Hull } from './helm';
-import type { Radar } from './radar';
+import { Outlook, type Me } from './outlook';
+import type { Bar, Radar } from './radar';
 import type { Crossing, Way } from './route';
+import type { Network } from './survey';
+import { speedOf } from './tracks';
 
 export type Color = 'vert' | 'orange' | 'rouge';
 /** Une autre voiture : où elle est, et où elle va (m/s). */
@@ -63,13 +66,34 @@ export class Driver {
   private help = 0;
   private was = 0;
   private felt = 0;
-  /** Passage à côté des obstacles. */
+  /** Passage à côté des obstacles, et prévision de ce que feront les autres. */
   readonly detour = new Detour();
+  readonly outlook: Outlook;
+  private bars: readonly Bar[] = [];
   private look = 0;
   private blink = 0;
+  /** Plus forte accélération sans toucher personne (m/s²), et depuis quand elle a été calculée. */
+  private safe = Infinity;
+  private fresh = 1;
+  private swerved = 9;
+  /** Ce que le conducteur ferait de toute façon plus loin sur le trajet : limites, virages, ligne d'arrêt, obstacle posé là. */
+  private cruise = (s: number, v: number): number => {
+    const { way: w } = this;
+    const i = clamp(Math.round(s + 0.9 * v + 1), 0, w.n - 1);
+    return clamp((Math.min(w.v[i], w.limit[clamp(Math.round(s), 0, w.n - 1)], this.detour.limit) - v) / 0.8, -4, 2.2);
+  };
+  private ahead = (s: number, v: number): number => {
+    let a = this.cruise(s, v);
+    const nose = this.v.plan.reach.front;
+    if (this.halt !== null) a = Math.min(a, brakeFor(this.halt - s - nose - 0.4, v));
+    if (this.wall < Infinity) a = Math.min(a, brakeFor(this.wall - s - nose - 1.5, v));
+    return a;
+  };
+  private wall = Infinity;
 
   /** @param helm la barre, gardée d'un trajet à l'autre : ce qu'elle sait de cette direction reste vrai. */
-  constructor(readonly way: Way, private readonly v: Vehicle, private readonly sight: () => Sight, readonly helm = new Helm()) {
+  constructor(readonly way: Way, private readonly v: Vehicle, private readonly sight: () => Sight, readonly helm = new Helm(), net: Network | null = null) {
+    this.outlook = new Outlook(way, net, (n) => this.sight().light(n));
     this.seen = way.crossings.map(() => ({ stopped: 0, waited: 0, go: false }));
     this.helm.take(this.hull());
   }
@@ -134,8 +158,11 @@ export class Driver {
     const reach = clamp(1.1 * speed + (speed * speed) / 5.5 + 9, 18, 90);
     radar.along(way, this.s, front, reach, side + 0.45, (s) => detour.at(s), LINES.n);
     this.look += dt;
-    if (this.look < 0.1) return;
+    if (this.look < 0.085) return;
     const next = way.crossings.find((c) => c.leave > this.s);
+    this.bars = radar.bars(way, this.s - rear - 1, this.s + front + reach, 6);
+    // une file d'attente s'allonge de huit mètres par voiture
+    const file = 8 * this.bars.filter((b) => b.car && b.patience > 0 && next && b.from > this.s && b.to < next.line + 2 && Math.abs(b.lo + b.hi) < 3).length;
     detour.plan({
       way,
       s: this.s,
@@ -143,12 +170,20 @@ export class Driver {
       nose: front,
       tail: rear,
       half: side,
-      bars: radar.bars(way, this.s - rear - 1, this.s + front + reach, 6, cars),
+      bars: this.bars,
       cars,
-      queue: !!next && next.line - this.s < 45 && next.duty !== 'libre',
+      queue: !!next && next.line - this.s < 40 + file && next.duty !== 'libre',
       dt: this.look,
     });
+    this.wall = detour.free < 90 ? this.s + front + detour.free : Infinity;
+    this.outlook.foresee(this.me(), radar.things);
     this.look = 0;
+    this.fresh = 1;
+  }
+  /** Ma voiture, pour la prévision. */
+  private me(bold = this.patience): Me {
+    const { front, rear, side } = this.v.plan.reach;
+    return { s: this.s, speed: Math.max(0, this.v.speed), nose: front, tail: rear, half: side, aside: this.detour.aside, miss: this.miss, bold };
   }
 
   // ---------------------------------------------------------------- allure
@@ -183,10 +218,10 @@ export class Driver {
     }
 
     // voiture devant, sur le trajet
-    const lead = this.leader(world.cars, nose);
+    const { lead } = this.outlook;
     if (lead) {
-      const close = Math.max(lead.gap, 0.1);
-      const safe = 3.2 - 2 * this.patience + Math.max(0, 1.4 * speed + (speed * (speed - lead.speed)) / 4);
+      const close = Math.max(lead.at + lead.speed * this.look - this.s - nose, 0.1);
+      const safe = 3 - 1.8 * this.patience + Math.max(0, 1.4 * speed + (speed * (speed - lead.speed)) / 4);
       const b = calm * (1 - (speed / Math.max(most, 1)) ** 4 - (safe / close) ** 2);
       if (b < a) this.why ||= lead.speed < 0.6 && speed < 1 ? 'Une voiture attend devant' : '';
       a = Math.min(a, Math.max(b, -8));
@@ -199,21 +234,30 @@ export class Driver {
       if (speed < 1) this.why ||= 'J’attends une place pour changer de voie';
     }
 
-    // quelqu'un va couper la route dans deux secondes, même s'il n'en a pas le droit
-    const cut = this.crossing(world.cars, speed, this.s, this.s + 30, 2.3, 0.35, false);
-    if (cut !== null) {
-      const room = cut - this.s - nose - 2.6;
-      if (room > speed ** 2 / 15) {
-        a = Math.min(a, brakeFor(room, speed));
-        if (speed < 1) this.why ||= 'Je laisse passer';
-      }
+    // un passant tout près du trajet : il peut s'avancer d'un pas
+    for (const t of world.radar.things) {
+      if (t.kind !== 'passant') continue;
+      const q = spot(w, this.s + nose + 6, t.x, t.z, 14);
+      if (q.s > this.s && q.s < this.s + nose + 4 + 1.6 * speed && Math.abs(q.off - this.detour.at(q.s)) < 3.2) a = Math.min(a, clamp((5 - speed) / 0.7, -3, 2));
     }
 
     // tout ce que le radar voit sur la route et que l'on ne peut pas contourner : poteau tombé, mur, voiture couchée
-    const { free, why } = this.detour;
-    if (free < 90) {
-      a = Math.min(a, brakeFor(free - 1.5, speed));
-      if (speed < 0.5 && free < 16) this.why ||= why;
+    if (this.wall < Infinity) {
+      a = Math.min(a, brakeFor(this.wall - this.s - nose - 1.5, speed));
+      if (speed < 0.5 && this.detour.free < 16) this.why ||= this.detour.why;
+    }
+
+    // où sera chacun dans les secondes qui viennent ? On ne fait que ce qui ne touche personne
+    this.fresh += dt;
+    this.swerved += dt;
+    if (this.fresh > (LINES.n < 6 ? 0.08 : 0.045)) {
+      this.fresh = 0;
+      this.safe = this.outlook.ease(this.me(), this.ahead);
+      if (this.safe < -7 && speed > 3.5 && this.swerved > 1) this.swerve(speed);
+    }
+    if (this.safe < a) {
+      a = this.safe;
+      if (this.outlook.fear) this.why ||= speed < 1 ? 'Je laisse passer' : 'Le radar voit un danger : je ralentis';
     }
 
     if (this.left < 1.4 || (this.left < 4 && speed < 0.25)) this.arrived = true;
@@ -242,7 +286,7 @@ export class Driver {
       }
       if (color === 'vert' || color === 'orange') {
         if (q.go || need > 5) return false;
-        const clear = this.exitFree(c, world.cars) && (!c.left || !this.crossed(c, world.cars, speed, 1));
+        const clear = this.exitFree(c, world.cars) && (!c.left || this.open(c, world.cars, speed, 1)) && (speed > 3 || this.outlook.clear(this.me(0), this.cruise));
         if (clear || q.waited > 40) return (q.go = room < 12), false;
         this.why = c.left ? 'Je laisse passer en face' : 'Le carrefour n’est pas dégagé';
         return true;
@@ -264,10 +308,38 @@ export class Driver {
     const fear = q.waited > 15 ? 0.5 : 1;
     // un autre attend déjà à ce carrefour : on lui laisse le temps de se décider
     const shy = q.waited < 2.4 && this.standing(c, world.cars);
-    if (!shy && !this.crossed(c, world.cars, speed, fear) && this.exitFree(c, world.cars)) return (q.go = room < 4 || full), false;
+    if (!shy && this.open(c, world.cars, speed, fear) && this.exitFree(c, world.cars)) return (q.go = room < 4 || full), false;
     if (q.waited > 45) return (q.go = true), false;
     this.why = 'Je cède le passage';
     return true;
+  }
+
+  /** La voie est-elle libre pour traverser ce carrefour, d'après l'allure de chacun et d'après ce que la prévision en dit ? */
+  private open(c: Crossing, cars: readonly Other[], speed: number, fear: number): boolean {
+    return !this.crossed(c, cars, speed, fear) && this.outlook.clear(this.me(fear < 1 ? 0.7 : 0), this.cruise);
+  }
+  /** Le freinage ne suffira pas : y a-t-il, d'un côté ou de l'autre, la place de l'éviter ? */
+  private swerve(speed: number): void {
+    const { way: w, v, detour, s } = this;
+    const { front, rear, side } = v.plan.reach;
+    const now = detour.at(s);
+    let [lft, rgt] = [Infinity, Infinity];
+    for (let i = Math.max(0, Math.floor(s)); i <= Math.min(w.n - 1, Math.ceil(s + 6 + 1.5 * speed)); i++) (lft = Math.min(lft, w.left[i])), (rgt = Math.min(rgt, w.right[i]));
+    let best: { a: number; go: () => void } | null = null;
+    for (const d of [0.8, -0.8, 1.4, -1.4, 2, -2]) {
+      const e = now + d;
+      if (e > rgt - side - 0.1 || -e > lft - side + 0.3) continue;
+      if (this.bars.some((b) => b.to > s - rear && b.from < s + front + 2 * speed && b.hi > e - side - 0.2 && b.lo < e + side + 0.2)) continue;
+      const q = detour.sketch(s + 0.08 * speed, Math.max(5, 0.85 * speed * Math.sqrt(Math.abs(d))), e);
+      const a = this.outlook.dodge(this.me(), this.ahead, q.aside);
+      if (a !== null && a > (best?.a ?? -6.5) + 0.8) best = { a, go: q.go };
+    }
+    if (best) {
+      best.go();
+      this.safe = best.a;
+      this.swerved = 0;
+    }
+    this.outlook.again(this.me());
   }
 
   /** Quelqu'un coupera-t-il le trajet pendant qu'on traverse ce carrefour ? */
@@ -349,33 +421,6 @@ export class Driver {
     return clamp((this.idle - 9) / 20, 0, 1);
   }
 
-  /** Première voiture qui occupe le trajet : elle compte pour toute sa longueur, même de travers. */
-  private leader(cars: readonly Other[], nose: number): { gap: number; speed: number } | null {
-    const { way: w } = this;
-    const first = Math.floor(this.s);
-    const wide = (1.93 - 0.2 * this.patience) ** 2;
-    let best: { gap: number; speed: number } | null = null;
-    for (const o of cars) {
-      if ((o.x - w.x[first]) ** 2 + (o.z - w.z[first]) ** 2 > 8100 || Math.abs(o.y - w.y[first]) > 9) continue;
-      // à ma hauteur ou derrière, elle n'est plus devant
-      const [ux, uz] = this.dir(first);
-      if ((o.x - w.x[first]) * ux + (o.z - w.z[first]) * uz < 1.5) continue;
-      find: for (let i = first + 1, end = Math.min(w.n - 1, first + 85); i < end; i++) {
-        if (best && i + 1.1 - this.s - nose > best.gap) break;
-        if (Math.abs(o.y - w.y[i]) > 3) continue;
-        const e = this.detour.at(i);
-        const [qx, qz] = this.dir(i);
-        for (const k of [-1.5, 0, 1.5]) {
-          const [dx, dz] = [o.x + o.hx * k - w.x[i] + qz * e, o.z + o.hz * k - w.z[i] - qx * e];
-          if (dx * dx + dz * dz > wide) continue;
-          best = { gap: i + 1.1 - this.s - nose, speed: Math.max(o.vx * qx + o.vz * qz, 0) };
-          break find;
-        }
-      }
-    }
-    return best;
-  }
-
   // ---------------------------------------------------------------- pédales
 
   private pedals(dt: number, speed: number, want: number): { throttle: number; brake: number; handbrake: number } {
@@ -383,8 +428,9 @@ export class Driver {
       const now = (speed - this.was) / dt;
       this.was = speed;
       this.felt += (clamp(now, -12, 12) - this.felt) * Math.min(1, 5 * dt);
-      // on presse doucement, on lâche doucement ; un freinage d'urgence, lui, n'attend pas
-      this.goal += clamp(want - this.goal, (want < -3 ? -40 : -7) * dt, 4 * dt);
+      // on presse doucement, on lâche doucement ; un freinage d'urgence, lui, n'attend pas, et se relâche dès que le danger est passé
+      this.goal += clamp(want - this.goal, (want < -3 ? -40 : -7) * dt, (this.goal < -2 ? 16 : 4) * dt);
+      if (speed < 0.35) this.goal = Math.max(this.goal, Math.min(want, 0));
     }
     const a = this.goal;
     if (speed < 0.35 && want <= 0.05) {

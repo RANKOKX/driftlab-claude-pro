@@ -123,16 +123,24 @@ Ce qui ne va pas avec la voiture est expliqué dans l'onglet. Dans le code : `ga
 Sur l'écran de la voiture, onglet **Voiture**, case **Pilote auto** : la carte s'ouvre, on touche un lieu ou une rue, elle se referme et la voiture y va. Il reste dans sa voie, tient la limite (50 en ville, 80 sur route, 90 sur voie rapide, 110 sur autoroute), s'arrête aux feux et aux lignes d'arrêt, laisse passer ceux qui ont la priorité, garde ses distances, met ses clignotants et change de voie quand la place est libre. L'écran passe à la vue **Radar 3D** : rues, trajet, feux, voitures, obstacles, limite. **Freiner, tourner le volant ou « Arrêter » rend la voiture** ; il la rend aussi à l'arrivée, au garage, et s'il ne peut plus avancer.
 
 - **Le volant** : la direction du jeu répond avec un peu de retard (volant, colonne, crémaillère, assistance). Il mesure ce retard et la portée du volant en roulant, prévoit où sera la voiture quand ses roues auront obéi, et corrige d'autant plus doucement que la direction est lente : plus de gauche-droite. Si la voiture oscille quand même, il s'adoucit de lui-même. L'aide de direction au clavier (touche H) est coupée pendant qu'il conduit, puis rendue.
-- **Les obstacles** : tout ce que voit le radar 3D compte. Il passe à côté si la place existe, d'abord dans sa voie, sinon par celle d'en face quand personne n'y vient ; sinon il s'arrête. Trop près pour tourner, il recule un peu. Rue barrée : il en cherche une autre.
+- **Les autres** : c'est le radar 3D qui lui dit qui est là. Dix fois par seconde, il prévoit où sera chacun pendant les six secondes qui viennent : sur sa lancée, en comptant qu'il tourne ou qu'il freine, puis le long de sa voie et par toutes les sorties du carrefour où il arrive. Il prend ensuite l'allure la plus vive qui ne touche personne : il lève le pied tôt pour celui qui coupe la route ou qui pile, laisse passer, et n'accélère que si la place restera libre. Quand le frein ne suffirait pas, il s'écarte, s'il reste de la place dans sa voie. Sur l'écran, celui pour qui il ralentit est en **rouge**, et un trait montre où va chacun.
+- **Les obstacles** : il passe à côté si la place existe, d'abord dans sa voie, sinon par celle d'en face quand personne n'y vient ; sinon il s'arrête. Trop près pour tourner, il recule un peu, si personne n'arrive derrière. Derrière une voiture arrêtée, il attend ; si elle ne repart pas, il la contourne. Rue barrée : il en cherche une autre.
 - **Le chemin** : il essaie toutes les voies proches, au départ comme à l'arrivée, et fait demi-tour en plusieurs manœuvres quand il le faut. Deux rues que le dessin ne raccorde pas sont reliées au plus court, et prises au pas. Si rien ne mène à l'endroit touché, il va au plus près.
 
-Il n'a pas de plan à lui. La première fois, il **relève les rues** dans leur dessin : chaque morceau de chaussée porte, pour son marquage, sa position en travers et le long de la rue et son genre (`groundMaterial`), d'où la ligne exacte de chaque voie. Une rue ajoutée à la ville est donc connue d'office. La couleur des feux se lit sur leurs lampes ; un feu illisible est traité comme un stop. Les autres voitures se reconnaissent à ce qu'elles avancent sur les voies.
+Il n'a pas de plan à lui. La première fois, il **relève les rues** dans leur dessin : chaque morceau de chaussée porte, pour son marquage, sa position en travers et le long de la rue et son genre (`groundMaterial`), d'où la ligne exacte de chaque voie. Une rue ajoutée à la ville est donc connue d'office. La couleur des feux se lit sur leurs lampes ; un feu illisible est traité comme un stop.
 
-Dans le code : `pilot/survey.ts` (relevé), `pilot/route.ts` (chemin et tracé), `pilot/helm.ts` (volant), `pilot/radar.ts` (radar), `pilot/detour.ts` (passer à côté), `pilot/shuttle.ts` (demi-tour et marche arrière), `pilot/driver.ts` (conduite), `pilot/lamps.ts` (feux), `pilot/others.ts` (circulation), `pilot/guide.ts` (vues à l'écran), `pilot/pilot.ts` (tout ensemble). Échap → « Mesurer ce qui bloque » donne une ligne **Pilote automatique** : voies et feux relevés, circulation reconnue ou non, ce que le radar interroge, retard et portée du volant mesurés.
+Dans le code : `pilot/survey.ts` (relevé), `pilot/route.ts` (chemin et tracé), `pilot/helm.ts` (volant), `pilot/radar.ts` (radar), `pilot/tracks.ts` (suivi de chaque objet), `pilot/outlook.ts` (prévision et allure sûre), `pilot/detour.ts` (passer à côté), `pilot/shuttle.ts` (demi-tour et marche arrière), `pilot/driver.ts` (conduite), `pilot/lamps.ts` (feux), `pilot/others.ts` (circulation), `pilot/guide.ts` (vues à l'écran), `pilot/pilot.ts` (tout ensemble). Échap → « Mesurer ce qui bloque » donne une ligne **Pilote automatique** : voies et feux relevés, circulation reconnue ou non, ce que le radar interroge, retard et portée du volant mesurés.
 
 ### Radar 3D et caméra de recul
 
-Le radar envoie des rayons tout autour de la voiture, à plusieurs hauteurs, et garde en mémoire quelques secondes les points durs touchés : murs, poteaux, barrières, mobilier. Il donne aussi leur forme aux voitures et aux passants que la ville dessine.
+Le radar regarde de trois façons, pour que rien ne lui échappe :
+
+- il demande au moteur physique tout ce qui est posé à moins de soixante mètres, **de tous les côtés**, même là où la caméra ne regarde pas ;
+- il lit, jusqu'à une centaine de mètres, les véhicules et les passants que la ville dessine ;
+- il envoie des rayons à plusieurs hauteurs pour les murs et les glissières, dont il garde les points touchés pendant quelques secondes.
+
+Chaque objet est ensuite suivi d'un regard à l'autre : sa place, sa taille, sa vitesse, s'il tourne, s'il freine. Il le reconnaît à l'endroit où il devait être, jamais à son rang dans une liste, parce que le jeu change cet ordre sans cesse. La liste des voitures du jeu ne sert que si elle dit la même chose que lui.
+
 
 - Onglet **Voiture**, case **Radar 3D** : la voiture vue de derrière, et ce qui l'entoure en volume ; rouge à moins de 1,2 m, orange à moins de 3 m. « ‹ Commandes » y met fin.
 - **Marche arrière** : la caméra s'affiche d'elle-même à la place de la page, avec le chemin que prendra la voiture selon le volant, et chaque objet encadré avec sa distance. À côté (ou dessous, sur un écran vertical), la voiture vue de dessus avec les distances dans chaque direction. Toucher un onglet la referme jusqu'à la marche arrière suivante. Les bips viennent du même radar.
@@ -182,6 +190,10 @@ Voitures créées, voiture en cours et dernier endroit sont gardés sur l'appare
 Ces valeurs ne sont pas secrètes : ce sont les règles qui protègent les données. En changeant de version du jeu, garder son `public/firebase-config.js` rempli.
 
 La copie sur Google Drive (bouton dans les réglages) est facultative : activer **Google Drive API** dans le projet Google Cloud du même nom. Sans Firebase, un identifiant client dans `public/google.json` permet aussi d'enregistrer directement sur le Drive.
+
+## Numéro de version
+
+En bas à droite du menu de lancement et des écrans de chargement : **V3.1.1**. Il se change à un seul endroit, à la fin de `index.html`, dans la ligne `<p id="release">`. Il figure aussi en tête de « Mesurer ce qui bloque ».
 
 ## Multijoueur
 

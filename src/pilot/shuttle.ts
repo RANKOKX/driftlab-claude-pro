@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { clamp } from '../sim/math';
 import type { DriveInputs, Vehicle } from '../sim/vehicle';
-import type { Other } from './driver';
+import { overlap, plotOf } from '../net/double';
 import type { Radar } from './radar';
+import { speedOf, type Thing } from './tracks';
 
 /** Commandes d'une manœuvre, comme celles d'un joueur. */
 export type Moves = Pick<DriveInputs, 'throttle' | 'brake' | 'handbrake' | 'steer'>;
@@ -36,6 +37,37 @@ export class Shuttle {
     return way < 0 ? { throttle: slow, brake: push, handbrake: 0, steer } : { throttle: push, brake: slow, handbrake: 0, steer };
   }
 }
+
+/**
+ * Dans combien de temps quelqu'un passerait-il là où la manœuvre mène la voiture ? @param spin de combien elle tourne par mètre (rad, positif vers la
+ * droite). @param metres ce qu'elle va parcourir ; 0 : elle reste là. @returns secondes ; infini si personne.
+ */
+function risk(v: Vehicle, things: readonly Thing[], way: 1 | -1, spin: number, metres: number, pace: number): number {
+  const near = things.filter((t) => speedOf(t) > 0.6 && Math.hypot(t.x - v.ch.pos.x, t.z - v.ch.pos.z) < 14 + 6 * speedOf(t));
+  if (!near.length) return Infinity;
+  const me = plotOf(v, v.ch.pos, new THREE.Quaternion().setFromUnitVectors(FRONT, v.ch.fwd), 0.35);
+  // milieu de la voiture, que l'on fait avancer le long de sa courbe
+  let [x, z, a, done] = [me.x, me.z, Math.atan2(me.fz, me.fx), 0];
+  const step = 0.25;
+  for (let t = step; t <= 6; t += step) {
+    const d = Math.min(pace * step, metres - done);
+    if (d > 0) {
+      done += d;
+      a += spin * d;
+      x += Math.cos(a) * way * d;
+      z += Math.sin(a) * way * d;
+    }
+    const mine = { ...me, x, z, fx: Math.cos(a), fz: Math.sin(a) };
+    for (const o of near) {
+      const turn = o.turn * Math.min(t, 1.5);
+      const [c, s] = [Math.cos(turn), Math.sin(turn)];
+      const mid = [Math.cos(turn / 2), Math.sin(turn / 2)];
+      if (overlap(mine, { x: o.x + (o.vx * mid[0] - o.vz * mid[1]) * t, z: o.z + (o.vx * mid[1] + o.vz * mid[0]) * t, fx: o.hx * c - o.hz * s, fz: o.hx * s + o.hz * c, long: o.l + 0.3, wide: o.w + 0.15 })) return t;
+    }
+  }
+  return Infinity;
+}
+const FRONT = new THREE.Vector3(1, 0, 0);
 
 /** La rue où l'on manœuvre : un point de son axe de marche, sa direction, et ce qu'il y a de chaque côté de ce point (m). */
 export interface Street {
@@ -87,7 +119,7 @@ export class Turnabout {
     return Math.atan2(fwd.x * z - fwd.z * x, fwd.x * x + fwd.z * z);
   }
 
-  drive(dt: number, cars: readonly Other[]): Moves {
+  drive(dt: number): Moves {
     const { v, radar, shuttle, street } = this;
     const { pos, fwd } = v.ch;
     this.time += dt;
@@ -98,17 +130,12 @@ export class Turnabout {
       return Math.abs(v.speed) < 0.3 ? shuttle.hold() : this.stop();
     }
     if (this.phase > 9 || this.time > 90) this.failed = true;
-    // quelqu'un arrive : on le laisse passer avant de se mettre en travers
-    if (!this.phase && !this.gone) {
-      const near = cars.some((c) => {
-        const [dx, dz] = [pos.x - c.x, pos.z - c.z];
-        const u = Math.hypot(c.vx, c.vz);
-        return u > 1.5 && Math.hypot(dx, dz) < 9 + 4.5 * u && dx * c.vx + dz * c.vz > 0;
-      });
-      if (near && (this.wait += dt) < 15) {
-        this.why = 'Je laisse passer avant de faire demi-tour';
-        return shuttle.hold();
-      }
+    // quelqu'un arrive là où je vais : je le laisse passer, sauf si rester sur place est pire
+    const spin = this.side / 6;
+    const [go, stay] = [risk(v, radar.things, this.way, spin, this.phase ? 5 : 7, 1.3), risk(v, radar.things, this.way, 0, 0, 0)];
+    if (go < (this.gone > 0.5 ? 2 : this.phase ? 4 : 6) && stay > go + 0.6 && (this.wait += dt) < 40) {
+      this.why = this.phase ? 'Demi-tour : je laisse passer' : 'Je laisse passer avant de faire demi-tour';
+      return Math.abs(v.speed) > 0.25 ? this.stop() : shuttle.hold(-this.side * this.way);
     }
     this.why = 'Je fais demi-tour';
     const steer = -this.side * this.way; // dans le jeu, le volant est positif vers la gauche
@@ -166,17 +193,18 @@ export class Backup {
     this.shuttle = new Shuttle(v);
     this.from = v.ch.pos.clone();
   }
-  drive(dt: number, cars: readonly Other[]): Moves {
+  drive(dt: number): Moves {
     const { v } = this;
     const { pos, fwd } = v.ch;
     this.time += dt;
     this.gone = Math.hypot(pos.x - this.from.x, pos.z - this.from.z);
-    const behind = cars.some((c) => {
+    const { things } = this.radar;
+    const behind = things.some((c) => {
       const [dx, dz] = [c.x - pos.x, c.z - pos.z];
       const f = dx * fwd.x + dz * fwd.z;
-      return f < 0 && f > -14 && Math.abs(fwd.x * dz - fwd.z * dx) < 2;
+      return c.moved && f < 0 && f > -14 && Math.abs(fwd.x * dz - fwd.z * dx) < 2;
     });
-    const room = behind ? 0 : this.radar.free(v, true, 0, 0.2) - 0.7;
+    const room = behind || risk(v, things, -1, 0, this.metres - this.gone, 1) < 3 ? 0 : this.radar.free(v, true, 0, 0.2) - 0.7;
     const end = this.gone > this.metres || room < 0.2 || this.time > 16;
     if (end) {
       if (Math.abs(v.speed) < 0.25) this.done = true;

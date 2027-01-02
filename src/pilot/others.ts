@@ -35,21 +35,32 @@ export class Others {
   /** Nom de l'endroit où la place a été trouvée, pour le diagnostic ; vide tant qu'elle est cherchée. */
   found = '';
   private reader: Reader | null = null;
-  private readonly trials = new Map<string, { read: Reader; was: Map<object, Point>; near: number; seen: number; moved: number; jumped: number }>();
+  private readonly trials = new Map<string, { read: Reader; was: Map<object, Point>; near: number; seen: number; moved: number; jumped: number; on: number; off: number }>();
   private readonly tracks = new Map<object, Track>();
   private clock = 0;
   private last = -1;
+  private since = -99;
 
   constructor(private readonly cars: () => readonly object[], private readonly net: Network, private readonly light: (n: number) => Color | null) {}
 
-  /** @param me place de ma voiture. */
-  update(dt: number, me: { x: number; y: number; z: number }): void {
+  /** La place trouvée était fausse : on cherche de nouveau, en s'aidant de ce que le radar voit. */
+  forget(): void {
+    if (!this.reader || this.clock - this.since < 6) return;
+    this.reader = null;
+    this.found = '';
+    this.list = [];
+    this.trials.clear();
+    this.since = this.clock;
+  }
+
+  /** @param me place de ma voiture. @param seen voitures que le radar voit : la bonne place est celle qui tombe dessus. */
+  update(dt: number, me: { x: number; y: number; z: number }, seen: readonly { x: number; z: number }[] = []): void {
     this.clock += dt;
     if (!(dt > 0) || this.clock - this.last < 0.07) return;
     const gap = this.clock - this.last;
     this.last = this.clock;
     const cars = this.cars();
-    if (!this.reader) this.learn(cars, gap);
+    if (!this.reader) this.learn(cars, gap, seen);
     const { reader } = this;
     this.list = [];
     if (!reader) return;
@@ -80,17 +91,17 @@ export class Others {
         const on = this.net.around(x, y, z, 2).sort((a, b) => a.d - b.d)[0] as { lane: { dir(t: number): [number, number] }; t: number } | undefined;
         if (on) [t.hx, t.hz] = on.lane.dir(on.t);
       }
-      this.list.push({ x, y, z, vx: t.vx, vz: t.vz, hx: t.hx, hz: t.hz, waits: this.waits(x, y, z, t) });
+      this.list.push({ x, y, z, vx: t.vx, vz: t.vz, hx: t.hx, hz: t.hz, waits: false });
     }
   }
 
   /** Va-t-elle s'arrêter, ou l'est-elle déjà, à un feu rouge ? */
-  private waits(x: number, y: number, z: number, t: Track): boolean {
-    const u = Math.hypot(t.vx, t.vz);
+  waits({ x, y, z, vx, vz }: { x: number; y: number; z: number; vx: number; vz: number }): boolean {
+    const u = Math.hypot(vx, vz);
     for (const { lane, t: at, d } of this.net.around(x, y, z, 1.8)) {
       if (d > 1.8 || lane.light < 0) continue;
       const v = lane.dir(at);
-      if (u > 1 && v[0] * t.vx + v[1] * t.vz < 0.8 * u) continue;
+      if (u > 1 && v[0] * vx + v[1] * vz < 0.8 * u) continue;
       const room = lane.len - lane.rule.stop - at - 2;
       if (room > -1 && this.light(lane.light) === 'rouge' && u * u < 2 * 6 * Math.max(room, 0.5)) return true;
     }
@@ -98,10 +109,10 @@ export class Others {
   }
 
   /** Quelques instants d'observation : quel point de chaque voiture la suit vraiment ? */
-  private learn(cars: readonly object[], gap: number): void {
+  private learn(cars: readonly object[], gap: number, refs: readonly { x: number; z: number }[]): void {
     if (!cars.length) return;
     if (!this.trials.size) {
-      const add = (name: string, read: Reader): void => void this.trials.set(name, { read, was: new Map(), near: 0, seen: 0, moved: 0, jumped: 0 });
+      const add = (name: string, read: Reader): void => void this.trials.set(name, { read, was: new Map(), near: 0, seen: 0, moved: 0, jumped: 0, on: 0, off: 0 });
       const first = cars[0] as Record<string, unknown>;
       if (pointOf(first)) add('voiture', pointOf);
       for (const k of Object.keys(first)) {
@@ -123,12 +134,18 @@ export class Others {
         t.seen++;
         if (d > 65 * gap) t.jumped++;
         else if (d > 0.3 * gap) t.moved++;
+        if (refs.length) {
+          // le radar voit une voiture exactement là, ou à quelques mètres seulement : ce point n'est alors que celui qu'elle vise
+          const near = Math.min(...refs.map((r) => Math.hypot(r.x - p[0], r.z - p[2])));
+          if (near < 1.3) t.on++;
+          else if (near < 12) t.off++;
+        }
         if (this.net.around(p[0], Number.isNaN(p[1]) ? 0 : p[1], p[2], 2.6, Number.isNaN(p[1]) ? 1e9 : 3).length) t.near++;
       }
       least = Math.min(least, t.seen);
     }
     if (least < 60 || this.clock < 0.8) return;
-    const score = (t: { near: number; seen: number; moved: number; jumped: number }): number => t.near / t.seen + 0.6 * Math.min(1, (2 * t.moved) / t.seen) - (4 * t.jumped) / t.seen;
+    const score = (t: { near: number; seen: number; moved: number; jumped: number; on: number; off: number }): number => t.near / t.seen + 0.6 * Math.min(1, (2 * t.moved) / t.seen) - (4 * t.jumped) / t.seen + (2 * (t.on - t.off)) / (t.on + t.off + 3);
     const [name, best] = [...this.trials].sort((a, b) => score(b[1]) - score(a[1]))[0];
     this.trials.forEach((t) => t.was.clear());
     if (best.near < 0.5 * best.seen) {

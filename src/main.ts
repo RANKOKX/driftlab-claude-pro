@@ -640,6 +640,7 @@ async function boot(): Promise<void> {
       const { points, triangles, paint } = view.mesh;
       const q = qualities().find(([k]) => k === settings.quality)?.[1] ?? 'Personnalisée';
       return [
+        ['DriftLab', document.getElementById('release')?.textContent ?? ''],
         ['Qualité', `${q}${settings.quality === 'auto' ? ` (${start})` : ''}, ${auto.drop ? `décor allégé ${auto.drop} fois sur ${auto.max}` : 'décor complet'}, version ${PLAY.edition}${LEAN.on ? ' optimisée' : ''}`],
         ['Image calculée', `${count(px.x)} × ${count(px.y)}, soit ${((px.x * px.y) / 1e6).toFixed(1).replace('.', ',')} millions de pixels, pour une page de ${count(window.innerWidth)} × ${count(window.innerHeight)}`],
         ['Carrosserie', `${count(paint)} points pour la tôle peinte, ${count(points)} avec l’habitacle et les garnitures (${count(triangles)} triangles), palier ${MESH.level} sur 5`],
@@ -1226,7 +1227,7 @@ async function boot(): Promise<void> {
     let byShow = false;
     let kickAt = 0;
     /** Systèmes techniques montrés avec certaines pièces : on voit ce que l'on choisit, en marche. */
-    const STUDY: Partial<Record<CatId | 'accueil' | 'options' | 'decor', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
+    const STUDY: Partial<Record<CatId | 'accueil', System>> = { moteur: 'moteur', electrique: 'traction', batterie: 'electricite', boite: 'transmission', frein: 'freins', reservoir: 'carburant', chassis: 'chassis' };
     const study = (sys: System | null): void => {
       if (sys === studied && sys === null) return;
       studied = sys;

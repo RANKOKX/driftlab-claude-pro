@@ -10,6 +10,7 @@ import { Radar } from './radar';
 import { ABOUT, findRoute, trace, type Choice, type Leg } from './route';
 import { Backup, Turnabout, type Moves } from './shuttle';
 import { bow, Network, sharp, type Lane, type Signal } from './survey';
+import { speedOf } from './tracks';
 
 /** Ce que la ville montre au pilote. */
 export interface Town {
@@ -199,7 +200,7 @@ export class Pilot {
     const flat = Math.hypot(fwd.x, fwd.z) || 1;
     const way = trace(net, { p: [pos.x, ground, pos.z], u: [fwd.x / flat, fwd.z / flat], run: route.start.run }, legs, 2.4 * (1 - 0.3 * clamp(this.o.wet(), 0, 1)));
     const sight: Sight = { light: (n) => this.lamps!.color(n, this.clock), cars: [], radar: this.radar };
-    this.driver = new Driver(way, v, () => Object.assign(sight, { cars: this.around }), this.helm);
+    this.driver = new Driver(way, v, () => Object.assign(sight, { cars: this.around }), this.helm, net);
     return true;
   }
   /** Demi-tour sur place, pour finir dans le sens de cette voie. */
@@ -212,14 +213,17 @@ export class Pilot {
     this.move = new Turnabout(v, this.radar, u, { x: p[0], z: p[2], ux: u[0], uz: u[1], left: over, right });
   }
 
-  /** Ce qui bouge autour de la voiture : la circulation du jeu, et tout ce que le radar voit bouger de plus. */
+  /** Qui roule ou marche autour : c'est le radar qui le dit. La liste du jeu n'ajoute que ceux qui sont trop loin pour lui, et seulement si elle est juste. */
   private watch(dt: number, v: Vehicle): void {
-    this.others!.update(dt, v.ch.pos);
-    this.radar.update(dt, v, SWEEP.n, !!this.move, this.others!.list);
-    this.around = [...this.others!.list];
-    for (const t of this.radar.things.values()) {
-      if (Math.hypot(t.vx, t.vz) < 0.6 || this.around.some((o) => (o.x - t.x) ** 2 + (o.z - t.z) ** 2 < 5)) continue;
-      this.around.push({ x: t.x, y: t.y, z: t.z, vx: t.vx, vz: t.vz, hx: t.hx, hz: t.hz, waits: false });
+    const { radar } = this;
+    const others = this.others!;
+    others.update(dt, v.ch.pos, radar.things.filter((t) => t.moved && t.n > 5));
+    radar.update(dt, v, SWEEP.n, !!this.move, others.list);
+    if (radar.listed < -0.5) others.forget(), (radar.listed = 0);
+    this.around = [];
+    for (const t of radar.things) {
+      if (!t.moved && speedOf(t) < 0.5 && t.kind !== 'voiture' && t.kind !== 'camion') continue;
+      this.around.push({ x: t.x, y: t.y, z: t.z, vx: t.vx, vz: t.vz, hx: t.hx, hz: t.hz, waits: others.waits(t) });
     }
   }
 
@@ -237,7 +241,7 @@ export class Pilot {
     this.watch(dt, v);
     const m = this.move;
     if (m) {
-      const c: Moves = m.drive(dt, this.around);
+      const c: Moves = m.drive(dt);
       if (m instanceof Turnabout && m.failed) this.stop('Pilote automatique coupé : pas la place de faire demi-tour ici.');
       else if (m.done && !this.plan()) this.stop();
       return { ...base, ...c };
@@ -265,7 +269,7 @@ export class Pilot {
       return { ...base, ...this.keys(base, c) };
     }
     // rue barrée : on en essaie une autre, demi-tour compris
-    if (d.detour.held > 14) {
+    if (d.detour.barred > 12) {
       const here = this.net!.around(v.ch.pos.x, v.ch.pos.y - v.spec.cgHeight, v.ch.pos.z, 4).sort((a, b) => a.d - b.d)[0] as { lane: Lane } | undefined;
       if (here && !this.closed.has(here.lane)) {
         this.closed.set(here.lane, this.clock);
@@ -277,7 +281,7 @@ export class Pilot {
     // sorti du trajet (choc, glissade) : on en cherche un autre depuis ici
     const away = Math.abs(d.miss) > 4;
     this.lost = away ? this.lost + dt : 0;
-    const jam = d.stuck > 26 || d.idle > 150;
+    const jam = d.stuck > (d.detour.held > 4 ? 60 : 30) || d.idle > 150;
     if (this.lost > 0.6 || jam) {
       this.lost = 0;
       this.since = 0;
@@ -310,6 +314,6 @@ export class Pilot {
     const { net, lamps, others } = this;
     if (!net) return 'pas encore servi';
     const lit = net.lanes.filter((l) => l.light >= 0).length;
-    return `${net.lanes.length} voies, ${net.links.length} passages en ${Math.round(this.tookMs)} ms ; ${net.signals.length} feux, dont ${lamps!.known.size} déjà lus, pour ${lit} voies ; circulation : ${others!.found ? `lue (${others!.found})` : 'pas encore lue'} ; radar : ${this.radar.source || 'pas encore servi'}, ${this.radar.things.size} objets ; volant : retard ${Math.round(1000 * this.helm.lag)} ms, portée ${Math.round((180 / Math.PI) * this.helm.reach)}°${this.helm.calm > 1.1 ? `, adouci ${this.helm.calm.toFixed(1)} fois` : ''}`;
+    return `${net.lanes.length} voies, ${net.links.length} passages en ${Math.round(this.tookMs)} ms ; ${net.signals.length} feux, dont ${lamps!.known.size} déjà lus, pour ${lit} voies ; circulation : ${others!.found ? `lue (${others!.found})` : 'pas encore lue'} ; radar : ${this.radar.source || 'pas encore servi'}, ${this.radar.things.length} objets dont ${this.radar.things.filter((t) => t.moved).length} en circulation${this.radar.listed > 0.3 ? ', d’accord avec la liste du jeu' : ''} ; volant : retard ${Math.round(1000 * this.helm.lag)} ms, portée ${Math.round((180 / Math.PI) * this.helm.reach)}°${this.helm.calm > 1.1 ? `, adouci ${this.helm.calm.toFixed(1)} fois` : ''}`;
   }
 }

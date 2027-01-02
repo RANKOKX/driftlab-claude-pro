@@ -26,6 +26,12 @@ interface Shift {
   from: number;
   to: number;
 }
+/** Écart, pente et courbure à cet endroit d'un passage. */
+function pass({ a, b, from, to }: Shift, s: number): readonly [number, number, number] {
+  if (from === to) return [to, 0, 0];
+  const [p, d, c] = ease(clamp((s - a) / (b - a), 0, 1));
+  return [from + (to - from) * p, ((to - from) * d) / (b - a), ((to - from) * c) / (b - a) ** 2];
+}
 const ease = (t: number): readonly [number, number, number] => [t * t * t * (t * (6 * t - 15) + 10), 30 * t * t * (t - 1) * (t - 1), 60 * t * (2 * t * t - 3 * t + 1)];
 
 /**
@@ -38,8 +44,9 @@ export class Detour {
   /** Allure à ne pas dépasser le temps de passer (m/s). */
   limit = Infinity;
   why = '';
-  /** Depuis combien de temps la voiture est retenue (s). */
+  /** Depuis combien de temps la voiture est retenue par quelque chose, et par quelque chose que rien ne permet de contourner (s). */
   held = 0;
+  barred = 0;
   /** Il y aurait la place de passer, mais la voiture est trop près : combien reculer (m). */
   back = 0;
   /** Écart visé (m, positif vers la droite). */
@@ -47,13 +54,7 @@ export class Detour {
   private shift: Shift = { a: 0, b: 1, from: 0, to: 0 };
   private calm = 0;
 
-  readonly aside: Aside = (s) => {
-    const { a, b, from, to } = this.shift;
-    if (from === to) return [to, 0, 0];
-    const t = clamp((s - a) / (b - a), 0, 1);
-    const [p, d, c] = ease(t);
-    return [from + (to - from) * p, ((to - from) * d) / (b - a), ((to - from) * c) / (b - a) ** 2];
-  };
+  readonly aside: Aside = (s) => pass(this.shift, s);
   at(s: number): number {
     return this.aside(s)[0];
   }
@@ -61,6 +62,12 @@ export class Detour {
   private move(s: number, run: number, to: number): void {
     this.shift = { a: s, b: s + Math.max(run, 3), from: this.at(s), to };
     this.goal = to;
+  }
+
+  /** Écart d'urgence : ce qu'il donnerait, et s'y lancer. */
+  sketch(s: number, run: number, to: number): { aside: Aside; go: () => void } {
+    const shift: Shift = { a: s, b: s + Math.max(run, 3), from: this.at(s), to };
+    return { aside: (q) => pass(shift, q), go: () => ((this.shift = shift), (this.goal = to), (this.calm = -1)) };
   }
 
   /** À rappeler une dizaine de fois par seconde. */
@@ -78,6 +85,7 @@ export class Detour {
     const first = ahead.find((b) => b.from > s + 0.4 * nose && [b.from, (b.from + b.to) / 2, b.to].some((q) => hits(b, this.at(q))));
     if (!first) {
       this.held = Math.max(0, this.held - 2 * dt);
+      this.barred = 0;
       if (this.goal) {
         // l'obstacle est passé, et le milieu de la voie est libre un bon moment : on y revient
         const home = Math.max(8, 2.2 * speed) * Math.sqrt(Math.abs(this.goal));
@@ -91,9 +99,11 @@ export class Detour {
     this.calm = 0;
     const gap = first.from - s - nose;
     const stopped = speed < 0.4 && gap < 14;
-    this.held = stopped ? this.held + dt : this.held;
+    // ça avance : on ne compte plus les attentes d'avant
+    this.held = stopped ? this.held + dt : speed > 1 ? Math.max(0, this.held - 3 * dt) : this.held;
+    this.barred = stopped ? this.barred : 0;
     // une voiture au milieu de la voie : d'habitude un conducteur qui attend, et l'on attend derrière lui
-    if (first.queue && (o.queue || this.held < 8)) {
+    if (first.patience && this.held < (o.queue && first.car ? 45 : first.patience)) {
       this.free = gap - 1.6;
       this.why = 'Une voiture est arrêtée devant';
       return;
@@ -115,6 +125,7 @@ export class Detour {
       if (!best || cost < best.cost) best = { e, cost };
     }
     if (!best) {
+      if (stopped) this.barred += dt;
       this.free = gap;
       this.why = 'Un obstacle barre la route';
       return;

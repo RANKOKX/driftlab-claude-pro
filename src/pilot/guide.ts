@@ -33,17 +33,27 @@ function frame(v: Vehicle): { to: (x: number, y: number, z: number) => [number, 
 /** Les huit coins d'une boîte, dans le repère de la voiture : quatre en bas, quatre en haut. */
 function corners(t: Thing, to: ReturnType<typeof frame>['to']): Local[] {
   const out: Local[] = [];
-  for (const y of [t.y, t.y + t.h])
+  for (const y of [Math.max(t.y, t.y + t.h - 5), t.y + t.h])
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) out.push(to(t.x + t.hx * t.l * a - t.hz * t.w * b, y, t.z + t.hz * t.l * a + t.hx * t.w * b));
   return out;
 }
-/** Objets proches, du plus loin au plus près, sans compter deux fois celui que deux mesures ont vu. */
+/** Objets proches, du plus loin au plus près, sans compter deux fois celui que deux mesures ont vu. Le petit mobilier ne compte que de près. */
 function near(radar: Radar, v: Vehicle, reach: number): Thing[] {
   const { pos } = v.ch;
+  const ground = pos.y - v.spec.cgHeight;
   const list: Thing[] = [];
-  const far = (t: Thing): number => Math.hypot(t.x - pos.x, t.z - pos.z);
-  for (const t of radar.things.values()) if (far(t) < reach && !list.some((o) => (o.x - t.x) ** 2 + (o.z - t.z) ** 2 < 1.6)) list.push(t);
-  return list.sort((a, b) => far(b) - far(a));
+  const all: [far: number, t: Thing][] = [];
+  for (const t of radar.things) {
+    const far = Math.hypot(t.x - pos.x, t.z - pos.z);
+    // une bordure de trottoir n'est pas un objet
+    if (far < (t.kind === 'objet' ? Math.min(reach, 34) : reach) && t.y + t.h > ground + 0.25 - 0.1 * far) all.push([far, t]);
+  }
+  all.sort((a, b) => a[0] - b[0]);
+  for (const [, t] of all) {
+    if (list.length > 90) break;
+    if (!list.some((o) => (o.x - t.x) ** 2 + (o.z - t.z) ** 2 < 1.6)) list.push(t);
+  }
+  return list.reverse();
 }
 
 /**
@@ -78,6 +88,8 @@ export function drawScene(c: C2, w: number, h: number, v: Vehicle, radar: Radar,
   const quad = (p: readonly Local[]): void => {
     const q = p.map(see);
     if (q.some((a) => a[2] < 0.5)) return;
+    // tous les morceaux tournent dans le même sens : sinon, là où deux se recouvrent, ils se trouent l'un l'autre
+    if (q.reduce((sum, a, i) => sum + a[0] * q[(i + 1) % q.length][1] - q[(i + 1) % q.length][0] * a[1], 0) < 0) q.reverse();
     q.forEach((a, i) => (i ? c.lineTo(a[0], a[1]) : c.moveTo(a[0], a[1])));
     c.closePath();
   };
@@ -193,7 +205,20 @@ export function drawScene(c: C2, w: number, h: number, v: Vehicle, radar: Radar,
   for (const t of near(radar, v, reach)) {
     const q = corners(t, to);
     if (!own && see([to(t.x, t.y, t.z)[0], 0, 0])[2] < see([0, 0, 0])[2]) body();
-    solid(c, q.map(see), t.kind === 'passant' ? '#8fb7ff' : t.kind === 'objet' ? '#d7a04a' : Math.hypot(t.vx, t.vz) > 0.6 ? '#dbe4ec' : '#93a1af');
+    // celui pour qui le pilote ralentit ou s'arrête, en rouge ; et, pour chacun de ceux qui roulent, où il sera dans une seconde et demie
+    const danger = t === d?.outlook.fear || (t === d?.outlook.lead?.t && d.outlook.lead.at - d.s < 9 + 0.9 * v.speed);
+    if (Math.hypot(t.vx, t.vz) > 1) {
+      const [a, b] = [see(to(t.x + t.hx * t.l, t.y + 0.05, t.z + t.hz * t.l)), see(to(t.x + t.hx * t.l + 1.5 * t.vx, t.y + 0.05, t.z + t.hz * t.l + 1.5 * t.vz))];
+      if (a[2] > 1 && b[2] > 1) {
+        c.strokeStyle = danger ? RED : 'rgba(219,228,236,.5)';
+        c.lineWidth = clamp((0.16 * zoom) / a[2], 1, 6);
+        c.beginPath();
+        c.moveTo(a[0], a[1]);
+        c.lineTo(b[0], b[1]);
+        c.stroke();
+      }
+    }
+    solid(c, q.map(see), danger ? RED : t.kind === 'passant' ? '#8fb7ff' : t.kind === 'objet' ? '#d7a04a' : Math.hypot(t.vx, t.vz) > 0.6 ? '#dbe4ec' : '#93a1af');
   }
   if (!own) body();
   c.restore();

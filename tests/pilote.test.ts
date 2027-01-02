@@ -7,6 +7,8 @@ import { Others } from '../src/pilot/others';
 import { Radar } from '../src/pilot/radar';
 import { findRoute, trace, type Way } from '../src/pilot/route';
 import { Network, type Lane, type Signal } from '../src/pilot/survey';
+import { Tracks, type Glimpse } from '../src/pilot/tracks';
+import { overlap } from '../src/net/double';
 import type { Vehicle } from '../src/sim/vehicle';
 import { findStrip, inside, type Shot } from '../src/ui/pageMap';
 
@@ -163,8 +165,18 @@ interface Box {
   yaw: number;
   l: number;
   w: number;
+  /** Elle roule à cette vitesse (m/s). */
+  v?: number;
 }
 const radarOf = (list: readonly Box[]): Radar => {
+  const collider = (b: Box, handle: number): object => ({
+    handle,
+    halfExtents: () => ({ x: b.l, y: 0.7, z: b.w }),
+    translation: () => ({ x: b.x, y: 0.7, z: b.z }),
+    rotation: () => ({ x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) }),
+    parent: () => ({ handle, isFixed: () => b.v === undefined, translation: () => ({ x: b.x, y: 0.7, z: b.z }), rotation: () => ({ x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) }) }),
+  });
+  const collidersWithAabbIntersectingAabb = (_c: object, _h: object, f: (q: object) => boolean): void => void list.forEach((b, i) => f(collider(b, i)));
   const castRayAndGetNormal = (r: { origin: THREE.Vector3; dir: THREE.Vector3 }, most: number): object | null => {
     let best: { timeOfImpact: number; normal: object; collider: object } | null = null;
     for (const [handle, b] of list.entries()) {
@@ -177,18 +189,17 @@ const radarOf = (list: readonly Box[]): Radar => {
         else (near = Math.max(near, Math.min((-e - p) / q, (e - p) / q))), (far = Math.min(far, Math.max((-e - p) / q, (e - p) / q)));
       }
       if (far < near || near <= 0 || (best && best.timeOfImpact <= near)) continue;
-      best = { timeOfImpact: near, normal: { x: 1, y: 0, z: 0 }, collider: { handle, halfExtents: () => ({ x: b.l, y: 0.7, z: b.w }), translation: () => ({ x: b.x, y: 0.7, z: b.z }), rotation: () => ({ x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) }), parent: () => ({ isFixed: () => true }) } };
+      best = { timeOfImpact: near, normal: { x: 1, y: 0, z: 0 }, collider: collider(b, handle) };
     }
     return best;
   };
-  return new Radar({ physics: { world: { castRayAndGetNormal } }, clear: (_a, _b, most) => most, group: () => new THREE.Group() });
+  return new Radar({ physics: { world: { castRayAndGetNormal, collidersWithAabbIntersectingAabb } }, clear: (_a, _b, most) => most, group: () => new THREE.Group() });
 };
 /** Boîte à cet endroit du trajet, décalée de tant vers la droite, dans le sens de la rue. */
 const boxAt = (w: Way, s: number, off: number, l: number, half: number): Box => {
   const [ux, uz] = [w.x[s + 1] - w.x[s], w.z[s + 1] - w.z[s]];
   return { x: w.x[s] - uz * off, z: w.z[s] + ux * off, yaw: Math.atan2(-uz, ux), l, w: half };
 };
-const still = (w: Way, s: number): Other => ({ x: w.x[s], y: 0, z: w.z[s], vx: 0, vz: 0, hx: w.x[s + 1] - w.x[s], hz: w.z[s + 1] - w.z[s], waits: false });
 
 describe('conduite', () => {
   it('il s’arrête au rouge, repart au vert, tient la limite et sa voie, et arrive', () => {
@@ -217,8 +228,8 @@ describe('conduite', () => {
     const w = go(west, south);
     for (const how of ['voiture', 'mur'] as const) {
       const { v, step } = car(w);
-      const radar = radarOf(how === 'mur' ? [boxAt(w, 60, 0, 0.3, 7)] : []);
-      const d = new Driver(w, v, () => ({ light: () => 'vert', cars: how === 'voiture' ? [still(w, 62)] : [], radar }));
+      const radar = radarOf([how === 'mur' ? boxAt(w, 60, 0, 0.3, 7) : boxAt(w, 62, 0, 2.2, 0.9)]);
+      const d = new Driver(w, v, () => ({ light: () => 'vert', cars: [], radar }));
       for (let t = 0; t < 16; t += 1 / 60) {
         radar.update(1 / 60, v, 12, false, []);
         step(d.drive(1 / 60), 1 / 60);
@@ -247,6 +258,41 @@ describe('conduite', () => {
       expect(d.s, `décalé de ${off}`).toBeGreaterThan(94);
       expect(least, `décalé de ${off}`).toBeGreaterThan(0.1);
       expect(Math.abs(d.off), `décalé de ${off}`).toBeLessThan(0.4);
+    }
+  });
+
+  it('il ne touche ni celui qui coupe sa route, ni celui qui pile devant lui, et ne freine pas pour celui qui vient en face', () => {
+    const w = go(west, south);
+    const dt = 1 / 60;
+    let alone = 0;
+    for (const how of ['personne', 'en travers', 'pile', 'en face'] as const) {
+      const { v, step } = car(w);
+      const at = boxAt(w, how === 'pile' ? 20 : 70, how === 'en travers' ? 68 : how === 'en face' ? -3.6 : 0, 2.2, 0.9);
+      // en travers : elle arrive de la droite, et sera sur le trajet au même moment que lui
+      if (how === 'en travers') at.yaw += Math.PI / 2;
+      if (how === 'en face') (at.yaw += Math.PI), (at.x = boxAt(w, 105, -3.6, 1, 1).x), (at.z = boxAt(w, 105, -3.6, 1, 1).z);
+      const box: Box = { ...at, v: how === 'pile' ? 9 : 8 };
+      const radar = radarOf(how === 'personne' ? [] : [box]);
+      const d = new Driver(w, v, () => ({ light: () => 'vert', cars: [], radar }), undefined, net);
+      let [touched, run] = [false, 0];
+      for (let t = 0; t < 12; t += dt) {
+        if (how === 'pile' && t > 5) box.v = Math.max(0, box.v! - 8 * dt);
+        box.x += Math.cos(box.yaw) * box.v! * dt;
+        box.z -= Math.sin(box.yaw) * box.v! * dt;
+        radar.update(dt, v, 12, false, []);
+        step(d.drive(dt), dt);
+        const { pos, fwd } = v.ch;
+        touched ||= overlap({ x: pos.x, z: pos.z, fx: fwd.x, fz: fwd.z, long: 2.15, wide: 0.95 }, { x: box.x, z: box.z, fx: Math.cos(box.yaw), fz: -Math.sin(box.yaw), long: box.l, wide: box.w });
+        if (t < 8) run = d.s;
+      }
+      if (how === 'personne') {
+        alone = run;
+        continue;
+      }
+      expect(touched, how).toBe(false);
+      if (how === 'en face') expect(run, how).toBeGreaterThan(alone - 2);
+      if (how === 'en travers') expect(run, how).toBeLessThan(alone - 2);
+      if (how === 'pile') expect(v.speed, how).toBeLessThan(1.2);
     }
   });
 
@@ -306,6 +352,45 @@ describe('onglets de l’écran de la voiture', () => {
 });
 
 describe('ce que voit le pilote', () => {
+  it('le radar suit chaque voiture, même quand la ville change l’ordre de ses listes et prête ses corps à l’une puis à l’autre', () => {
+    const tracks = new Tracks();
+    const cars = Array.from({ length: 8 }, (_, i) => ({ x: i * 7, z: i % 2 ? 3.5 : 0, v: (i % 2 ? -1 : 1) * (8 + i / 2) }));
+    const glimpse = (c: { x: number; z: number }, dx = 0): Glimpse => ({ x: c.x + dx, y: 0, z: c.z, hx: 1, hz: 0, l: 2.2, w: 0.9, h: 1.4, kind: 'voiture' });
+    let seed = 3;
+    const shuffle = <T>(list: T[]): T[] => list.map((q) => [(seed = (seed * 16807) % 2147483647), q] as const).sort((a, b) => a[0] - b[0]).map((q) => q[1]);
+    let ids = new Map<number, number>();
+    for (let t = 0; t < 3; t += 0.09) {
+      for (const c of cars) c.x += c.v * 0.09;
+      // les corps physiques, trois seulement, vont aux premières ; le dessin montre tout le monde, à quelques centimètres près
+      tracks.scan(t, [shuffle(cars.slice(Math.floor(t) % 4, (Math.floor(t) % 4) + 3)).map((c) => glimpse(c)), shuffle(cars).map((c) => glimpse(c, 0.25))]);
+      if (Math.abs(t - 1.5) < 0.04) ids = new Map([...tracks.all.values()].map((q) => [q.id, Math.hypot(q.vx, q.vz)]));
+    }
+    expect(tracks.all.size).toBe(8);
+    for (const c of cars) {
+      const q = [...tracks.all.values()].sort((a, b) => Math.hypot(a.x - c.x, a.z - c.z) - Math.hypot(b.x - c.x, b.z - c.z))[0];
+      expect(Math.hypot(q.x - c.x, q.z - c.z)).toBeLessThan(0.4);
+      expect(q.vx).toBeCloseTo(c.v, 0);
+      expect(ids.has(q.id)).toBe(true);
+      expect(q.moved).toBe(true);
+    }
+  });
+
+  it('si la liste du jeu place ses voitures ailleurs que là où il les voit, le radar ne croit que lui', () => {
+    const box: Box = { x: 20, z: 3, yaw: 0, l: 2.2, w: 0.9, v: 8 };
+    const { v } = car(go(west, south));
+    for (const shift of [0, 6]) {
+      const radar = radarOf([box]);
+      box.x = v.ch.pos.x - 20;
+      box.z = v.ch.pos.z + 3;
+      for (let t = 0; t < 4; t += 1 / 30) {
+        box.x += 8 / 30;
+        radar.update(1 / 30, v, 4, false, [{ x: box.x + shift, y: 0, z: box.z, vx: 8, vz: 0, hx: 1, hz: 0, waits: false }]);
+      }
+      expect(radar.things.filter((q) => q.moved).length, `décalée de ${shift} m`).toBe(1);
+      expect(Math.sign(radar.listed)).toBe(shift ? -1 : 1);
+    }
+  });
+
   it('la couleur d’un feu se lit sur ses lampes ; éteintes, ou toutes pareilles, elles ne disent rien', () => {
     const tint = { rouge: [1, 0.05, 0.03], orange: [1, 0.6, 0.05], vert: [0.1, 1, 0.4] } as const;
     const shown = (lit: readonly Color[]): Color | null => {
